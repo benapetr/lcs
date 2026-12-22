@@ -934,7 +934,6 @@ static int cmd_config_status(const char *socket_path, bool json_output)
         }
         printf("Dynamic definition commands: %s\n", view.dynamic_commands ? "enabled" : "unavailable");
         printf("Prepared snapshots: %u/%u; matching local snapshot: %u/%u\n", prepared, view.count, matching, view.count);
-        printf("Dynamic commands: unavailable\n");
         for (size_t i = 0; i < view.count; i++)
         {
             const lcs_config_status_node_t *node = &view.nodes[i];

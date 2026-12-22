@@ -41,7 +41,7 @@ wait_for_owner node1 node1
 log "checking full-definition mismatches are visible without breaking legacy peering"
 wait_until 10 "node1 sees its own and node2 matching snapshots" config_status_matches node1 2
 wait_until 10 "quorum-only member reports its different snapshot" config_status_matches node3 1
-"$LCS" -s "$(node_socket node1)" config status | grep -Fq "Dynamic commands: unavailable" ||
+"$LCS" -s "$(node_socket node1)" config status | grep -Fq "Dynamic definition commands: unavailable" ||
     die "configuration status incorrectly enabled dynamic commands"
 
 log "checking a coordinated INI reload refreshes all peer digests"
