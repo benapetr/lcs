@@ -159,3 +159,4 @@ presentation independently. The mnemonic is stable machine-facing output.
 | 58 | `resource-conflict` |
 | 59 | `stop-failed` |
 | 60 | `request-limit` |
+| 61 | `interface-not-found` |

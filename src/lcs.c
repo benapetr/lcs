@@ -158,6 +158,7 @@ static const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_INVALID_DEFINITION: return "invalid resource or group definition; check its fields and references";
         case LCS_DIAG_INVALID_ADDRESS: return "VIP address must be IPv4/IPv6 CIDR, including a prefix length";
         case LCS_DIAG_INVALID_INTERFACE: return "VIP interface is required and must be a valid interface name";
+        case LCS_DIAG_INTERFACE_NOT_FOUND: return "VIP interface does not exist on the submitting node; use ip -br link on that node to list interfaces";
         case LCS_DIAG_INVALID_SERVICE_UNIT: return "service systemd_unit must be a valid .service unit name";
         case LCS_DIAG_INVALID_RESOURCE_TYPE: return "resource type must be vip or service";
         case LCS_DIAG_INVALID_NAME: return "invalid resource or group name";
@@ -230,6 +231,8 @@ static const char *diagnostic_example(const lcs_diagnostic_t *diagnostic)
         if (!strncmp(command, "resource group", 14)) return "lcs resource group add mygroup myvip";
     }
     switch (diagnostic->code) {
+        case LCS_DIAG_INTERFACE_NOT_FOUND:
+            return "ip -br link";
         case LCS_DIAG_INVALID_ADDRESS:
         case LCS_DIAG_INVALID_INTERFACE:
         case LCS_DIAG_INVALID_RESOURCE_TYPE:

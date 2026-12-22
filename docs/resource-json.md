@@ -577,6 +577,16 @@ is rejected. Resource options are `address`, `interface`, `systemd_unit`, `group
 `home_node`, `priority`, `depends_on`, `pre_start`, `post_start`, `pre_stop`,
 `post_stop`. Group options are `type` and `mode`; see the schema for allowed values.
 
+Before submitting a new or changed VIP backend, the coordinating daemon checks
+that its interface exists in that daemon's network namespace. The same check
+applies to bulk imports. A missing link returns `interface-not-found` with the
+resource name and interface; the CLI suggests `ip -br link`. This is a local
+preflight, not a guarantee that every possible owner has that interface. A link
+may also disappear after validation, so backend operations still check it.
+This check skips unchanged backends rather than adding a link-existence
+requirement to unrelated edits. Existing configuration recovery and offline JSON validation do not require local link
+existence; offline validation checks the portable definition syntax and semantics.
+
 Omitted base options resolve atomically to the current committed revision/digest
 for a new ID. For a known ID they resolve to its original expected base. Repeating
 an ID requires the exact original ordered arguments, including `delete` versus

@@ -68,6 +68,7 @@ enum {
     LCS_DIAG_RESOURCE_CONFLICT = 58,
     LCS_DIAG_STOP_FAILED = 59,
     LCS_DIAG_REQUEST_LIMIT = 60,
+    LCS_DIAG_INTERFACE_NOT_FOUND = 61,
 };
 typedef struct {
     uint16_t code;
@@ -147,6 +148,7 @@ static inline const char *lcs_diagnostic_name(uint16_t code)
         case LCS_DIAG_RESOURCE_CONFLICT: return "resource-conflict";
         case LCS_DIAG_STOP_FAILED: return "stop-failed";
         case LCS_DIAG_REQUEST_LIMIT: return "request-limit";
+        case LCS_DIAG_INTERFACE_NOT_FOUND: return "interface-not-found";
         default: return "unknown-error";
     }
 }

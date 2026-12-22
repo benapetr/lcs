@@ -24,7 +24,7 @@ s=json.load(sys.stdin); assert s["admitted"] and s["dynamic_commands"]
 }
 wait_until 45 'automatic definition admission' admitted
 python3 - "$LCS" "$(node_socket node1)" "$(node_config node1)" <<'PY'
-import json,subprocess,sys
+import json,socket as net,subprocess,sys
 cli,socket,config=sys.argv[1:]
 def rejected(arguments,code,field=None,value=None):
     p=subprocess.run([cli,'-s',socket,'--json']+arguments,capture_output=True,text=True,timeout=40)
@@ -39,6 +39,18 @@ assert s['context']['subject']=='test' and 'address=' in s['example'],s
 s=rejected(['resource','create','test','vip','address=192.0.2.10'],'invalid-address','address','192.0.2.10')
 assert 'CIDR' in s['reason'],s
 rejected(['resource','create','test','vip','address=192.0.2.10/32'],'invalid-interface','interface','')
+missing = 'lcs-no-if'
+try:
+    net.if_nametoindex(missing)
+    raise AssertionError('test interface unexpectedly exists')
+except OSError:
+    pass
+s=rejected(['--request-id','missing-link','resource','create','test','vip','address=192.0.2.10/32','interface='+missing],
+           'interface-not-found','interface',missing)
+assert s['context']['subject']=='test' and s['example']=='ip -br link',s
+rejected(['resource','update','vip1','interface='+missing],'interface-not-found','interface',missing)
+p=subprocess.run([cli,'-s',socket,'--json','config','request-status','missing-link'],capture_output=True,text=True)
+assert p.returncode==0 and json.loads(p.stdout)['state']=='unknown',p
 rejected(['resource','create','test','service','systemd_unit=bad'],'invalid-service-unit','systemd_unit','bad')
 rejected(['resource','create','vip1','vip'],'resource-exists')
 rejected(['resource','update','vip1','priority=0'],'invalid-priority','priority','0')
@@ -53,6 +65,11 @@ base={'schema_version':1,'revision':0,'cluster':'integration','groups':{},
 source=json.dumps(base)
 p=subprocess.run([cli,'-c',config,'--json','config','validate','-'],input=source,capture_output=True,text=True)
 s=json.loads(p.stdout); assert p.returncode==1 and s['code']=='invalid-address' and s['context']['value']=='bad',s
+# Bulk imports use the same local link check after schema validation.
+base['resources']['test']['address']='192.0.2.10/32'
+base['resources']['test']['interface']=missing
+p=subprocess.run([cli,'-s',socket,'--json','config','import','-'],input=json.dumps(base),capture_output=True,text=True,timeout=40)
+s=json.loads(p.stdout); assert p.returncode==1 and s['code']=='interface-not-found' and s['context']['value']==missing,s
 p=subprocess.run([cli,'-s',socket,'--json','config','import','-'],input=source,capture_output=True,text=True,timeout=40)
 s=json.loads(p.stdout); assert p.returncode==1 and s['code']=='invalid-address' and s['context']['value']=='bad',s
 # Hints are rendered by the client in plain mode as well.

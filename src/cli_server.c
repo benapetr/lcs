@@ -21,6 +21,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <net/if.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -475,6 +476,35 @@ static void cli_server_explain_request(const lcs_config_request_view_t *view, ch
     lcs_diagnostic_set(out, lcs_config_mutation_code(view, &diagnostic), NULL, NULL, NULL);
 }
 
+/* A host-local check for newly introduced backend definitions, not a catalog
+ * invariant. Existing snapshots must remain recoverable when links disappear;
+ * unchanged backends must not prevent unrelated definition edits. */
+static int cli_server_validate_interfaces(const lcs_config_t *before, const lcs_config_t *candidate,
+                                          lcs_diagnostic_t *diagnostic, char *error, size_t error_len)
+{
+    for (size_t i = 0; i < candidate->resource_count; i++)
+    {
+        const lcs_resource_config_t *resource = &candidate->resources[i];
+        if (resource->type != LCS_RESOURCE_VIP) continue;
+        int previous = lcs_config_resource_index(before, resource->name);
+        if (previous >= 0 && before->resources[previous].type == LCS_RESOURCE_VIP &&
+            !strcmp(before->resources[previous].interface, resource->interface) &&
+            !strcmp(before->resources[previous].address, resource->address)) continue;
+        errno = 0;
+        if (if_nametoindex(resource->interface)) continue;
+        int saved_errno = errno;
+        lcs_diagnostic_set(diagnostic,
+            saved_errno == ENODEV || saved_errno == ENXIO || !saved_errno ?
+                LCS_DIAG_INTERFACE_NOT_FOUND : LCS_DIAG_OPERATION_FAILED,
+            resource->name, "interface", resource->interface);
+        snprintf(error, error_len, "cannot resolve VIP interface %s for resource %s on node %s: %s",
+            resource->interface, resource->name, g_state.cfg.self_name,
+            saved_errno ? strerror(saved_errno) : "interface does not exist");
+        return -1;
+    }
+    return 0;
+}
+
 static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_header_t *hdr, const unsigned char *payload,
                                   const char *import_document, size_t import_length)
 {
@@ -559,6 +589,7 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
                 (import_document ? lcs_resource_config_import_diagnostic(&configs[0], revision, revision, import_document, import_length,
                     &configs[1], error, sizeof(error), &diagnostic) : lcs_resource_config_edit_diagnostic(&configs[0], revision, revision,
                     request->argc, request->argv, &configs[1], error, sizeof(error), &diagnostic)) ||
+                cli_server_validate_interfaces(&configs[0], &configs[1], &diagnostic, error, sizeof(error)) ||
                 lcs_resource_config_encode(&configs[1], revision + 1, &document, &length, error, sizeof(error)) ||
                 lcs_config_value_init(&value, runtime->base, request->id, document, length, error, sizeof(error))) { /* No submission. */ }
             else if (g_state.config_transactions.proposer.id == UINT64_MAX ||

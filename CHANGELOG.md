@@ -2,6 +2,7 @@
 
 ## v1.2.0
 
+- New or changed VIP backends submitted through dynamic definition commands or import now require an existing interface on the submitting node. Missing links return `interface-not-found` with the resource/interface context and a CLI hint to list available links.
 - Replaced unreleased text-based daemon/CLI errors with numeric diagnostic codes and structured context. The CLI supplies explanations and examples; JSON exposes stable diagnostic identifiers. Pending/unknown outcomes remain distinct, and detailed backend/storage diagnostics stay in daemon logs.
 
 - Added runtime resource and group definition commands, policy changes, JSON validation/export/import, and distributed configuration with automatic conversion after all configured members finish upgrading. Human-maintained INI files remain unchanged.
