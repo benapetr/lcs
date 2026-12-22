@@ -5,6 +5,10 @@ Update these files when bumping the LCS release version:
 - `src/common.h`
 - `packaging/lcs.8`
 - `packaging/lcsd.8`
+- `CHANGELOG.md` (release heading and summary)
+
+Update the manual-page header dates with the release version. Package build
+scripts derive the application version from `src/common.h`.
 
 Release-version checks in tests should read `LCS_VERSION` from `src/common.h`
 instead of hard-coding an application version. Protocol release labels describe
@@ -39,7 +43,12 @@ minimum version and must not block an otherwise compatible online quorum. It
 intentionally does not decode the earlier version-3 HELLO because no release
 was made between those formats.
 
-## Unreleased wire version 6
+## Wire version 6 (introduced in 1.2.0)
+
+Wire 6 is labelled `1.2.0` by `lcs_peer_protocol_release()`. The supported
+peer range remains 5–6; wire 5 retains its `1.1.0` label. The development notes
+below describe incremental implementation; references to unreleased wire 6
+and unfinished stages record the state at each step.
 
 Wire 6 adds the separate `CONFIG_BOOTSTRAP_STATUS` message (type 30), sent only
 on established sessions negotiated at version 6 or above. Minimum peering stays
@@ -166,11 +175,12 @@ applies the next transition. Startup/catch-up recovery and automatic application
 remain unfinished. These additions stay within unreleased wire 6 and do not
 change released HELLO or the CLI protocol.
 
-Wire 6 is temporarily labelled `unreleased` by `lcs_peer_protocol_release()`.
-When releasing it for the first time, replace that label in `src/protocol.c` and
-update the corresponding protocol-label assertions in
+When introducing or releasing a new wire version, update its release label in
+`src/protocol.c` and the corresponding protocol-label assertions in
 `tests/unit/protocol_negotiation.c` and `tests/integration/cases/json-output.sh`.
-The existing wire-5 label remains `1.1.0`.
+These labels identify the first release of each wire version and must not track
+later application version bumps. The wire-5 label remains `1.1.0` and the wire-6
+label remains `1.2.0`.
 
 The additive local `config status` request/response use message types 14/15 and
 their own versioned payload. Existing ordinary local status responses and their protocol

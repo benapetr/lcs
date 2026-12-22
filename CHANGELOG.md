@@ -1,6 +1,14 @@
 # Changelog
 
-## Next
+## v1.2.0
+
+- Added runtime resource and group definition commands, policy changes, JSON validation/export/import, and distributed configuration with automatic conversion after all configured members finish upgrading. Human-maintained INI files remain unchanged.
+- Peer wire protocol 6 is introduced in v1.2.0; the supported range remains 5–6 for rolling upgrades from v1.1.x.
+- Validated binary rolling upgrade, real VIP and dependent systemd service operations, witness catch-up and full-cluster restart on three lab hosts. Activation showed a 16.583-second gap between successful ICMP replies; storage-stall isolation and broader failure testing remain outstanding (see `docs/lab-validation-2026-12-22.md`).
+
+The following development notes record implementation stages; references to
+unfinished work describe the state at that stage, rather than the final command
+availability above.
 
 - Added an explicit local request-fact journal core with immutable ID/base/value bindings, idempotent reservations, exact learned-decision observation, checksummed atomic persistence and monotonic worker imports. Added restart/process-exit, sync-uncertainty, corrupt/foreign state, conflict and capacity regressions. No automatic eviction or fabricated outcomes: worker/startup/transaction integration, completed-client outcomes and public mutation commands remain unfinished.
 

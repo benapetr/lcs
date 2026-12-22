@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define LCS_VERSION "1.1.1"
+#define LCS_VERSION "1.2.0"
 
 #ifdef HAVE_SYSTEMD
 #define LCS_SYSTEMD_SUPPORT 1
