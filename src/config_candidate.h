@@ -12,6 +12,7 @@
 int lcs_config_candidate_validate(const lcs_config_t *active,
                                    const lcs_config_t *candidate,
                                    char *error, size_t error_len);
+int lcs_config_candidate_prepare_diagnostic(const lcs_config_t *active, const lcs_config_t *proposed, lcs_config_t *candidate, char *error, size_t error_len, lcs_diagnostic_t *diagnostic);
 int lcs_config_candidate_prepare(const lcs_config_t *active,
                                   const lcs_config_t *proposed,
                                   lcs_config_t *candidate,

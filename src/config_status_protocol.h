@@ -3,13 +3,11 @@
 #define LCS_CONFIG_STATUS_PROTOCOL_H
 
 #include "protocol.h"
+#include "diagnostic_protocol.h"
 
 #define LCS_CONFIG_STATUS_DIGEST_SIZE 65
 #define LCS_CONFIG_STATUS_FORMAT 1
-#define LCS_CONFIG_STATUS_VIEW_FORMAT 2
-#define LCS_CONFIG_STATUS_COMMANDS_FORMAT 3
-#define LCS_CONFIG_STATUS_FROZEN_FORMAT 4
-#define LCS_CONFIG_STATUS_ACTIVATING_FORMAT 5
+#define LCS_CONFIG_STATUS_LOCAL_FORMAT 6
 
 enum { LCS_CONFIG_AUTHORITY_INI = 0, LCS_CONFIG_AUTHORITY_JSON = 1 };
 enum
@@ -49,16 +47,17 @@ typedef struct
     uint16_t count;
     uint16_t self;
     lcs_config_status_node_t nodes[LCS_MAX_NODES];
-    /* Local diagnostics only, never peer readiness/agreement evidence. Legacy
-     * INI uses format 1; JSON uses 2/3; frozen INI uses 4 with no admission,
-     * revisions or mutation capability. Older clients reject new formats. */
+    /* Local format 6 only, never peer readiness/agreement evidence. The
+     * separate advisory peer metadata stays format 1. No previous unreleased
+     * local diagnostic format is accepted. */
     uint8_t authority, admitted, dynamic_commands;
     uint16_t phase;
     uint64_t committed_revision, applied_revision, pending_revision;
     char committed_digest[LCS_CONFIG_STATUS_DIGEST_SIZE];
     char applied_digest[LCS_CONFIG_STATUS_DIGEST_SIZE];
     char pending_digest[LCS_CONFIG_STATUS_DIGEST_SIZE];
-    char error[256];
+    char error[256]; /* Internal daemon log detail; never serialized. */
+    lcs_diagnostic_t diagnostic;
 } lcs_config_status_view_t;
 
 const char *lcs_config_status_phase_name(uint16_t phase);

@@ -4,8 +4,32 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+static void test_typed_response(void)
+{
+    unsigned char payload[1024], saved[1024]; size_t length;
+    lcs_diagnostic_t diagnostic, decoded;
+    lcs_diagnostic_set(&diagnostic, LCS_DIAG_INVALID_ADDRESS, "vip1", "address", "192.0.2.1");
+    diagnostic.line = 17;
+    assert(!lcs_cli_result_encode(payload, sizeof(payload), &length, -1, &diagnostic));
+    assert(length == 6u + LCS_DIAGNOSTIC_SIZE);
+    memcpy(saved, payload, length); int32_t status;
+    assert(!lcs_cli_result_decode(payload, length, &status, &decoded));
+    assert(status == -1 && decoded.code == LCS_DIAG_INVALID_ADDRESS && decoded.line == 17);
+    assert(!strcmp(decoded.subject, "vip1") && !strcmp(decoded.field, "address") && !strcmp(decoded.value, "192.0.2.1"));
+    for (size_t i = 0; i < length; i++) assert(lcs_cli_result_decode(payload, i, &status, &decoded) < 0);
+    assert(lcs_cli_result_decode(payload, length + 1, &status, &decoded) < 0);
+    payload[1] = 1; assert(lcs_cli_result_decode(payload, length, &status, &decoded) < 0);
+    memcpy(payload, saved, length); payload[length - 1] = 'x';
+    assert(lcs_cli_result_decode(payload, length, &status, &decoded) < 0);
+    diagnostic.code = UINT16_MAX; /* Unknown codes remain displayable as numeric data. */
+    assert(!lcs_cli_result_encode(payload, sizeof(payload), &length, -1, &diagnostic));
+    assert(!lcs_cli_result_decode(payload, length, &status, &decoded) && decoded.code == UINT16_MAX);
+    assert(!strcmp(lcs_diagnostic_name(decoded.code), "unknown-error"));
+}
+
 int main(void)
 {
+    test_typed_response();
     lcs_config_mutation_t *request = calloc(1, sizeof(*request)), *decoded = malloc(sizeof(*decoded));
     assert(request && decoded); strcpy(request->id, "edit-a"); request->argc = 4;
     request->argv[0] = "resource"; request->argv[1] = "update"; request->argv[2] = "vip1"; request->argv[3] = "home_node=";
@@ -15,7 +39,7 @@ int main(void)
     assert(!decoded->revision_set && !decoded->digest_set && !strcmp(decoded->argv[3], "home_node="));
     for (size_t n = 0; n < length; n++) assert(lcs_config_mutation_decode(payload, n, decoded) < 0);
     memcpy(copy, payload, length); copy[length] = 0; assert(lcs_config_mutation_decode(copy, length + 1, decoded) < 0);
-    copy[1] = 2; assert(lcs_config_mutation_decode(copy, length, decoded) < 0);
+    copy[1] = 1; assert(lcs_config_mutation_decode(copy, length, decoded) < 0);
     memcpy(copy, payload, length); copy[2 + strlen(request->id) + 1] = 'x';
     assert(lcs_config_mutation_decode(copy, length, decoded) < 0); /* Noncanonical fixed padding. */
     memcpy(copy, payload, length); copy[66] = 4; assert(lcs_config_mutation_decode(copy, length, decoded) < 0);
@@ -51,10 +75,11 @@ int main(void)
     free(block);
     free(request); free(decoded);
 
-    lcs_config_mutation_result_t result = {.result = LCS_CONFIG_MUTATION_UNKNOWN}; strcpy(result.request.id, "edit-a"); strcpy(result.reason, "outcome unknown");
+    lcs_config_mutation_result_t result = {.result = LCS_CONFIG_MUTATION_UNKNOWN}; strcpy(result.request.id, "edit-a"); lcs_diagnostic_set(&result.diagnostic, LCS_DIAG_INVALID_ADDRESS, "vip1", "address", "192.0.2.1");
     lcs_config_mutation_result_t outcome;
     assert(!lcs_config_mutation_result_encode(&result, payload, sizeof(payload), &length));
     assert(length == LCS_CONFIG_MUTATION_RESPONSE_SIZE && !lcs_config_mutation_result_decode(payload, length, &outcome));
+    assert(outcome.diagnostic.code == LCS_DIAG_INVALID_ADDRESS && !strcmp(outcome.diagnostic.value, "192.0.2.1"));
     for (size_t n = 0; n < length; n++) assert(lcs_config_mutation_result_decode(payload, n, &outcome) < 0);
     assert(lcs_config_mutation_result_decode(payload, length + 1, &outcome) < 0);
     result.result = LCS_CONFIG_MUTATION_APPLIED; assert(lcs_config_mutation_result_encode(&result, payload, sizeof(payload), &length) < 0);

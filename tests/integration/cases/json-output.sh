@@ -42,7 +42,17 @@ s=json.load(sys.stdin); assert s["authority"]=="json" and s["admitted"]
 }
 wait_until 45 'automatic JSON catalog admission' json_catalog_admitted
 
-status_json="$("$LCS" --json -s "$(node_socket node1)" status)"
+json_status_ready()
+{
+    status_json="$("$LCS" --json -s "$(node_socket node1)" status)" || return 1
+    printf '%s\n' "$status_json" | python3 -c '
+import json,sys
+s=json.load(sys.stdin)
+assert s["cluster"]["quorum"] and s["cluster"]["effective_protocol"]==6
+assert all(n["state"]=="online" for n in s["nodes"])
+' 2>/dev/null
+}
+wait_until 30 'all members finish activation and protocol negotiation' json_status_ready
 [[ "$(printf '%s\n' "$status_json" | json_get 'data["cluster"]["quorum"]')" == "true" ]] ||
     die "status JSON did not report quorum"
 [[ "$(printf '%s\n' "$status_json" | json_get 'data["cluster"]["effective_protocol"]')" == "6" ]] ||

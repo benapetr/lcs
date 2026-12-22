@@ -24,7 +24,7 @@ pending_status() {
 import json,sys
 s=json.load(sys.stdin)
 assert s["authority"]=="ini" and s["application_state"]=="frozen" and not s["admitted"] and not s["dynamic_commands"]
-assert "readiness persisted" in s["error"]
+assert s["code"] == "definitions-fenced" and s["error"]
 ' 2>/dev/null
 }
 for node in node1 node2 node3; do

@@ -24,6 +24,9 @@ see [runtime definition commands](resource-json.md#runtime-definition-commands).
 Use `resource create/update/delete`, `resource group add/remove/delete` and group
 policy updates with `--request-id` and optional expected-base checks. Mutation
 results use exits 0 applied, 1 rejected, 2 pending and 3 unknown.
+Daemon responses carry stable diagnostic codes and context; the CLI supplies
+human explanations and relevant examples. In JSON, use `code`/`error_code` for
+scripts rather than matching `reason` text. See [CLI diagnostic codes](cli-diagnostics.md).
 Coordinated initialization now seals required request history before preparation.
 A format-2 prepared intent with missing/corrupt history fails before listeners;
 retain/recover its state. Automatic upgrade activation uses this history after
@@ -55,7 +58,7 @@ collection timeouts can retry; uncertain persistence requires disk recovery.
 A learned revision-one activation can resume initial application after restart
 or on a running frozen node without restarting,
 using retained baseline cleanup, old-owner proof and fresh sync/quorum before
-admission. During baseline cleanup, local diagnostic format 5 reports JSON
+admission. During baseline cleanup, local diagnostic format 6 reports JSON
 authority with committed revision 1, applied revision 0 and admission disabled;
 cleanup failures remain visible as blocked. After an existing durable freeze
 reaches readiness, a full member automatically

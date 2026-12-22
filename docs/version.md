@@ -15,6 +15,17 @@ instead of hard-coding an application version. Protocol release labels describe
 the release that introduced a wire version: wire version 5 remains mapped to
 `1.1.0` when the application release changes to `1.1.1`.
 
+## Current unreleased local diagnostics
+
+The 1.2.0 branch replaces its earlier text-based dynamic responses directly:
+mutation format 2, local config-status format 6 and local ordinary-result format 2
+carry numeric diagnostic codes and bounded context. No older unreleased dynamic
+formats are decoded. The CLI renders messages and examples. Released ordinary
+text replies remain readable by the CLI during rolling upgrades; peer wire 6
+and persistent formats are unchanged. See [CLI diagnostic codes](cli-diagnostics.md)
+for the layouts and stable code registry. The incremental notes below describe
+historical implementation formats and do not require preserving them.
+
 ## Peer protocol compatibility
 
 `LCS_PEER_PROTO_MIN_VERSION` and `LCS_PEER_PROTO_VERSION` in

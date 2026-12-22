@@ -739,12 +739,17 @@ supported automatic activation or recovery. Existing
   unknown descriptor result and never resubmit. Automatic activation is separate.
 - [x] Return actionable errors for no quorum, unsupported members, revision
   conflicts, invalid definitions, persistence failures, and failed resource stops.
-  Preserve pending/unknown outcomes, include exact blocked-attempt backend or
-  projection details and recovery instructions, and keep historical admission
-  true despite later failures. Fatal shutdown attempts a bounded nonblocking
+  Preserve pending/unknown outcomes and scope-bound blocked-attempt diagnostics,
+  render recovery instructions in the CLI and retain backend/projection detail
+  in daemon logs. Keep historical admission true despite later failures. Fatal shutdown attempts a bounded nonblocking
   diagnostic flush to existing waiters; lost transport still means unknown.
   Exercise failed backend stops, verified restart repair, reservation write
   failure before PREPARE, blocked exact retries and distinct older/newer scopes.
+- [x] Replace unreleased text-based local responses with numeric diagnostics and
+  structured context, keeping messages and examples in the CLI. Cover definition
+  edits/import, shared offline validation, config status and ordinary operations;
+  preserve pending/unknown facts and released ordinary CLI interoperability.
+  See [CLI diagnostic codes](cli-diagnostics.md).
 - [x] Provide structured `--json` results and consistent CLI exit codes.
   Exercise public VIP/group/policy/dependency edits through real daemon processes,
   old-base retries, descriptor conflicts, origin restart, quorum-only refusal,

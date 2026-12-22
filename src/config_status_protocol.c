@@ -131,10 +131,7 @@ int lcs_config_status_view_encode(const lcs_config_status_view_t *view, void *pa
         return -1;
     lcs_buf_writer_t w;
     lcs_buf_writer_init(&w, payload, cap);
-    uint16_t format = view->phase == LCS_CONFIG_DIAG_FROZEN ? LCS_CONFIG_STATUS_FROZEN_FORMAT :
-        view->authority == LCS_CONFIG_AUTHORITY_JSON && !view->applied_revision ? LCS_CONFIG_STATUS_ACTIVATING_FORMAT :
-        view->dynamic_commands ? LCS_CONFIG_STATUS_COMMANDS_FORMAT :
-        view->authority == LCS_CONFIG_AUTHORITY_JSON ? LCS_CONFIG_STATUS_VIEW_FORMAT : LCS_CONFIG_STATUS_FORMAT;
+    uint16_t format = LCS_CONFIG_STATUS_LOCAL_FORMAT;
     if (lcs_buf_put_u16(&w, format) || lcs_buf_put_u16(&w, view->count) || lcs_buf_put_u16(&w, view->self))
         return -1;
     for (size_t i = 0; i < view->count; i++)
@@ -146,15 +143,15 @@ int lcs_config_status_view_encode(const lcs_config_status_view_t *view, void *pa
             (node->known && put_status(&w, &node->status)))
             return -1;
     }
-    if (format >= LCS_CONFIG_STATUS_VIEW_FORMAT &&
+    if (
         (lcs_buf_put_u8(&w, view->authority) || lcs_buf_put_u8(&w, view->admitted) ||
          lcs_buf_put_u16(&w, view->phase) || lcs_buf_put_u64(&w, view->committed_revision) ||
          lcs_buf_put_u64(&w, view->applied_revision) || lcs_buf_put_u64(&w, view->pending_revision) ||
          lcs_buf_put_fixed_string(&w, view->committed_digest, sizeof(view->committed_digest)) ||
          lcs_buf_put_fixed_string(&w, view->applied_digest, sizeof(view->applied_digest)) ||
          lcs_buf_put_fixed_string(&w, view->pending_digest, sizeof(view->pending_digest)) ||
-         lcs_buf_put_fixed_string(&w, view->error, sizeof(view->error)))) return -1;
-    if (format == LCS_CONFIG_STATUS_COMMANDS_FORMAT && lcs_buf_put_u8(&w, view->dynamic_commands)) return -1;
+         lcs_diagnostic_put(&w, &view->diagnostic))) return -1;
+    if (lcs_buf_put_u8(&w, view->dynamic_commands)) return -1;
     *length = w.len;
     return 0;
 }
@@ -165,9 +162,7 @@ int lcs_config_status_view_decode(const void *payload, size_t length, lcs_config
     lcs_buf_reader_init(&r, payload, length);
     lcs_config_status_view_t next = {0};
     uint16_t format;
-    if (lcs_buf_get_u16(&r, &format) || (format != LCS_CONFIG_STATUS_FORMAT && format != LCS_CONFIG_STATUS_VIEW_FORMAT &&
-        format != LCS_CONFIG_STATUS_COMMANDS_FORMAT && format != LCS_CONFIG_STATUS_FROZEN_FORMAT &&
-        format != LCS_CONFIG_STATUS_ACTIVATING_FORMAT) ||
+    if (lcs_buf_get_u16(&r, &format) || format != LCS_CONFIG_STATUS_LOCAL_FORMAT ||
         lcs_buf_get_u16(&r, &next.count) || lcs_buf_get_u16(&r, &next.self) ||
         !next.count || next.count > LCS_MAX_NODES || next.self >= next.count)
         return -1;
@@ -180,20 +175,16 @@ int lcs_config_status_view_decode(const void *payload, size_t length, lcs_config
             node->known > 1 || (node->known && get_status(&r, &node->status)))
             return -1;
     }
-    if (format >= LCS_CONFIG_STATUS_VIEW_FORMAT &&
+    if (
         (lcs_buf_get_u8(&r, &next.authority) ||
-         next.authority != (format == LCS_CONFIG_STATUS_FROZEN_FORMAT ? LCS_CONFIG_AUTHORITY_INI : LCS_CONFIG_AUTHORITY_JSON) ||
          lcs_buf_get_u8(&r, &next.admitted) || lcs_buf_get_u16(&r, &next.phase) ||
          lcs_buf_get_u64(&r, &next.committed_revision) || lcs_buf_get_u64(&r, &next.applied_revision) ||
          lcs_buf_get_u64(&r, &next.pending_revision) ||
          get_string(&r, next.committed_digest, sizeof(next.committed_digest)) ||
          get_string(&r, next.applied_digest, sizeof(next.applied_digest)) ||
          get_string(&r, next.pending_digest, sizeof(next.pending_digest)) ||
-         get_string(&r, next.error, sizeof(next.error)))) return -1;
-    if (format == LCS_CONFIG_STATUS_COMMANDS_FORMAT && (lcs_buf_get_u8(&r, &next.dynamic_commands) || next.dynamic_commands != 1)) return -1;
-    if (format == LCS_CONFIG_STATUS_FROZEN_FORMAT && next.phase != LCS_CONFIG_DIAG_FROZEN) return -1;
-    if ((format == LCS_CONFIG_STATUS_ACTIVATING_FORMAT && next.applied_revision) ||
-        ((format == LCS_CONFIG_STATUS_VIEW_FORMAT || format == LCS_CONFIG_STATUS_COMMANDS_FORMAT) && !next.applied_revision)) return -1;
+         lcs_diagnostic_get(&r, &next.diagnostic))) return -1;
+    if (lcs_buf_get_u8(&r, &next.dynamic_commands)) return -1;
     if (r.off != r.len || !view_valid(&next))
         return -1;
     *view = next;

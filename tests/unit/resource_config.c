@@ -219,6 +219,40 @@ static void test_import(void)
     free(document);
 }
 
+static void test_typed_validation(void)
+{
+    load_base();
+    lcs_config_t *candidate = malloc(sizeof(*candidate)), *before = malloc(sizeof(*before));
+    assert(candidate && before);
+    memset(candidate, 0x3b, sizeof(*candidate)); *before = *candidate;
+    struct { const char *args[6]; int argc; uint16_t code; const char *field; } cases[] = {
+        {{"resource", "create", "new", "vip"}, 4, LCS_DIAG_INVALID_ADDRESS, "address"},
+        {{"resource", "create", "new", "vip", "address=192.0.2.1"}, 5, LCS_DIAG_INVALID_ADDRESS, "address"},
+        {{"resource", "create", "new", "vip", "address=192.0.2.1/32"}, 5, LCS_DIAG_INVALID_INTERFACE, "interface"},
+        {{"resource", "create", "new", "service", "systemd_unit=bad"}, 5, LCS_DIAG_INVALID_SERVICE_UNIT, "systemd_unit"},
+        {{"resource", "create", "public", "vip"}, 4, LCS_DIAG_RESOURCE_EXISTS, "type"},
+        {{"resource", "update", "public", "depends_on=app"}, 4, LCS_DIAG_DEPENDENCY_CYCLE, "depends_on"},
+        {{"resource", "update", "public", "priority=0"}, 4, LCS_DIAG_INVALID_PRIORITY, "priority"},
+        {{"resource", "update", "public", "priority=3", "priority=4"}, 5, LCS_DIAG_DUPLICATE_OPTION, "priority"},
+        {{"resource", "update", "public", "group=missing"}, 4, LCS_DIAG_UNKNOWN_GROUP, "group"},
+        {{"resource", "group", "update", "missing", "mode=strict"}, 5, LCS_DIAG_UNKNOWN_GROUP, ""},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++)
+    {
+        char error[256]; lcs_diagnostic_t diagnostic = {0};
+        assert(lcs_resource_config_edit_diagnostic(&base, 42, 42, cases[i].argc, cases[i].args,
+            candidate, error, sizeof(error), &diagnostic) < 0);
+        assert(diagnostic.code == cases[i].code && !strcmp(diagnostic.field, cases[i].field));
+        assert(!memcmp(candidate, before, sizeof(*candidate)));
+        assert(*error); /* Internal logging still has its diagnostic text. */
+    }
+    char error[256]; lcs_diagnostic_t diagnostic; uint64_t revision;
+    assert(lcs_resource_config_decode_diagnostic("{\n", 2, &base, candidate, &revision,
+        error, sizeof(error), &diagnostic) < 0);
+    assert(diagnostic.code == LCS_DIAG_INVALID_JSON && diagnostic.line);
+    free(candidate); free(before);
+}
+
 int main(void)
 {
     load_base();
@@ -351,6 +385,7 @@ int main(void)
     assert(lcs_resource_config_edit(&base, LCS_RESOURCE_REVISION_MAX,
         LCS_RESOURCE_REVISION_MAX, 3, remove_extra, &candidate, err, sizeof(err)) == -1);
     assert(strstr(err, "exhausted"));
+    test_typed_validation();
     test_incarnations();
     test_import();
     puts("resource JSON unit tests passed");

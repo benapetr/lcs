@@ -121,7 +121,7 @@ static void move_complete(int epoll_fd, move_runtime_t *move)
 
     if (move->origin == LCS_MOVE_ORIGIN_CLI_SERVER)
     {
-        cli_server_complete_move(epoll_fd, move->cli_server_slot, move->cli_server_id, move->cli_server_seq, move->final_status, move->final_message);
+        cli_server_complete_move(epoll_fd, move->cli_server_slot, move->cli_server_id, move->cli_server_seq, move->final_status, move->final_status == 0 ? LCS_DIAG_MOVE_COMPLETED : LCS_DIAG_OPERATION_FAILED, move->final_message);
     } else if (move->origin == LCS_MOVE_ORIGIN_PEER)
     {
         peer_queue_simple_resp(epoll_fd, move->source_node_idx, move->peer_seq, LCS_MSG_MOVE_RESP, move->final_status, move->final_message);
@@ -170,9 +170,9 @@ static void move_rpc_callback(void *ctx, int status, const unsigned char *payloa
         move->pending_rpcs--;
 }
 
-static void move_fail_immediate_cli_server(int epoll_fd, int cli_server_slot, uint64_t cli_server_id, uint32_t cli_server_seq, const char *message)
+static void move_fail_immediate_cli_server(int epoll_fd, int cli_server_slot, uint64_t cli_server_id, uint32_t cli_server_seq, uint16_t code, const char *message)
 {
-    cli_server_complete_move(epoll_fd, cli_server_slot, cli_server_id, cli_server_seq, -1, message);
+    cli_server_complete_move(epoll_fd, cli_server_slot, cli_server_id, cli_server_seq, -1, code, message);
 }
 
 static int move_validate_request(const void *payload, uint32_t len, int *resource_idx, int *target_idx, char *message, size_t message_len)
@@ -180,36 +180,36 @@ static int move_validate_request(const void *payload, uint32_t len, int *resourc
     if (g_state.config_application_fenced)
     {
         snprintf(message, message_len, "cluster resource definitions are being reconciled; moves are temporarily fenced");
-        return -1;
+        return -LCS_DIAG_DEFINITIONS_FENCED;
     }
     char vip_name[LCS_NAME_MAX + 1];
     char target_name[LCS_NAME_MAX + 1];
     if (lcs_decode_move_req(payload, len, vip_name, sizeof(vip_name), target_name, sizeof(target_name)) != 0)
     {
         snprintf(message, message_len, "invalid move request length");
-        return -1;
+        return -LCS_DIAG_INVALID_REQUEST;
     }
     *resource_idx = lcs_config_resource_index(&g_state.cfg, vip_name);
     *target_idx = lcs_config_node_index(&g_state.cfg, target_name);
     if (*resource_idx < 0 || *target_idx < 0)
     {
         snprintf(message, message_len, "unknown VIP or target node");
-        return -1;
+        return *resource_idx < 0 ? -LCS_DIAG_UNKNOWN_RESOURCE : -LCS_DIAG_UNKNOWN_NODE;
     }
     if (!cluster_has_quorum())
     {
         snprintf(message, message_len, "majority quorum is not available");
-        return -1;
+        return -LCS_DIAG_NO_QUORUM;
     }
     if (g_state.cfg.nodes[*target_idx].role != LCS_NODE_FULL)
     {
         snprintf(message, message_len, "target node is not a full-member");
-        return -1;
+        return -LCS_DIAG_FULL_MEMBER_REQUIRED;
     }
     if (g_state.resources[*resource_idx].disabled)
     {
         snprintf(message, message_len, "resource is administratively stopped");
-        return -1;
+        return -LCS_DIAG_RESOURCE_STOPPED;
     }
     return 0;
 }
@@ -436,7 +436,7 @@ static int move_start_remote_target(int epoll_fd, int cli_server_slot, uint32_t 
     move_runtime_t *move = move_alloc();
     if (!move)
     {
-        move_fail_immediate_cli_server(epoll_fd, cli_server_slot, cli_server_id, cli_server_seq, "move table is full");
+        move_fail_immediate_cli_server(epoll_fd, cli_server_slot, cli_server_id, cli_server_seq, LCS_DIAG_OPERATION_FAILED, "move table is full");
         return -1;
     }
     move->origin = LCS_MOVE_ORIGIN_CLI_SERVER;
@@ -568,7 +568,7 @@ int move_start_cli_server(int epoll_fd, int cli_server_slot, uint32_t cli_server
     {
         cli_server_complete_move(epoll_fd, cli_server_slot,
                                  g_state.cli_servers[cli_server_slot].id,
-                                 cli_server_seq, -1,
+                                 cli_server_seq, -1, LCS_DIAG_DEFINITIONS_FENCED,
                                  "cluster configuration reload is in progress");
         return -1;
     }
@@ -576,9 +576,10 @@ int move_start_cli_server(int epoll_fd, int cli_server_slot, uint32_t cli_server
     int target_idx = -1;
     char message[128] = "";
     uint64_t cli_server_id = g_state.cli_servers[cli_server_slot].id;
-    if (move_validate_request(payload, len, &resource_idx, &target_idx, message, sizeof(message)) != 0)
+    int validation = move_validate_request(payload, len, &resource_idx, &target_idx, message, sizeof(message));
+    if (validation != 0)
     {
-        move_fail_immediate_cli_server(epoll_fd, cli_server_slot, cli_server_id, cli_server_seq, message);
+        move_fail_immediate_cli_server(epoll_fd, cli_server_slot, cli_server_id, cli_server_seq, (uint16_t)-validation, message);
         return -1;
     }
     int anchor_idx = group_move_anchor_resource(resource_idx);
@@ -595,7 +596,7 @@ int move_start_cli_server(int epoll_fd, int cli_server_slot, uint32_t cli_server
                             g_state.cfg.resources[resource_idx].name,
                             g_state.cfg.nodes[target_idx].name) != 0)
     {
-        move_fail_immediate_cli_server(epoll_fd, cli_server_slot, cli_server_id, cli_server_seq, "failed to encode move request");
+        move_fail_immediate_cli_server(epoll_fd, cli_server_slot, cli_server_id, cli_server_seq, LCS_DIAG_OPERATION_FAILED, "failed to encode move request");
         return -1;
     }
     if (target_idx != g_state.self_index)
@@ -606,7 +607,7 @@ int move_start_cli_server(int epoll_fd, int cli_server_slot, uint32_t cli_server
     move_runtime_t *move = move_alloc();
     if (!move)
     {
-        move_fail_immediate_cli_server(epoll_fd, cli_server_slot, cli_server_id, cli_server_seq, "move table is full");
+        move_fail_immediate_cli_server(epoll_fd, cli_server_slot, cli_server_id, cli_server_seq, LCS_DIAG_OPERATION_FAILED, "move table is full");
         return -1;
     }
     move->origin = LCS_MOVE_ORIGIN_CLI_SERVER;

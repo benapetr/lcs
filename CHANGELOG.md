@@ -2,6 +2,8 @@
 
 ## v1.2.0
 
+- Replaced unreleased text-based daemon/CLI errors with numeric diagnostic codes and structured context. The CLI supplies explanations and examples; JSON exposes stable diagnostic identifiers. Pending/unknown outcomes remain distinct, and detailed backend/storage diagnostics stay in daemon logs.
+
 - Added runtime resource and group definition commands, policy changes, JSON validation/export/import, and distributed configuration with automatic conversion after all configured members finish upgrading. Human-maintained INI files remain unchanged.
 - Peer wire protocol 6 is introduced in v1.2.0; the supported range remains 5–6 for rolling upgrades from v1.1.x.
 - Validated binary rolling upgrade, real VIP and dependent systemd service operations, witness catch-up and full-cluster restart on three lab hosts. Activation showed a 16.583-second gap between successful ICMP replies; storage-stall isolation and broader failure testing remain outstanding (see `docs/lab-validation-2026-12-22.md`).

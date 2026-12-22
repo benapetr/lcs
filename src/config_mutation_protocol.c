@@ -66,7 +66,7 @@ int lcs_config_mutation_decode(const void *payload, size_t length, lcs_config_mu
 }
 static bool result_valid(const lcs_config_mutation_result_t *result)
 {
-    return result->result <= LCS_CONFIG_MUTATION_UNKNOWN && result->reason[0] && memchr(result->reason, 0, sizeof(result->reason)) &&
+    return result->result <= LCS_CONFIG_MUTATION_UNKNOWN &&
         (result->result != LCS_CONFIG_MUTATION_APPLIED || result->request.state == LCS_CONFIG_REQUEST_APPLIED) &&
         (result->result != LCS_CONFIG_MUTATION_PENDING || result->request.state == LCS_CONFIG_REQUEST_COMMITTED) &&
         (result->result != LCS_CONFIG_MUTATION_REJECTED || result->request.state == LCS_CONFIG_REQUEST_UNKNOWN);
@@ -78,7 +78,7 @@ int lcs_config_mutation_result_encode(const lcs_config_mutation_result_t *result
     if (lcs_buf_put_u16(&w, LCS_CONFIG_MUTATION_FORMAT) || lcs_buf_put_u8(&w, result->result) ||
         lcs_config_request_view_encode(&result->request, w.data + w.len, w.cap - w.len, &n)) return -1;
     w.len += n;
-    if (lcs_buf_put_fixed_string(&w, result->reason, sizeof(result->reason))) return -1;
+    if (lcs_diagnostic_put(&w, &result->diagnostic)) return -1;
     *length = w.len; return 0;
 }
 int lcs_config_mutation_result_decode(const void *payload, size_t length, lcs_config_mutation_result_t *result)
@@ -89,7 +89,7 @@ int lcs_config_mutation_result_decode(const void *payload, size_t length, lcs_co
     if (lcs_buf_get_u16(&r, &format) || format != LCS_CONFIG_MUTATION_FORMAT || lcs_buf_get_u8(&r, &next.result) ||
         lcs_config_request_view_decode(r.data + r.off, LCS_CONFIG_REQUEST_STATUS_SIZE, &next.request)) return -1;
     r.off += LCS_CONFIG_REQUEST_STATUS_SIZE;
-    if (fixed(&r, next.reason, sizeof(next.reason)) || !result_valid(&next)) return -1;
+    if (lcs_diagnostic_get(&r, &next.diagnostic) || !result_valid(&next)) return -1;
     *result = next; return 0;
 }
 

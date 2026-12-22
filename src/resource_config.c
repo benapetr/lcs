@@ -16,6 +16,21 @@ static int fail(char *err, size_t len, const char *message)
     return -1;
 }
 
+static int fail_diagnostic(lcs_diagnostic_t *diagnostic, char *err, size_t len, const char *message)
+{
+    if (diagnostic && diagnostic->code == LCS_DIAG_OK)
+        diagnostic->code = LCS_DIAG_INVALID_DEFINITION;
+    return fail(err, len, message);
+}
+
+static int fail_code(lcs_diagnostic_t *diagnostic, uint16_t code,
+                     const char *subject, const char *field, const char *value,
+                     char *err, size_t len, const char *message)
+{
+    lcs_diagnostic_set(diagnostic, code, subject, field, value);
+    return fail_diagnostic(diagnostic, err, len, message);
+}
+
 static bool name_valid(const char *name)
 {
     return name && strlen(name) <= LCS_NAME_MAX && lcs_valid_name(name);
@@ -76,7 +91,7 @@ static int decode_group(const char *name, json_t *object, lcs_group_config_t *gr
 }
 
 static int decode_resource(const char *name, json_t *object,
-                           lcs_resource_config_t *resource, bool dynamic, uint64_t revision)
+                           lcs_resource_config_t *resource, bool dynamic, uint64_t revision, lcs_diagnostic_t *diagnostic)
 {
     static const char *const keys[] = {
         "type", "address", "interface", "systemd_unit", "group", "home_node",
@@ -100,10 +115,14 @@ static int decode_resource(const char *name, json_t *object,
     resource->type = strcmp(type, "vip") == 0 ? LCS_RESOURCE_VIP :
                      strcmp(type, "service") == 0 ? LCS_RESOURCE_SERVICE : 0;
     if (!resource->type)
+    {
+        lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_RESOURCE_TYPE, name, "type", type);
         return -1;
+    }
 #define GET(key, member) \
-    if (string_field(object, key, resource->member, sizeof(resource->member), false)) \
-        return -1
+    if (string_field(object, key, resource->member, sizeof(resource->member), false)) { \
+        lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_OPTION, name, key, json_string_value(json_object_get(object, key))); \
+        return -1; }
     GET("address", address);
     GET("interface", interface);
     GET("systemd_unit", systemd_unit);
@@ -124,7 +143,7 @@ static int decode_resource(const char *name, json_t *object,
     {
         if (!json_is_integer(priority) || json_integer_value(priority) <= 0 ||
             (uint64_t)json_integer_value(priority) > UINT32_MAX)
-            return -1;
+        { lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_PRIORITY, name, "priority", NULL); return -1; }
         resource->priority_set = true;
         resource->priority = (uint32_t)json_integer_value(priority);
     }
@@ -149,21 +168,24 @@ static int decode_resource(const char *name, json_t *object,
     return 0;
 }
 
-int lcs_resource_config_decode(const char *document, size_t length,
+int lcs_resource_config_decode_diagnostic(const char *document, size_t length,
                                const lcs_config_t *base, lcs_config_t *candidate,
-                               uint64_t *revision, char *err, size_t err_len)
+                               uint64_t *revision, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {
+    lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_DEFINITION, NULL, NULL, NULL);
     static const char *const keys[] = {
         "schema_version", "cluster", "revision", "groups", "resources", NULL
     };
     if (!document || !length || length > LCS_RESOURCE_DOCUMENT_MAX)
-        return fail(err, err_len, "resource JSON document is empty or exceeds 512 KiB");
+        return fail_code(diagnostic, LCS_DIAG_DOCUMENT_LIMIT, NULL, NULL, NULL, err, err_len, "resource JSON document is empty or exceeds 512 KiB");
     json_error_t json_error;
     json_t *root = json_loadb(document, length, JSON_REJECT_DUPLICATES, &json_error);
     if (!root)
     {
         if (err && err_len)
             snprintf(err, err_len, "resource JSON line %d: %s", json_error.line, json_error.text);
+        lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_JSON, NULL, NULL, NULL);
+        if (diagnostic) diagnostic->line = (uint32_t)json_error.line;
         return -1;
     }
     int rc = -1;
@@ -183,13 +205,13 @@ int lcs_resource_config_decode(const char *document, size_t length,
         !json_is_object(resources) || json_object_size(groups) > LCS_MAX_GROUPS ||
         json_object_size(resources) > LCS_MAX_RESOURCES)
     {
-        fail(err, err_len, "invalid resource JSON envelope, schema version, cluster, or collection limits");
+        fail_code(diagnostic, LCS_DIAG_INVALID_DOCUMENT, NULL, NULL, NULL, err, err_len, "invalid resource JSON envelope, schema version, cluster, or collection limits");
         goto out;
     }
     next = malloc(sizeof(*next));
     if (!next)
     {
-        fail(err, err_len, "out of memory decoding resource configuration");
+        fail_code(diagnostic, LCS_DIAG_OUT_OF_MEMORY, NULL, NULL, NULL, err, err_len, "out of memory decoding resource configuration");
         goto out;
     }
     *next = *base;
@@ -203,7 +225,7 @@ int lcs_resource_config_decode(const char *document, size_t length,
     {
         if (decode_group(name, value, &next->groups[next->group_count++]))
         {
-            fail(err, err_len, "invalid group definition in resource JSON");
+            fail_code(diagnostic, LCS_DIAG_INVALID_GROUP_POLICY, name, NULL, NULL, err, err_len, "invalid group definition in resource JSON");
             goto out;
         }
     }
@@ -211,13 +233,15 @@ int lcs_resource_config_decode(const char *document, size_t length,
     {
         if (decode_resource(name, value, &next->resources[next->resource_count++],
                             next->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION,
-                            (uint64_t)json_integer_value(rev)))
+                            (uint64_t)json_integer_value(rev), diagnostic))
         {
-            fail(err, err_len, "invalid resource definition in resource JSON");
+            if (diagnostic && diagnostic->code == LCS_DIAG_INVALID_DEFINITION)
+                lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_DEFINITION, name, NULL, NULL);
+            fail_diagnostic(diagnostic, err, err_len, "invalid resource definition in resource JSON");
             goto out;
         }
     }
-    if (lcs_config_candidate_prepare(base, next, next, err, err_len))
+    if (lcs_config_candidate_prepare_diagnostic(base, next, next, err, err_len, diagnostic))
         goto out;
     *candidate = *next;
     *revision = (uint64_t)json_integer_value(rev);
@@ -344,7 +368,7 @@ out:
 }
 
 static int apply_options(json_t *object, int argc, const char *const *argv,
-                          bool group, char *err, size_t err_len)
+                          bool group, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {
     static const char *const resource_options[] = {
         "address", "interface", "systemd_unit", "group", "home_node", "priority",
@@ -354,7 +378,7 @@ static int apply_options(json_t *object, int argc, const char *const *argv,
     const char *const *allowed = group ? group_options : resource_options;
     json_t *seen = json_object();
     if (!seen)
-        return fail(err, err_len, "out of memory editing resource configuration");
+        return fail_code(diagnostic, LCS_DIAG_OUT_OF_MEMORY, NULL, NULL, NULL, err, err_len, "out of memory editing resource configuration");
     int result = -1;
     for (int i = 0; i < argc; i++)
     {
@@ -362,7 +386,7 @@ static int apply_options(json_t *object, int argc, const char *const *argv,
         char key[32];
         if (!eq || eq == argv[i] || (size_t)(eq - argv[i]) >= sizeof(key))
         {
-            fail(err, err_len, "definition options must use key=value syntax");
+            fail_code(diagnostic, LCS_DIAG_INVALID_OPTION, NULL, NULL, argv[i], err, err_len, "definition options must use key=value syntax");
             goto out;
         }
         memcpy(key, argv[i], (size_t)(eq - argv[i]));
@@ -373,7 +397,7 @@ static int apply_options(json_t *object, int argc, const char *const *argv,
                 supported = true;
         if (!supported || json_object_get(seen, key))
         {
-            fail(err, err_len, "unknown or repeated definition option");
+            fail_code(diagnostic, json_object_get(seen, key) ? LCS_DIAG_DUPLICATE_OPTION : LCS_DIAG_INVALID_OPTION, NULL, key, eq + 1, err, err_len, "unknown or repeated definition option");
             goto out;
         }
         if (json_object_set(seen, key, json_true()))
@@ -393,19 +417,19 @@ static int apply_options(json_t *object, int argc, const char *const *argv,
             {
                 if (*p < '0' || *p > '9' || number > UINT32_MAX / 10u)
                 {
-                    fail(err, err_len, "priority must be a positive 32-bit integer");
+                    fail_code(diagnostic, LCS_DIAG_INVALID_PRIORITY, NULL, key, value, err, err_len, "priority must be a positive 32-bit integer");
                     goto out;
                 }
                 number = number * 10u + (unsigned)(*p - '0');
                 if (number > UINT32_MAX)
                 {
-                    fail(err, err_len, "priority must be a positive 32-bit integer");
+                    fail_code(diagnostic, LCS_DIAG_INVALID_PRIORITY, NULL, key, value, err, err_len, "priority must be a positive 32-bit integer");
                     goto out;
                 }
             }
             if (!number)
             {
-                fail(err, err_len, "priority must be a positive 32-bit integer");
+                fail_code(diagnostic, LCS_DIAG_INVALID_PRIORITY, NULL, key, value, err, err_len, "priority must be a positive 32-bit integer");
                 goto out;
             }
             field = json_integer((json_int_t)number);
@@ -422,7 +446,7 @@ static int apply_options(json_t *object, int argc, const char *const *argv,
                 if (!length || length > LCS_NAME_MAX)
                 {
                     json_decref(field);
-                    fail(err, err_len, "depends_on must contain comma-separated resource names");
+                    fail_code(diagnostic, LCS_DIAG_INVALID_DEPENDENCY, NULL, key, value, err, err_len, "depends_on must contain comma-separated resource names");
                     goto out;
                 }
                 if (json_array_append_new(field, json_stringn(start, length)))
@@ -443,64 +467,64 @@ static int apply_options(json_t *object, int argc, const char *const *argv,
     result = 0;
     goto out;
 memory:
-    fail(err, err_len, "out of memory editing resource configuration");
+    fail_code(diagnostic, LCS_DIAG_OUT_OF_MEMORY, NULL, NULL, NULL, err, err_len, "out of memory editing resource configuration");
 out:
     json_decref(seen);
     return result;
 }
 
 static int edit_group(json_t *groups, json_t *resources, int argc,
-                       const char *const *argv, char *err, size_t err_len)
+                       const char *const *argv, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {
     if (argc < 4 || !name_valid(argv[3]))
-        return fail(err, err_len, "expected resource group ACTION GROUP [resources or options]");
+        return fail_code(diagnostic, LCS_DIAG_INVALID_ARGUMENT_COUNT, NULL, NULL, NULL, err, err_len, "expected resource group ACTION GROUP [resources or options]");
     const char *action = argv[2], *name = argv[3];
     json_t *group = json_object_get(groups, name);
     if (!strcmp(action, "create"))
     {
         if (group)
-            return fail(err, err_len, "group already exists");
+            return fail_code(diagnostic, LCS_DIAG_GROUP_EXISTS, name, NULL, NULL, err, err_len, "group already exists");
         group = json_pack("{s:s,s:s}", "type", "keep-together", "mode", "best-effort");
         if (!group || json_object_set_new(groups, name, group))
-            return fail(err, err_len, "cannot create group definition");
-        return apply_options(group, argc - 4, argv + 4, true, err, err_len);
+            return fail_diagnostic(diagnostic, err, err_len, "cannot create group definition");
+        return apply_options(group, argc - 4, argv + 4, true, err, err_len, diagnostic);
     }
     if (!strcmp(action, "update"))
     {
         if (!group || argc == 4)
-            return fail(err, err_len, "group update requires an existing group and key=value options");
-        return apply_options(group, argc - 4, argv + 4, true, err, err_len);
+            return fail_code(diagnostic, !group ? LCS_DIAG_UNKNOWN_GROUP : LCS_DIAG_INVALID_ARGUMENT_COUNT, name, NULL, NULL, err, err_len, "group update requires an existing group and key=value options");
+        return apply_options(group, argc - 4, argv + 4, true, err, err_len, diagnostic);
     }
     if (!strcmp(action, "add"))
     {
         if (argc == 4)
-            return fail(err, err_len, "group add requires at least one resource");
+            return fail_code(diagnostic, LCS_DIAG_INVALID_ARGUMENT_COUNT, name, NULL, NULL, err, err_len, "group add requires at least one resource");
         if (!group)
         {
             group = json_pack("{s:s,s:s}", "type", "keep-together", "mode", "best-effort");
             if (!group || json_object_set_new(groups, name, group))
-                return fail(err, err_len, "cannot create group definition");
+                return fail_diagnostic(diagnostic, err, err_len, "cannot create group definition");
         }
         for (int i = 4; i < argc; i++)
         {
             json_t *resource = json_object_get(resources, argv[i]);
             if (!resource)
-                return fail(err, err_len, "group add references an unknown resource");
+                return fail_code(diagnostic, LCS_DIAG_UNKNOWN_RESOURCE, argv[i], "group", name, err, err_len, "group add references an unknown resource");
             if (put_string(resource, "group", name))
-                return fail(err, err_len, "cannot assign resource to group");
+                return fail_diagnostic(diagnostic, err, err_len, "cannot assign resource to group");
         }
         return 0;
     }
     if (!strcmp(action, "remove") || !strcmp(action, "delete"))
     {
         if (!group)
-            return fail(err, err_len, "group does not exist");
+            return fail_code(diagnostic, LCS_DIAG_UNKNOWN_GROUP, name, NULL, NULL, err, err_len, "group does not exist");
         for (int i = 4; i < argc; i++)
         {
             json_t *resource = json_object_get(resources, argv[i]);
             const char *assigned = json_string_value(json_object_get(resource, "group"));
             if (!assigned || strcmp(assigned, name))
-                return fail(err, err_len, "resource is not a member of this group");
+                return fail_code(diagnostic, LCS_DIAG_NOT_GROUP_MEMBER, argv[i], "group", name, err, err_len, "resource is not a member of this group");
             json_object_del(resource, "group");
         }
         const char *resource_name;
@@ -521,25 +545,26 @@ static int edit_group(json_t *groups, json_t *resources, int argc,
             json_object_del(groups, name);
         return 0;
     }
-    return fail(err, err_len, "unknown resource group definition action");
+    return fail_code(diagnostic, LCS_DIAG_INVALID_REQUEST, name, NULL, action, err, err_len, "unknown resource group definition action");
 }
 
-int lcs_resource_config_edit(const lcs_config_t *base, uint64_t current_revision,
+int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t current_revision,
                              uint64_t expected_revision, int argc,
                              const char *const *argv, lcs_config_t *candidate,
-                             char *err, size_t err_len)
+                             char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {
+    lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_DEFINITION, NULL, NULL, NULL);
     if (expected_revision != current_revision)
-        return fail(err, err_len, "configuration revision conflict; refresh and retry");
+        return fail_code(diagnostic, LCS_DIAG_REVISION_CONFLICT, NULL, NULL, NULL, err, err_len, "configuration revision conflict; refresh and retry");
     if (current_revision >= LCS_RESOURCE_REVISION_MAX)
-        return fail(err, err_len, "resource configuration revision exhausted");
+        return fail_code(diagnostic, LCS_DIAG_REVISION_EXHAUSTED, NULL, NULL, NULL, err, err_len, "resource configuration revision exhausted");
     if (argc < 3 || argc > 64 || !argv)
-        return fail(err, err_len, "expected a resource definition command");
+        return fail_code(diagnostic, LCS_DIAG_INVALID_ARGUMENT_COUNT, NULL, NULL, NULL, err, err_len, "expected a resource definition command");
     for (int i = 0; i < argc; i++)
         if (!argv[i] || strlen(argv[i]) > LCS_PATH_MAX + 32u)
-            return fail(err, err_len, "definition argument is missing or too long");
+            return fail_diagnostic(diagnostic, err, err_len, "definition argument is missing or too long");
     if (strcmp(argv[0], "resource"))
-        return fail(err, err_len, "expected a resource definition command");
+        return fail_code(diagnostic, LCS_DIAG_INVALID_ARGUMENT_COUNT, NULL, NULL, NULL, err, err_len, "expected a resource definition command");
     char *document = NULL;
     size_t length;
     if (lcs_resource_config_encode(base, current_revision, &document, &length, err, err_len))
@@ -548,20 +573,20 @@ int lcs_resource_config_edit(const lcs_config_t *base, uint64_t current_revision
     json_t *root = json_loadb(document, length, JSON_REJECT_DUPLICATES, &parse_error);
     free(document);
     if (!root)
-        return fail(err, err_len, "cannot construct definition candidate");
+        return fail_diagnostic(diagnostic, err, err_len, "cannot construct definition candidate");
     int rc = -1;
     json_t *resources = json_object_get(root, "resources");
     json_t *groups = json_object_get(root, "groups");
     if (!strcmp(argv[1], "group"))
     {
-        if (edit_group(groups, resources, argc, argv, err, err_len))
+        if (edit_group(groups, resources, argc, argv, err, err_len, diagnostic))
             goto out;
     }
     else
     {
         if (!name_valid(argv[2]))
         {
-            fail(err, err_len, "invalid resource name");
+            fail_code(diagnostic, LCS_DIAG_INVALID_NAME, argv[2], NULL, NULL, err, err_len, "invalid resource name");
             goto out;
         }
         json_t *resource = json_object_get(resources, argv[2]);
@@ -569,40 +594,40 @@ int lcs_resource_config_edit(const lcs_config_t *base, uint64_t current_revision
         {
             if (resource || argc < 4 || (strcmp(argv[3], "vip") && strcmp(argv[3], "service")))
             {
-                fail(err, err_len, "resource create requires a new name and type vip or service");
+                fail_code(diagnostic, resource ? LCS_DIAG_RESOURCE_EXISTS : argc < 4 ? LCS_DIAG_INVALID_ARGUMENT_COUNT : LCS_DIAG_INVALID_RESOURCE_TYPE, argv[2], "type", argc >= 4 ? argv[3] : "", err, err_len, "resource create requires a new name and type vip or service");
                 goto out;
             }
             resource = json_pack("{s:s}", "type", argv[3]);
             if (!resource || json_object_set_new(resources, argv[2], resource))
             {
-                fail(err, err_len, "cannot create resource definition");
+                fail_diagnostic(diagnostic, err, err_len, "cannot create resource definition");
                 goto out;
             }
-            if (apply_options(resource, argc - 4, argv + 4, false, err, err_len))
+            if (apply_options(resource, argc - 4, argv + 4, false, err, err_len, diagnostic))
                 goto out;
         }
         else if (!strcmp(argv[1], "update"))
         {
             if (!resource || argc < 4)
             {
-                fail(err, err_len, "resource update requires an existing resource and key=value options");
+                fail_code(diagnostic, !resource ? LCS_DIAG_UNKNOWN_RESOURCE : LCS_DIAG_INVALID_ARGUMENT_COUNT, argv[2], NULL, NULL, err, err_len, "resource update requires an existing resource and key=value options");
                 goto out;
             }
-            if (apply_options(resource, argc - 3, argv + 3, false, err, err_len))
+            if (apply_options(resource, argc - 3, argv + 3, false, err, err_len, diagnostic))
                 goto out;
         }
         else if (!strcmp(argv[1], "delete") || !strcmp(argv[1], "remove"))
         {
             if (!resource || argc != 3)
             {
-                fail(err, err_len, "resource delete requires one existing resource name");
+                fail_code(diagnostic, !resource ? LCS_DIAG_UNKNOWN_RESOURCE : LCS_DIAG_INVALID_ARGUMENT_COUNT, argv[2], NULL, NULL, err, err_len, "resource delete requires one existing resource name");
                 goto out;
             }
             json_object_del(resources, argv[2]);
         }
         else
         {
-            fail(err, err_len, "unknown resource definition action");
+            fail_code(diagnostic, LCS_DIAG_INVALID_REQUEST, argv[2], NULL, argv[1], err, err_len, "unknown resource definition action");
             goto out;
         }
     }
@@ -615,30 +640,30 @@ int lcs_resource_config_edit(const lcs_config_t *base, uint64_t current_revision
             if (!json_object_get(resource, "birth_revision") &&
                 json_object_set_new(resource, "birth_revision", json_integer((json_int_t)current_revision + 1)))
             {
-                fail(err, err_len, "cannot allocate resource incarnation");
+                fail_code(diagnostic, LCS_DIAG_OUT_OF_MEMORY, NULL, NULL, NULL, err, err_len, "cannot allocate resource incarnation");
                 goto out;
             }
         }
     }
     if (json_object_set_new(root, "revision", json_integer((json_int_t)current_revision + 1)))
     {
-        fail(err, err_len, "cannot assign candidate revision");
+        fail_diagnostic(diagnostic, err, err_len, "cannot assign candidate revision");
         goto out;
     }
     document = json_dumps(root, JSON_SORT_KEYS | JSON_COMPACT);
     if (!document)
     {
-        fail(err, err_len, "cannot encode definition candidate");
+        fail_diagnostic(diagnostic, err, err_len, "cannot encode definition candidate");
         goto out;
     }
     uint64_t revision;
     lcs_config_t *edited = malloc(sizeof(*edited));
     if (!edited)
-        rc = fail(err, err_len, "out of memory editing resource candidate");
+        rc = fail_code(diagnostic, LCS_DIAG_OUT_OF_MEMORY, NULL, NULL, NULL, err, err_len, "out of memory editing resource candidate");
     else
     {
-        rc = lcs_resource_config_decode(document, strlen(document), base, edited,
-                                        &revision, err, err_len);
+        rc = lcs_resource_config_decode_diagnostic(document, strlen(document), base, edited,
+                                        &revision, err, err_len, diagnostic);
         if (!rc && base->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION)
             rc = lcs_resource_config_assign_identities(base, current_revision, edited,
                                                         candidate, err, err_len);
@@ -648,22 +673,26 @@ int lcs_resource_config_edit(const lcs_config_t *base, uint64_t current_revision
     }
     free(document);
 out:
+    if (rc && diagnostic && !*diagnostic->subject)
+        snprintf(diagnostic->subject, sizeof(diagnostic->subject), "%s",
+            !strcmp(argv[1], "group") && argc >= 4 ? argv[3] : argv[2]);
     json_decref(root);
     return rc;
 }
 
-int lcs_resource_config_import(const lcs_config_t *base, uint64_t current_revision,
+int lcs_resource_config_import_diagnostic(const lcs_config_t *base, uint64_t current_revision,
                                  uint64_t expected_revision, const char *document, size_t length,
-                                 lcs_config_t *candidate, char *err, size_t err_len)
+                                 lcs_config_t *candidate, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {
+    lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_DEFINITION, NULL, NULL, NULL);
     if (current_revision != expected_revision)
-        return fail(err, err_len, "configuration revision conflict; refresh and retry");
+        return fail_code(diagnostic, LCS_DIAG_REVISION_CONFLICT, NULL, NULL, NULL, err, err_len, "configuration revision conflict; refresh and retry");
     if (base->resource_schema_version != LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION)
-        return fail(err, err_len, "import requires activated dynamic definitions");
+        return fail_code(diagnostic, LCS_DIAG_NOT_ACTIVATED, NULL, NULL, NULL, err, err_len, "import requires activated dynamic definitions");
     lcs_config_t *proposed = malloc(sizeof(*proposed));
-    if (!proposed) return fail(err, err_len, "cannot allocate imported definitions");
+    if (!proposed) return fail_code(diagnostic, LCS_DIAG_OUT_OF_MEMORY, NULL, NULL, NULL, err, err_len, "cannot allocate imported definitions");
     uint64_t source_revision;
-    int result = lcs_resource_config_decode(document, length, base, proposed, &source_revision, err, err_len);
+    int result = lcs_resource_config_decode_diagnostic(document, length, base, proposed, &source_revision, err, err_len, diagnostic);
     /* Imported revision/identity metadata describes the source only. Even an
      * exported old or future snapshot must get identities from this predecessor. */
     if (!result) result = lcs_resource_config_assign_identities(base, current_revision, proposed, candidate, err, err_len);
@@ -769,3 +798,19 @@ int lcs_resource_config_validate_successor(const lcs_config_t *base,
     }
     return 0;
 }
+
+int lcs_resource_config_decode(const char *document, size_t length,
+                               const lcs_config_t *base, lcs_config_t *candidate,
+                               uint64_t *revision, char *err, size_t err_len)
+{ return lcs_resource_config_decode_diagnostic(document, length, base, candidate, revision, err, err_len, NULL); }
+
+int lcs_resource_config_edit(const lcs_config_t *base, uint64_t current_revision,
+                             uint64_t expected_revision, int argc,
+                             const char *const *argv, lcs_config_t *candidate,
+                             char *err, size_t err_len)
+{ return lcs_resource_config_edit_diagnostic(base, current_revision, expected_revision, argc, argv, candidate, err, err_len, NULL); }
+
+int lcs_resource_config_import(const lcs_config_t *base, uint64_t current_revision,
+                                 uint64_t expected_revision, const char *document, size_t length,
+                                 lcs_config_t *candidate, char *err, size_t err_len)
+{ return lcs_resource_config_import_diagnostic(base, current_revision, expected_revision, document, length, candidate, err, err_len, NULL); }

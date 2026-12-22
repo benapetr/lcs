@@ -256,7 +256,7 @@ static void test_dynamic_status_codec(void)
     unsigned char payload[8192], saved[8192]; size_t length;
     assert(!config_peer_view(&view));
     assert(!lcs_config_status_view_encode(&view, payload, sizeof(payload), &length));
-    assert(payload[0] == 0 && payload[1] == 1); /* Legacy response stays byte-compatible. */
+    assert(payload[0] == 0 && payload[1] == LCS_CONFIG_STATUS_LOCAL_FORMAT); /* Local diagnostics have one unreleased format. */
     view.authority = LCS_CONFIG_AUTHORITY_JSON;
     view.phase = LCS_CONFIG_DIAG_BLOCKED;
     view.committed_revision = 3; view.applied_revision = 1; view.pending_revision = 2;
@@ -264,12 +264,15 @@ static void test_dynamic_status_codec(void)
     memset(view.applied_digest, 'b', 64); view.applied_digest[64] = 0;
     memset(view.pending_digest, 'c', 64); view.pending_digest[64] = 0;
     strcpy(view.error, "cleanup failed: \"old\" backend\nrepair required");
+    lcs_diagnostic_set(&view.diagnostic, LCS_DIAG_APPLICATION_BLOCKED, "vip1", NULL, NULL);
     assert(!lcs_config_status_view_encode(&view, payload, sizeof(payload), &length));
-    assert(payload[0] == 0 && payload[1] == 2);
+    assert(payload[0] == 0 && payload[1] == LCS_CONFIG_STATUS_LOCAL_FORMAT);
     assert(!lcs_config_status_view_decode(payload, length, &decoded));
     assert(decoded.authority == LCS_CONFIG_AUTHORITY_JSON && !decoded.admitted);
     assert(decoded.committed_revision == 3 && decoded.applied_revision == 1 && decoded.pending_revision == 2);
-    assert(!strcmp(decoded.error, view.error) && !strcmp(decoded.pending_digest, view.pending_digest));
+    assert(decoded.diagnostic.code == LCS_DIAG_APPLICATION_BLOCKED && !strcmp(decoded.diagnostic.subject, "vip1"));
+    assert(!memmem(payload, length, view.error, strlen(view.error)));
+    assert(!*decoded.error && !strcmp(decoded.pending_digest, view.pending_digest)); /* Daemon text is not serialized. */
     memcpy(saved, payload, length);
     for (size_t i = 0; i < length; i++) assert(lcs_config_status_view_decode(payload, i, &decoded) < 0);
     payload[length] = 0;
@@ -277,7 +280,7 @@ static void test_dynamic_status_codec(void)
     payload[1] = 1; /* An older decoder's format cannot reinterpret dynamic authority. */
     assert(lcs_config_status_view_decode(payload, length, &decoded) < 0);
     memcpy(payload, saved, length);
-    size_t extension = length - (4 + 24 + 3 * LCS_CONFIG_STATUS_DIGEST_SIZE + 256);
+    size_t extension = length - (4 + 24 + 3 * LCS_CONFIG_STATUS_DIGEST_SIZE + LCS_DIAGNOSTIC_SIZE + 1);
     payload[extension] = LCS_CONFIG_AUTHORITY_INI;
     assert(lcs_config_status_view_decode(payload, length, &decoded) < 0);
     memcpy(payload, saved, length); payload[extension + 1] = 1;
@@ -286,7 +289,7 @@ static void test_dynamic_status_codec(void)
     assert(lcs_config_status_view_decode(payload, length, &decoded) < 0); /* Canonical padding. */
     view.phase = LCS_CONFIG_DIAG_ACTIVE; view.admitted = 1;
     assert(lcs_config_status_view_encode(&view, payload, sizeof(payload), &length) < 0);
-    view.applied_revision = 3; view.pending_revision = 0; view.pending_digest[0] = 0; view.error[0] = 0;
+    view.applied_revision = 3; view.pending_revision = 0; view.pending_digest[0] = 0; view.error[0] = 0; view.diagnostic = (lcs_diagnostic_t){0};
     assert(lcs_config_status_view_encode(&view, payload, sizeof(payload), &length) < 0); /* Digest mismatch. */
     strcpy(view.applied_digest, view.committed_digest);
     assert(!lcs_config_status_view_encode(&view, payload, sizeof(payload), &length));
@@ -294,9 +297,9 @@ static void test_dynamic_status_codec(void)
     assert(decoded.admitted && !decoded.pending_revision && !*decoded.error);
     assert(!strcmp(lcs_config_status_phase_name(decoded.phase), "active"));
     view.dynamic_commands = 1;
-    assert(!lcs_config_status_view_encode(&view, payload, sizeof(payload), &length) && payload[1] == 3);
+    assert(!lcs_config_status_view_encode(&view, payload, sizeof(payload), &length) && payload[1] == LCS_CONFIG_STATUS_LOCAL_FORMAT);
     assert(!lcs_config_status_view_decode(payload, length, &decoded) && decoded.dynamic_commands);
-    payload[length - 1] = 0;
+    payload[length - 1] = 2;
     assert(lcs_config_status_view_decode(payload, length, &decoded) < 0);
     view.admitted = 0; view.phase = LCS_CONFIG_DIAG_BLOCKED;
     assert(lcs_config_status_view_encode(&view, payload, sizeof(payload), &length) < 0);
@@ -780,7 +783,7 @@ static void test_frozen_startup_and_status(void)
     lcs_config_status_view_t view, decoded;
     assert(!config_peer_view(&view) && view.phase == LCS_CONFIG_DIAG_FROZEN && !view.admitted);
     unsigned char payload[4096], saved[4096]; size_t length;
-    assert(!lcs_config_status_view_encode(&view, payload, sizeof(payload), &length) && payload[1] == 4);
+    assert(!lcs_config_status_view_encode(&view, payload, sizeof(payload), &length) && payload[1] == LCS_CONFIG_STATUS_LOCAL_FORMAT);
     memcpy(saved, payload, length);
     assert(!lcs_config_status_view_decode(payload, length, &decoded));
     assert(decoded.authority == LCS_CONFIG_AUTHORITY_INI && decoded.phase == LCS_CONFIG_DIAG_FROZEN);
@@ -1094,7 +1097,7 @@ static void test_activating_status_codec(void)
     {
         view.phase = phases[i]; view.pending_revision = pending;
         strcpy(view.pending_digest, pending ? view.committed_digest : "");
-        assert(!lcs_config_status_view_encode(&view, payload, sizeof(payload), &length) && payload[1] == 5);
+        assert(!lcs_config_status_view_encode(&view, payload, sizeof(payload), &length) && payload[1] == LCS_CONFIG_STATUS_LOCAL_FORMAT);
         assert(!lcs_config_status_view_decode(payload, length, &decoded) && !decoded.applied_revision &&
             decoded.committed_revision == 1 && !decoded.admitted && !decoded.dynamic_commands);
         for (size_t n = 0; n < length; n++) assert(lcs_config_status_view_decode(payload, n, &decoded) < 0);

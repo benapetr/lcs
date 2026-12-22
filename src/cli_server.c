@@ -21,6 +21,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -135,11 +136,13 @@ static int cli_server_queue_frame(int epoll_fd, int slot_idx, uint16_t type, uin
     return cli_server_update_epoll(epoll_fd, slot_idx, client);
 }
 
-static void cli_server_queue_error(int epoll_fd, int slot_idx, uint32_t seq, const char *msg)
+static void cli_server_queue_error(int epoll_fd, int slot_idx, uint32_t seq, uint16_t code, const char *msg)
 {
-    unsigned char payload[256];
+    unsigned char payload[6u + LCS_DIAGNOSTIC_SIZE];
     size_t len = 0;
-    if (lcs_encode_simple_resp(payload, sizeof(payload), &len, -1, msg) == 0)
+    lcs_diagnostic_t diagnostic = {.code = code};
+    lcs_log_debug("CLI request rejected: %s", msg);
+    if (lcs_cli_result_encode(payload, sizeof(payload), &len, -1, &diagnostic) == 0)
         cli_server_queue_frame(epoll_fd, slot_idx, LCS_MSG_ERROR, seq, payload, (uint32_t)len);
 }
 
@@ -160,7 +163,7 @@ static void cli_server_queue_status(int epoll_fd, int slot_idx, uint32_t seq)
                                  membership_seconds,
                                  g_state.effective_protocol_version) != 0)
     {
-        cli_server_queue_error(epoll_fd, slot_idx, seq, "failed to encode status header");
+        cli_server_queue_error(epoll_fd, slot_idx, seq, LCS_DIAG_OPERATION_FAILED, "failed to encode status header");
         return;
     }
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
@@ -171,7 +174,7 @@ static void cli_server_queue_status(int epoll_fd, int slot_idx, uint32_t seq)
                                    i == (size_t)g_state.self_index ? 1 : 0,
                                    g_state.cfg.nodes[i].name) != 0)
         {
-            cli_server_queue_error(epoll_fd, slot_idx, seq,  "failed to encode status node");
+            cli_server_queue_error(epoll_fd, slot_idx, seq, LCS_DIAG_OPERATION_FAILED, "failed to encode status node");
             return;
         }
     }
@@ -198,31 +201,34 @@ static void cli_server_queue_status(int epoll_fd, int slot_idx, uint32_t seq)
                                   g_state.cfg.resources[i].systemd_unit,
                                   g_state.resources[i].home_blocked ? 1 : 0,
                                   g_state.resources[i].disabled ? 1 : 0,
-                                  g_state.resources[i].conflict_reason) != 0)
+                                  g_state.resources[i].state == LCS_RES_CONFLICT ? "resource-conflict" :
+                                  g_state.resources[i].state == LCS_RES_STOP_FAILED ? "stop-failed" : "") != 0)
         {
-            cli_server_queue_error(epoll_fd, slot_idx, seq, "failed to encode status resource");
+            cli_server_queue_error(epoll_fd, slot_idx, seq, LCS_DIAG_OPERATION_FAILED, "failed to encode status resource");
             return;
         }
     }
     cli_server_queue_frame(epoll_fd, slot_idx, LCS_MSG_STATUS_RESP, seq, payload, (uint32_t)w.len);
 }
 
-static void cli_server_queue_simple_response(int epoll_fd, int slot_idx, uint16_t type, uint32_t seq, int32_t status, const char *message)
+static void cli_server_queue_simple_response(int epoll_fd, int slot_idx, uint16_t type, uint32_t seq, int32_t status, uint16_t code, const char *message)
 {
-    unsigned char payload[256];
+    unsigned char payload[6u + LCS_DIAGNOSTIC_SIZE];
     size_t len = 0;
-    if (lcs_encode_simple_resp(payload, sizeof(payload), &len, status, message) == 0)
+    lcs_diagnostic_t diagnostic = {.code = code};
+    lcs_log_debug("CLI response code=%s detail=%s", lcs_diagnostic_name(code), message);
+    if (lcs_cli_result_encode(payload, sizeof(payload), &len, status, &diagnostic) == 0)
         cli_server_queue_frame(epoll_fd, slot_idx, type, seq, payload, (uint32_t)len);
 }
 
-void cli_server_complete_move(int epoll_fd, int slot_idx, uint64_t cli_server_id, uint32_t seq, int32_t status, const char *message)
+void cli_server_complete_move(int epoll_fd, int slot_idx, uint64_t cli_server_id, uint32_t seq, int32_t status, uint16_t code, const char *message)
 {
     if (slot_idx < 0 || slot_idx >= LCS_CLI_SERVER_MAX)
         return;
     cli_server_runtime_t *client = &g_state.cli_servers[slot_idx];
     if (!client->active || client->id != cli_server_id)
         return;
-    cli_server_queue_simple_response(epoll_fd, slot_idx, LCS_MSG_MOVE_RESP, seq, status, message);
+    cli_server_queue_simple_response(epoll_fd, slot_idx, LCS_MSG_MOVE_RESP, seq, status, code, message);
     client->close_after_flush = true;
 }
 
@@ -230,21 +236,25 @@ static void cli_server_queue_clear_conflict(int epoll_fd, int slot_idx, uint32_t
 {
     char vip_name[LCS_NAME_MAX + 1];
     int32_t status = -1;
+    uint16_t code = LCS_DIAG_INVALID_REQUEST;
     char message[128] = "";
     if (lcs_decode_clear_conflict_req(payload, len, vip_name, sizeof(vip_name)) != 0)
     {
         snprintf(message, sizeof(message), "invalid clear-conflict request");
     } else if (config_reload_in_progress())
     {
+        code = LCS_DIAG_DEFINITIONS_FENCED;
         snprintf(message, sizeof(message), "cluster configuration reload is in progress");
     } else if (!cluster_has_quorum())
     {
+        code = LCS_DIAG_NO_QUORUM;
         snprintf(message, sizeof(message), "majority quorum is not available");
     } else
     {
         int resource_idx = lcs_config_resource_index(&g_state.cfg, vip_name);
         if (resource_idx < 0)
         {
+            code = LCS_DIAG_UNKNOWN_RESOURCE;
             snprintf(message, sizeof(message), "unknown VIP");
         } else
         {
@@ -252,6 +262,7 @@ static void cli_server_queue_clear_conflict(int epoll_fd, int slot_idx, uint32_t
             if (res->state != LCS_RES_CONFLICT)
             {
                 status = 0;
+                code = LCS_DIAG_OK;
                 snprintf(message, sizeof(message), "VIP is not in conflict state");
             } else
             {
@@ -266,64 +277,72 @@ static void cli_server_queue_clear_conflict(int epoll_fd, int slot_idx, uint32_t
                 res->conflict_reason[0] = '\0';
                 peer_broadcast_state_sync(epoll_fd);
                 status = 0;
+                code = LCS_DIAG_CONFLICT_CLEARED;
                 snprintf(message, sizeof(message), "conflict cleared");
                 lcs_log_info("admin cleared conflict for resource %s epoch=%llu", g_state.cfg.resources[resource_idx].name, (unsigned long long)res->epoch);
             }
         }
     }
-    cli_server_queue_simple_response(epoll_fd, slot_idx, LCS_MSG_CLEAR_CONFLICT_RESP, seq, status, message);
+    cli_server_queue_simple_response(epoll_fd, slot_idx, LCS_MSG_CLEAR_CONFLICT_RESP, seq, status, code, message);
 }
 
 static void cli_server_queue_resource_control(int epoll_fd, int slot_idx, uint16_t resp_type, uint32_t seq, const void *payload, uint32_t len, bool disabled)
 {
     char resource_name[LCS_NAME_MAX + 1];
     int32_t status = -1;
+    uint16_t code = LCS_DIAG_INVALID_REQUEST;
     char message[128] = "";
     if (lcs_decode_resource_req(payload, len, resource_name, sizeof(resource_name)) != 0)
     {
         snprintf(message, sizeof(message), "invalid resource request");
     } else if (!disabled && config_reload_in_progress())
     {
+        code = LCS_DIAG_DEFINITIONS_FENCED;
         snprintf(message, sizeof(message), "cluster configuration reload is in progress");
     } else if (!cluster_has_quorum())
     {
+        code = LCS_DIAG_NO_QUORUM;
         snprintf(message, sizeof(message), "majority quorum is not available");
     } else
     {
         int resource_idx = lcs_config_resource_index(&g_state.cfg, resource_name);
         if (resource_idx < 0)
         {
+            code = LCS_DIAG_UNKNOWN_RESOURCE;
             snprintf(message, sizeof(message), "unknown resource");
         } else if (resources_set_disabled(resource_idx, disabled, epoll_fd, message, sizeof(message)) == 0)
         {
             status = 0;
-        }
+            code = LCS_DIAG_OK;
+        } else code = g_state.config_application_fenced ? LCS_DIAG_DEFINITIONS_FENCED :
+            g_state.resources[resource_idx].state == LCS_RES_STOP_FAILED ? LCS_DIAG_STOP_FAILED : LCS_DIAG_OPERATION_FAILED;
     }
-    cli_server_queue_simple_response(epoll_fd, slot_idx, resp_type, seq, status, message);
+    cli_server_queue_simple_response(epoll_fd, slot_idx, resp_type, seq, status, code, message);
 }
 
 static void cli_server_queue_reload(int epoll_fd, int slot_idx, uint32_t seq, uint32_t len)
 {
     int32_t status = -1;
+    uint16_t code = LCS_DIAG_INVALID_REQUEST;
     const char *message;
     if (len == 0)
         peer_dns_refresh_request();
     if (len != 0)
-        message = "invalid configuration reload request";
+        (code = LCS_DIAG_INVALID_REQUEST, message = "invalid configuration reload request");
     else if (config_reload_definitions_frozen())
-        message = "resource definitions are frozen for distributed configuration";
+        (code = LCS_DIAG_RELOAD_FROZEN, message = "resource definitions are frozen for distributed configuration");
     else if (!config_reload_supported_by_online_quorum() &&
              !config_reload_catchup_available())
-        message = "the current online quorum does not support resource reload";
+        (code = LCS_DIAG_RELOAD_UNSUPPORTED, message = "the current online quorum does not support resource reload");
     else if (g_state.config_reload.agreed)
-        message = "configuration reload candidate is already agreement-locked";
+        (code = LCS_DIAG_RELOAD_LOCKED, message = "configuration reload candidate is already agreement-locked");
     else
     {
         config_reload_request();
         status = 0;
-        message = "configuration reload requested";
+        (code = LCS_DIAG_RELOAD_REQUESTED, message = "configuration reload requested");
     }
-    cli_server_queue_simple_response(epoll_fd, slot_idx, LCS_MSG_RELOAD_RESP, seq, status, message);
+    cli_server_queue_simple_response(epoll_fd, slot_idx, LCS_MSG_RELOAD_RESP, seq, status, code, message);
 }
 
 static int cli_server_queue_export_chunk(int epoll_fd, int slot_idx)
@@ -346,22 +365,22 @@ static int cli_server_queue_export(int epoll_fd, int slot_idx, const lcs_frame_h
     uint8_t selection; char error[256];
     cli_server_runtime_t *client = &g_state.cli_servers[slot_idx];
     if (lcs_config_export_request_decode(payload, header->length, &selection))
-    { cli_server_queue_error(epoll_fd, slot_idx, header->seq, "invalid configuration export request"); return 0; }
+    { cli_server_queue_error(epoll_fd, slot_idx, header->seq, LCS_DIAG_INVALID_REQUEST, "invalid configuration export request"); return 0; }
     client->export_selection = selection; client->export_seq = header->seq;
     if (g_state.resource_generation_enabled)
     {
         const lcs_config_value_t *value = selection == LCS_CONFIG_EXPORT_APPLIED ?
             &g_state.config_runtime.application.applied : &g_state.config_runtime.agreement.committed;
         if (!value->document || !value->revision || !value->length || value->length > LCS_RESOURCE_DOCUMENT_MAX)
-        { cli_server_queue_error(epoll_fd, slot_idx, header->seq, "distributed snapshot is not ready for export"); return 0; }
+        { cli_server_queue_error(epoll_fd, slot_idx, header->seq, LCS_DIAG_DEFINITIONS_FENCED, "distributed snapshot is not ready for export"); return 0; }
         client->export_document = malloc(value->length);
         if (client->export_document) memcpy(client->export_document, value->document, value->length);
         client->export_length = value->length; client->export_revision = value->revision; client->export_authority = 1;
     }
     else if (lcs_resource_config_encode(&g_state.cfg, 0, &client->export_document, &client->export_length, error, sizeof(error)))
-    { cli_server_queue_error(epoll_fd, slot_idx, header->seq, error); return 0; }
+    { cli_server_queue_error(epoll_fd, slot_idx, header->seq, LCS_DIAG_INVALID_DEFINITION, error); return 0; }
     if (!client->export_document)
-    { cli_server_queue_error(epoll_fd, slot_idx, header->seq, "cannot allocate configuration export"); return 0; }
+    { cli_server_queue_error(epoll_fd, slot_idx, header->seq, LCS_DIAG_OUT_OF_MEMORY, "cannot allocate configuration export"); return 0; }
     /* Fixed deadline and one queued frame bound slow-reader memory/work. Pin a
      * complete private copy so concurrent learning/remapping cannot mix values. */
     client->deadline_ms = lcs_now_ms() + 10000u;
@@ -375,14 +394,24 @@ static void cli_server_queue_config_status(int epoll_fd, int slot_idx, uint32_t 
     size_t encoded;
     if (length || config_peer_view(&view))
     {
-        cli_server_queue_error(epoll_fd, slot_idx, seq, "cannot prepare configuration status");
+        cli_server_queue_error(epoll_fd, slot_idx, seq, LCS_DIAG_OPERATION_FAILED, "cannot prepare configuration status");
         return;
     }
     config_manager_diagnostics(&view);
+    if (*view.error)
+        lcs_diagnostic_set(&view.diagnostic, view.phase == LCS_CONFIG_DIAG_FAILED ? LCS_DIAG_RECOVERY_REQUIRED :
+            view.phase == LCS_CONFIG_DIAG_FROZEN ? LCS_DIAG_DEFINITIONS_FENCED : LCS_DIAG_APPLICATION_BLOCKED, NULL, NULL, NULL);
+    if (*view.error)
+        for (size_t i = 0; i < g_state.cfg.resource_count; i++)
+            if (g_state.resources[i].state == LCS_RES_STOP_FAILED)
+            {
+                lcs_diagnostic_set(&view.diagnostic, LCS_DIAG_STOP_FAILED, g_state.cfg.resources[i].name, NULL, NULL);
+                break;
+            }
     view.dynamic_commands = view.admitted && cli_server_definitions_enabled();
     if (lcs_config_status_view_encode(&view, payload, sizeof(payload), &encoded))
     {
-        cli_server_queue_error(epoll_fd, slot_idx, seq, "cannot prepare configuration status");
+        cli_server_queue_error(epoll_fd, slot_idx, seq, LCS_DIAG_OPERATION_FAILED, "cannot prepare configuration status");
         return;
     }
     cli_server_queue_frame(epoll_fd, slot_idx, LCS_MSG_CONFIG_STATUS_RESP, seq, payload, (uint32_t)encoded);
@@ -396,7 +425,7 @@ static void cli_server_queue_request_status(int epoll_fd, int slot_idx, const lc
     if (lcs_config_request_id_decode(payload, hdr->length, id) ||
         lcs_config_requests_query(&g_state.config_runtime.requests, id, &view) ||
         lcs_config_request_view_encode(&view, response, sizeof(response), &length))
-    { cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, "invalid configuration request-status query"); return; }
+    { cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, LCS_DIAG_INVALID_REQUEST, "invalid configuration request-status query"); return; }
     cli_server_queue_frame(epoll_fd, slot_idx, LCS_MSG_CONFIG_REQUEST_STATUS_RESP, hdr->seq, response, (uint32_t)length);
 }
 
@@ -409,15 +438,25 @@ static bool cli_server_definitions_enabled(void)
         g_state.self_index >= 0 && g_state.cfg.nodes[g_state.self_index].role == LCS_NODE_FULL &&
         g_state.config_runtime.requests.store && !g_state.config_runtime.requests.poisoned;
 }
+static void cli_server_reason(lcs_diagnostic_t *diagnostic, uint16_t code,
+                              char *reason, size_t cap, const char *format, ...)
+{
+    lcs_diagnostic_set(diagnostic, code, NULL, NULL, NULL);
+    va_list arguments; va_start(arguments, format);
+    vsnprintf(reason, cap, format, arguments);
+    va_end(arguments);
+}
+
 static int cli_server_mutation_result(int epoll_fd, int slot_idx, uint32_t seq, const char *id,
-                                        uint8_t result, const char *reason)
+                                        uint8_t result, const char *reason, const lcs_diagnostic_t *diagnostic)
 {
     lcs_config_mutation_result_t response = {.result = result}; size_t length;
     if (lcs_config_requests_query(&g_state.config_runtime.requests, id, &response.request)) return -1;
     /* A rejected submission says nothing about an earlier request with this ID. */
     if (result == LCS_CONFIG_MUTATION_REJECTED)
     { memset(&response.request, 0, sizeof(response.request)); strcpy(response.request.id, id); }
-    snprintf(response.reason, sizeof(response.reason), "%s", reason);
+    response.diagnostic = *diagnostic;
+    lcs_log_debug("CLI definition result request=%s code=%s detail=%s", id, lcs_diagnostic_name(diagnostic->code), reason);
     unsigned char payload[LCS_CONFIG_MUTATION_RESPONSE_SIZE];
     cli_server_runtime_t *client = &g_state.cli_servers[slot_idx];
     client->mutation_waiting = false; client->close_after_flush = true;
@@ -425,7 +464,7 @@ static int cli_server_mutation_result(int epoll_fd, int slot_idx, uint32_t seq, 
     if (lcs_config_mutation_result_encode(&response, payload, sizeof(payload), &length)) return -1;
     return cli_server_queue_frame(epoll_fd, slot_idx, LCS_MSG_CONFIG_MUTATION_RESP, seq, payload, (uint32_t)length);
 }
-static void cli_server_explain_request(const lcs_config_request_view_t *view, char reason[256])
+static void cli_server_explain_request(const lcs_config_request_view_t *view, char reason[256], lcs_diagnostic_t *out)
 {
     lcs_config_status_view_t status = {0}; config_manager_diagnostics(&status);
     lcs_config_mutation_diagnostic_t diagnostic = {.current = &g_state.config_runtime.agreement.committed,
@@ -433,6 +472,7 @@ static void cli_server_explain_request(const lcs_config_request_view_t *view, ch
         .application_error = status.error, .storage_failed = config_manager_failed() || g_state.config_coordinator.failed,
         .storage_error = *g_state.config_coordinator.error ? g_state.config_coordinator.error : status.error};
     lcs_config_mutation_explain(view, &diagnostic, reason);
+    lcs_diagnostic_set(out, lcs_config_mutation_code(view, &diagnostic), NULL, NULL, NULL);
 }
 
 static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_header_t *hdr, const unsigned char *payload,
@@ -442,19 +482,20 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
     if (!request) return -1;
     if (lcs_config_mutation_decode(payload, hdr->length, request) ||
         (!import_document && strcmp(request->argv[0], "resource")))
-    { free(request); cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, "invalid bounded definition mutation");
+    { free(request); cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, LCS_DIAG_INVALID_REQUEST, "invalid bounded definition mutation");
       g_state.cli_servers[slot_idx].close_after_flush = true; return 0; }
     lcs_config_runtime_t *runtime = &g_state.config_runtime;
     const lcs_config_request_record_t *known = lcs_config_requests_find(&runtime->requests, request->id);
     uint8_t result = LCS_CONFIG_MUTATION_REJECTED; char error[256] = "definition mutation is unavailable";
+    lcs_diagnostic_t diagnostic = {.code = LCS_DIAG_INVALID_DEFINITION};
     if (!config_manager_enabled() || !runtime->base)
-        snprintf(error, sizeof(error), "dynamic definitions require an activated JSON cluster; automatic upgrade activation is not available yet");
+        cli_server_reason(&diagnostic, LCS_DIAG_NOT_ACTIVATED, error, sizeof(error), "dynamic definitions require an activated JSON cluster; automatic upgrade activation is not available yet");
     else if (!runtime->requests.store || runtime->requests.poisoned)
     {
         result = LCS_CONFIG_MUTATION_UNKNOWN;
         if (config_manager_failed() || g_state.config_coordinator.failed)
-        { lcs_config_request_view_t view = {0}; lcs_config_requests_query(&runtime->requests, request->id, &view); cli_server_explain_request(&view, error); }
-        else snprintf(error, sizeof(error), "request history unavailable; recover it before submitting or retrying definitions");
+        { lcs_config_request_view_t view = {0}; lcs_config_requests_query(&runtime->requests, request->id, &view); cli_server_explain_request(&view, error, &diagnostic); }
+        else cli_server_reason(&diagnostic, LCS_DIAG_HISTORY_UNAVAILABLE, error, sizeof(error), "request history unavailable; recover it before submitting or retrying definitions");
     }
     else
     {
@@ -463,7 +504,7 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
         char descriptor[LCS_CONFIG_DIGEST_SIZE];
         if ((request->revision_set && request->revision != revision) ||
             (request->digest_set && strcmp(request->digest, parent)))
-            snprintf(error, sizeof(error), "expected configuration base conflicts; refresh configuration status (known IDs retain their original base)");
+            cli_server_reason(&diagnostic, LCS_DIAG_REVISION_CONFLICT, error, sizeof(error), "expected configuration base conflicts; refresh configuration status (known IDs retain their original base)");
         else if (import_document ?
             lcs_config_requests_import_client_digest(runtime->base, request->id, revision, parent, import_document,
                 import_length, descriptor, error, sizeof(error)) :
@@ -472,28 +513,28 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
         else if (known)
         {
             if (!known->client_digest[0])
-            { result = LCS_CONFIG_MUTATION_UNKNOWN; snprintf(error, sizeof(error), "client descriptor unknown on this node; query request-status or retry on the original coordinator"); }
+            { result = LCS_CONFIG_MUTATION_UNKNOWN; cli_server_reason(&diagnostic, LCS_DIAG_DESCRIPTOR_UNKNOWN, error, sizeof(error), "client descriptor unknown on this node; query request-status or retry on the original coordinator"); }
             else if (strcmp(known->client_digest, descriptor))
-                snprintf(error, sizeof(error), "request ID conflicts with different arguments; query the original request separately");
+                cli_server_reason(&diagnostic, LCS_DIAG_REQUEST_CONFLICT, error, sizeof(error), "request ID conflicts with different arguments; query the original request separately");
             else
             {
                 result = known->applied ? LCS_CONFIG_MUTATION_APPLIED : known->committed ? LCS_CONFIG_MUTATION_PENDING : LCS_CONFIG_MUTATION_UNKNOWN;
                 lcs_config_request_view_t view = {0};
                 lcs_config_requests_query(&runtime->requests, request->id, &view);
-                cli_server_explain_request(&view, error);
+                cli_server_explain_request(&view, error, &diagnostic);
             }
         }
         else if (g_state.config_transactions.proposer.proposal.requested.document &&
             !strcmp(g_state.config_transactions.proposer.proposal.requested.request_id, request->id))
-        { result = LCS_CONFIG_MUTATION_UNKNOWN; snprintf(error, sizeof(error), "original reservation is in progress; query this request ID without resubmitting"); }
+        { result = LCS_CONFIG_MUTATION_UNKNOWN; cli_server_reason(&diagnostic, LCS_DIAG_RESERVATION_PENDING, error, sizeof(error), "original reservation is in progress; query this request ID without resubmitting"); }
         else if (runtime->requests.count == LCS_CONFIG_REQUEST_HISTORY_MAX)
-            snprintf(error, sizeof(error), "request history is full; retain it and recover/expand retention before submitting new definitions");
+            cli_server_reason(&diagnostic, LCS_DIAG_HISTORY_FULL, error, sizeof(error), "request history is full; retain it and recover/expand retention before submitting new definitions");
         else if (g_state.self_index < 0 || g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_FULL)
-            snprintf(error, sizeof(error), "quorum-only nodes cannot coordinate definition edits; submit on a full member");
+            cli_server_reason(&diagnostic, LCS_DIAG_FULL_MEMBER_REQUIRED, error, sizeof(error), "quorum-only nodes cannot coordinate definition edits; submit on a full member");
         else if (config_manager_failed() || g_state.config_coordinator.failed)
         {
             lcs_config_status_view_t status = {0}; config_manager_diagnostics(&status);
-            snprintf(error, sizeof(error), "submission not admitted; configuration recovery required: %.120s. Retain state, repair and restart",
+            cli_server_reason(&diagnostic, LCS_DIAG_RECOVERY_REQUIRED, error, sizeof(error), "submission not admitted; configuration recovery required: %.120s. Retain state, repair and restart",
                 *g_state.config_coordinator.error ? g_state.config_coordinator.error : status.error);
         }
         else if (!cli_server_definitions_enabled() || config_manager_applying() ||
@@ -501,28 +542,28 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
         {
             lcs_config_status_view_t status = {0}; config_manager_diagnostics(&status);
             if (*status.error)
-                snprintf(error, sizeof(error), "submission not admitted; local application blocked: %.120s. Inspect config status; repair before retrying",
+                cli_server_reason(&diagnostic, LCS_DIAG_APPLICATION_BLOCKED, error, sizeof(error), "submission not admitted; local application blocked: %.120s. Inspect config status; repair before retrying",
                     status.error);
-            else snprintf(error, sizeof(error), "definition edits are fenced during recovery, application or reload; inspect config status before retrying");
+            else cli_server_reason(&diagnostic, LCS_DIAG_DEFINITIONS_FENCED, error, sizeof(error), "definition edits are fenced during recovery, application or reload; inspect config status before retrying");
         }
-        else if (!cluster_has_quorum()) snprintf(error, sizeof(error), "no quorum; restore peer connectivity before submitting definitions");
+        else if (!cluster_has_quorum()) cli_server_reason(&diagnostic, LCS_DIAG_NO_QUORUM, error, sizeof(error), "no quorum; restore peer connectivity before submitting definitions");
         else if (!config_peer_configuration_vote_ready())
-            snprintf(error, sizeof(error), "configuration coordinator is busy or not admitted; refresh status and retry");
+            cli_server_reason(&diagnostic, LCS_DIAG_COORDINATOR_BUSY, error, sizeof(error), "configuration coordinator is busy or not admitted; refresh status and retry");
         else
         {
             lcs_config_t *configs = calloc(2, sizeof(*configs)); char *document = NULL; size_t length = 0;
             lcs_config_value_t value = {0}; uint64_t decoded;
-            if (!configs) snprintf(error, sizeof(error), "cannot allocate definition candidate");
+            if (!configs) cli_server_reason(&diagnostic, LCS_DIAG_OUT_OF_MEMORY, error, sizeof(error), "cannot allocate definition candidate");
             else if (lcs_resource_config_decode(runtime->agreement.committed.document, runtime->agreement.committed.length,
                 runtime->base, &configs[0], &decoded, error, sizeof(error)) || decoded != revision ||
-                (import_document ? lcs_resource_config_import(&configs[0], revision, revision, import_document, import_length,
-                    &configs[1], error, sizeof(error)) : lcs_resource_config_edit(&configs[0], revision, revision,
-                    request->argc, request->argv, &configs[1], error, sizeof(error))) ||
+                (import_document ? lcs_resource_config_import_diagnostic(&configs[0], revision, revision, import_document, import_length,
+                    &configs[1], error, sizeof(error), &diagnostic) : lcs_resource_config_edit_diagnostic(&configs[0], revision, revision,
+                    request->argc, request->argv, &configs[1], error, sizeof(error), &diagnostic)) ||
                 lcs_resource_config_encode(&configs[1], revision + 1, &document, &length, error, sizeof(error)) ||
                 lcs_config_value_init(&value, runtime->base, request->id, document, length, error, sizeof(error))) { /* No submission. */ }
             else if (g_state.config_transactions.proposer.id == UINT64_MAX ||
                 config_peer_propose_client(g_state.config_transactions.proposer.id + 1, &value, descriptor))
-                snprintf(error, sizeof(error), "proposal not admitted: coordinator busy, history full or wire-6 quorum unavailable; inspect config status and restore compatible peers before retrying");
+                cli_server_reason(&diagnostic, LCS_DIAG_PROPOSAL_NOT_ADMITTED, error, sizeof(error), "proposal not admitted: coordinator busy, history full or wire-6 quorum unavailable; inspect config status and restore compatible peers before retrying");
             else
             {
                 cli_server_runtime_t *client = &g_state.cli_servers[slot_idx];
@@ -534,7 +575,7 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
             lcs_config_value_clear(&value); free(document); free(configs);
         }
     }
-    int status = cli_server_mutation_result(epoll_fd, slot_idx, hdr->seq, request->id, result, error);
+    int status = cli_server_mutation_result(epoll_fd, slot_idx, hdr->seq, request->id, result, error, &diagnostic);
     free(request); return status;
 }
 static int cli_server_import(int epoll_fd, int slot_idx, const lcs_frame_header_t *hdr, const unsigned char *payload)
@@ -578,14 +619,15 @@ static int cli_server_mutation_poll(int epoll_fd, int slot_idx, uint64_t now)
     if (lcs_config_requests_query(&g_state.config_runtime.requests, client->mutation_id, &view)) return -1;
     if (view.state == LCS_CONFIG_REQUEST_APPLIED)
         return cli_server_mutation_result(epoll_fd, slot_idx, client->mutation_seq, client->mutation_id,
-            LCS_CONFIG_MUTATION_APPLIED, "decision durable and local configuration admission completed");
+            LCS_CONFIG_MUTATION_APPLIED, "decision durable and local configuration admission completed",
+            &(lcs_diagnostic_t){.code = LCS_DIAG_APPLIED});
     /* Transport completion can precede request observation/admission, and a
      * timed-out transport can leave a durable worker still running. Neither
      * closes this client's bounded application wait. */
     if (now < client->deadline_ms && !config_manager_failed() && !g_state.config_coordinator.failed) return 0;
-    char reason[256]; cli_server_explain_request(&view, reason);
+    char reason[256]; lcs_diagnostic_t diagnostic; cli_server_explain_request(&view, reason, &diagnostic);
     return cli_server_mutation_result(epoll_fd, slot_idx, client->mutation_seq, client->mutation_id,
-        view.state == LCS_CONFIG_REQUEST_COMMITTED ? LCS_CONFIG_MUTATION_PENDING : LCS_CONFIG_MUTATION_UNKNOWN, reason);
+        view.state == LCS_CONFIG_REQUEST_COMMITTED ? LCS_CONFIG_MUTATION_PENDING : LCS_CONFIG_MUTATION_UNKNOWN, reason, &diagnostic);
 }
 
 static int cli_server_process_frame(int epoll_fd, int slot_idx, const lcs_frame_header_t *hdr, const unsigned char *payload)
@@ -600,7 +642,7 @@ static int cli_server_process_frame(int epoll_fd, int slot_idx, const lcs_frame_
         hdr->type != LCS_MSG_STATUS_REQ && hdr->type != LCS_MSG_CONFIG_STATUS_REQ && hdr->type != LCS_MSG_CONFIG_EXPORT_REQ &&
         hdr->type != LCS_MSG_CONFIG_REQUEST_STATUS_REQ)
     {
-        cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, config_manager_applying() ?
+        cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, LCS_DIAG_DEFINITIONS_FENCED, config_manager_applying() ?
             "resource configuration application is active; local mutations are fenced" :
             "resource configuration recovery is active; local mutations are fenced");
         client->close_after_flush = true; return 0;
@@ -635,7 +677,7 @@ static int cli_server_process_frame(int epoll_fd, int slot_idx, const lcs_frame_
             cli_server_queue_reload(epoll_fd, slot_idx, hdr->seq, hdr->length);
             break;
         default:
-            cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, "unsupported local CLI message");
+            cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, LCS_DIAG_INVALID_REQUEST, "unsupported local CLI message");
             break;
     }
     client->close_after_flush = true;

@@ -18,7 +18,7 @@
  * Most requests receive one response and the connection is then closed. Move
  * requests may remain open until the distributed handoff completes.
  */
-void cli_server_complete_move(int epoll_fd, int slot_idx, uint64_t cli_server_id, uint32_t seq, int32_t status, const char *message);
+void cli_server_complete_move(int epoll_fd, int slot_idx, uint64_t cli_server_id, uint32_t seq, int32_t status, uint16_t code, const char *message);
 void cli_server_accept(int epoll_fd, int listen_fd);
 void cli_server_pump_epoll_event(int epoll_fd, const struct epoll_event *ev);
 void cli_server_expire(int epoll_fd);

@@ -39,8 +39,10 @@ for mode in ('applied','rejected','pending','unknown','disconnect','old-daemon',
                     state=3 if mode=='applied' else 2 if mode=='pending' else 0
                     identity=b'foreign-edit' if mode=='id' else b'client-edit'
                     view=struct.pack('!HBB64sQ65s65s',2 if state==3 else 1,1,state,identity,7 if state else 0,b'a'*64 if state else b'',b'b'*64 if state else b'')
-                    reply=struct.pack('!HB',1,result)+view+b'local outcome'.ljust(256,b'\0')
-                    if mode=='format': reply=b'\0\2'+reply[2:]
+                    code={'applied':41,'rejected':4,'pending':45}.get(mode,47)
+                    diagnostic=struct.pack('!HI65s33s257s',code,0,b'vip1',b'address',b'192.0.2.1')
+                    reply=struct.pack('!HB',2,result)+view+diagnostic
+                    if mode=='format': reply=b'\0\1'+reply[2:]
                     if mode=='padding': reply=reply[:-1]+b'x'
                     if mode=='false-applied': reply=reply[:2]+b'\0'+reply[3:]
                     if mode=='truncated': reply=reply[:-1]
@@ -55,5 +57,9 @@ for mode in ('applied','rejected','pending','unknown','disconnect','old-daemon',
         output=json.loads(result.stdout)
         assert output['request_id']=='client-edit' and output['result']==('unknown' if expected==3 else mode),(mode,output)
         if expected==3: assert output['applied_revision'] is None,(mode,output)
+        if mode=='rejected':
+            assert output['code']=='invalid-address' and output['error_code']==4,output
+            assert output['context']=={'subject':'vip1','field':'address','value':'192.0.2.1','line':0},output
+            assert 'CIDR' in output['reason'] and 'address=' in output['example'],output
 PY
 log 'legacy refusal, mutation JSON/exit results and uncertain transport responses passed'

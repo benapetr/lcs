@@ -295,8 +295,10 @@ files. Definition submissions separately report their local client outcome.
 `activation_ready` remains false: it does not expose activation authorization,
 and prepared-peer counts never prove it.
 Peer entries still describe advisory bootstrap metadata, not remote applied
-revisions. Format-2 local responses encode JSON authority explicitly; format 3
-adds enabled command capability. Older clients reject unsupported formats. Legacy INI responses and peer metadata retain format 1.
+revisions. Local responses use format 6 with typed diagnostic codes for INI,
+frozen and JSON states. The earlier unreleased local formats are replaced;
+peer bootstrap metadata retains format 1. Human explanations and examples are
+rendered by the CLI; see [CLI diagnostic codes](cli-diagnostics.md).
 
 Run `lcs config status` or `lcs --json config status` to inspect INI authority,
 local preparation, the canonical membership and bootstrap-value digests, and the

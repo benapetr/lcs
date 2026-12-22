@@ -40,16 +40,16 @@ done
 python3 - "$TEST_TMP/stop-result.json" <<'PY'
 import json,sys
 s=json.load(open(sys.argv[1])); assert s['result']=='pending' and s['committed_revision']==4 and s['applied_revision'] is None,s
-assert 'vip1 cleanup failed' in s['reason'] and 'restart' in s['reason'] and 'config status' in s['reason'],s
+assert s['code']=='committed-blocked' and 'restart' in s['reason'] and 'config status' in s['reason'],s
 PY
 result=0
 "$LCS" -s "$(node_socket node1)" --json --request-id failed-stop resource update vip1 address=127.0.0.203/32 >"$TEST_TMP/stop-retry.json" || result=$?
 (( result == 2 )) || die 'exact failed-stop retry changed outcome'
-grep -Fq 'vip1 cleanup failed' "$TEST_TMP/stop-retry.json" || die 'exact retry omitted backend failure'
+grep -Fq 'committed-blocked' "$TEST_TMP/stop-retry.json" || die 'exact retry omitted backend failure'
 result=0
 "$LCS" -s "$(node_socket node1)" --json --request-id while-blocked resource update vip1 priority=77 >"$TEST_TMP/fenced.json" || result=$?
 (( result == 1 )) || die 'new edit passed failed cleanup fence'
-grep -Fq 'vip1 cleanup failed' "$TEST_TMP/fenced.json" || die 'new submission hid cleanup fence cause'
+grep -Fq 'application-blocked' "$TEST_TMP/fenced.json" || die 'new submission hid cleanup fence cause'
 python3 - "$(node_config node1).state" <<'PY'
 import json,sys
 from pathlib import Path

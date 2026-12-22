@@ -59,6 +59,17 @@ if "$LCS" -s "$(node_socket node2)" config status >"$TEST_TMP/old-command.log" 2
     die "old daemon unexpectedly accepted the new local command"
 fi
 grep -Fq 'unsupported local CLI message' "$TEST_TMP/old-command.log" || die "new CLI did not explain old-daemon rejection"
+# Released ordinary replies retain their legacy text codec. This is separate
+# from the unreleased dynamic formats, which have no compatibility decoder.
+legacy_result=0
+"$LCS" -s "$(node_socket node2)" --json resource move missing node1 >"$TEST_TMP/legacy-error.json" || legacy_result=$?
+(( legacy_result == 1 )) || die 'old daemon did not reject the unknown resource'
+python3 - "$TEST_TMP/legacy-error.json" <<'PYTHON'
+import json,sys
+s=json.load(open(sys.argv[1]))
+assert s['ok'] is False and s['code']=='operation-failed' and 'unknown VIP' in s['message'],s
+PYTHON
+
 initial_epoch="$("$LCS" -s "$(node_socket node1)" --json status | python3 -c 'import json,sys;print(json.load(sys.stdin)["resources"][0]["epoch"])')"
 
 log "upgrading the other full member while retaining wire-5 quorum-only peering"

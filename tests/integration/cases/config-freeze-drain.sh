@@ -116,7 +116,7 @@ for failed in (False,True):
             matching=[r for r in replies if struct.unpack('!HBQQQB',r[:28])[:5]==(1,2,200,2,local)]
             if failed:
                 r=subprocess.run([cli,'-s',sockpath,'--json','config','status'],capture_output=True,timeout=3)
-                if r.returncode==0 and 'cleanup failed' in json.loads(r.stdout)['error']: break
+                if r.returncode==0 and json.loads(r.stdout).get('code')=='stop-failed' and json.loads(r.stdout)['error']: break
             elif any(r[27]==1 for r in matching): break
             assert time.monotonic()<until, 'freeze drain never reached its expected outcome'
         current=status(); assert current and not current['cluster']['quorum']
@@ -126,6 +126,7 @@ for failed in (False,True):
         if failed:
             assert not any(r[27]==1 for r in replies), 'failed cleanup acknowledged a freeze'
             assert current['resources'][0]['state']=='stop_failed'
+            assert current['resources'][0]['code']=='stop-failed'
             retained=record.read_bytes()
             # Repair the backend and restart: recover the retained freeze, never
             # reset it to INI or reconstruct initialization without every receipt.

@@ -129,15 +129,22 @@ int lcs_config_candidate_prepare(const lcs_config_t *active,
                                   const lcs_config_t *proposed,
                                   lcs_config_t *candidate,
                                   char *error, size_t error_len)
+{ return lcs_config_candidate_prepare_diagnostic(active, proposed, candidate, error, error_len, NULL); }
+
+int lcs_config_candidate_prepare_diagnostic(const lcs_config_t *active,
+                                  const lcs_config_t *proposed,
+                                  lcs_config_t *candidate,
+                                  char *error, size_t error_len, lcs_diagnostic_t *diagnostic)
 {
     lcs_config_t *next = malloc(sizeof(*next));
     if (!next)
     {
+        lcs_diagnostic_set(diagnostic, LCS_DIAG_OUT_OF_MEMORY, NULL, NULL, NULL);
         snprintf(error, error_len, "out of memory preparing resource candidate");
         return -1;
     }
     *next = *proposed;
-    int result = lcs_config_finalize(next, error, error_len);
+    int result = lcs_config_finalize_diagnostic(next, error, error_len, diagnostic);
     if (!result)
         result = lcs_config_candidate_validate(active, next, error, error_len);
     if (!result)

@@ -10,6 +10,17 @@
 #define LCS_RESOURCE_DOCUMENT_MAX (512u * 1024u)
 #define LCS_RESOURCE_REVISION_MAX INT64_MAX
 
+int lcs_resource_config_decode_diagnostic(const char *document, size_t length,
+                               const lcs_config_t *base, lcs_config_t *candidate,
+                               uint64_t *revision, char *err, size_t err_len, lcs_diagnostic_t *diagnostic);
+int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t current_revision,
+                             uint64_t expected_revision, int argc,
+                             const char *const *argv, lcs_config_t *candidate,
+                             char *err, size_t err_len, lcs_diagnostic_t *diagnostic);
+int lcs_resource_config_import_diagnostic(const lcs_config_t *base, uint64_t current_revision,
+                                 uint64_t expected_revision, const char *document, size_t length,
+                                 lcs_config_t *candidate, char *err, size_t err_len, lcs_diagnostic_t *diagnostic);
+
 /* These helpers construct candidates only. They never authorize a commit or
  * change the running daemon. Caller owns the malloc-allocated encoded result.
  * Decoding replaces only groups/resources in a copy of base. Outputs are left
