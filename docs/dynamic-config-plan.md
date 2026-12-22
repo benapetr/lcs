@@ -838,6 +838,12 @@ supported automatic activation or recovery. Existing
 - [ ] Extend public dynamic create/update/delete/import coverage to systemd
   services and mixed VIP/service dependency transitions. Existing systemd worker
   and runtime-control tests are not this complete definition-command matrix.
+- [x] Validate a native three-host binary rolling upgrade from v1.1.1 through
+  automatic conversion, real VIP/group operations, dependent systemd service
+  creation/deletion and graceful failover, offline witness catch-up, import and
+  full-cluster restart. See [the lab report](lab-validation-2026-12-22.md).
+  This does not complete the service update/import matrix or storage-stall work;
+  activation had an observed 16.583-second gap between successful ICMP replies.
 - [x] Cover competing proposers and stale/duplicate/expired messages in unit
   transport harnesses; exercise public-command quorum loss, detached clients,
   origin restart, reconnects and definition remapping in process regressions.
