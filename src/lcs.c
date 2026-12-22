@@ -1140,6 +1140,21 @@ static int cmd_definition_mutation(const char *socket_path, int argc, char **arg
                                      bool revision_set, uint64_t revision, const char *digest, bool json_output,
                                      const char *import_document, size_t import_length)
 {
+    if (!import_document && argc >= 2 && !strcmp(argv[0], "resource") &&
+        !strcmp(argv[1], "create") && argc < 4)
+    {
+        const char *message = "wrong number of arguments for resource create: provide a name and type (vip or service)";
+        if (json_output)
+            print_simple_response_json(false, message);
+        else
+        {
+            fprintf(stderr, "lcs: %s\n", message);
+            fprintf(stderr, "Usage: lcs resource create NAME vip|service key=value...\n");
+            fprintf(stderr, "Example: lcs resource create myvip vip address=192.168.1.100/24 interface=eth0\n");
+            fprintf(stderr, "Example: lcs resource create myservice service systemd_unit=nginx.service\n");
+        }
+        return 2;
+    }
     lcs_config_mutation_t *request = calloc(1, sizeof(*request));
     if (!request) { fprintf(stderr, "lcs: cannot allocate request\n"); return 1; }
     if (id && (strlen(id) > LCS_CONFIG_REQUEST_MAX || !lcs_valid_name(id)))
