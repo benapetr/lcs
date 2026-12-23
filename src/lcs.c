@@ -1357,13 +1357,19 @@ static int print_mutation_result(const lcs_config_mutation_result_t *response, b
     else
     {
         if (verbose_output) printf("request: %s\n", view->id);
-        const char *result_color = response->result == LCS_CONFIG_MUTATION_APPLIED ? COLOR_GREEN :
+        bool done = response->result == LCS_CONFIG_MUTATION_APPLIED;
+        const char *result_color = done ? COLOR_GREEN :
             response->result == LCS_CONFIG_MUTATION_REJECTED ? COLOR_RED : COLOR_YELLOW;
-        printf("result: %s%s%s", color(result_color), names[response->result], color(COLOR_RESET));
-        if (!verbose_output && (response->result == LCS_CONFIG_MUTATION_PENDING || response->result == LCS_CONFIG_MUTATION_UNKNOWN))
-            printf(" [request_id=%s]", view->id);
-        printf(": ");
-        diagnostic_print(stdout, &response->diagnostic);
+        printf("result: %s%s%s", color(result_color), done ? "done" : names[response->result], color(COLOR_RESET));
+        if (done)
+            putchar('\n');
+        else
+        {
+            if (!verbose_output && (response->result == LCS_CONFIG_MUTATION_PENDING || response->result == LCS_CONFIG_MUTATION_UNKNOWN))
+                printf(" [request_id=%s]", view->id);
+            printf(": ");
+            diagnostic_print(stdout, &response->diagnostic);
+        }
         if (verbose_output && view->state >= LCS_CONFIG_REQUEST_COMMITTED)
             printf("committed value: %llu %s\n", (unsigned long long)(view->base_revision + 1), view->value_digest);
     }

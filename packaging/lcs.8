@@ -205,9 +205,10 @@ These commands accept
 Omitted bases use the current committed value for new IDs and original base for
 known IDs. Exact ordered argument retries return existing facts, never a second
 proposal. Use the original coordinator; peer records lack client descriptors.
-With -v, the CLI prints generated IDs before sending. Default text results place
-the outcome and explanation on one line; applied is green, rejected red and
-pending/unknown yellow when colors are enabled. Pending/unknown retain the ID
+With -v, the CLI prints generated IDs before sending. Successful text output is
+simply "result: done", colored green when colors are enabled. Other results place
+the outcome and explanation on one line; rejected is red and pending/unknown
+yellow. JSON retains the applied outcome name. Pending/unknown retain the ID
 inline for recovery. JSON retains complete request facts. The CLI waits up to
 30 seconds for local admission. Exit codes: 0 applied, 1 rejected, 2 committed but pending admission,
 3 unknown. Usage errors retain exit 2. Supports
