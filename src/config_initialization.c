@@ -94,6 +94,9 @@ int lcs_config_initialization_receipt(lcs_config_initialization_round_t *round,
         receipt->requester_instance != round->instances[round->self] || receipt->attempt != round->attempt ||
         receipt->responder_instance != admitted_instance || admitted_instance != round->instances[node])
         return 1;
+    /* Queries repeat until answered, so a second answer can follow the one that
+     * completed the round. It is stale, not a violation by a healthy peer. */
+    if (round->consumed || round->failed) return 1;
     if (usable(round, now_ms, err, err_len)) return -1;
     if (memcmp(receipt->membership, round->membership, sizeof(round->membership)) ||
         memcmp(receipt->baseline, round->baseline, sizeof(round->baseline)) || receipt->status == LCS_INITIALIZATION_MISMATCH)

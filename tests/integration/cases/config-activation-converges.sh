@@ -14,5 +14,7 @@ wait_for_quorum node1
 for node in node1 node2 node3; do
     ! grep -F 'distributed resource recovery blocked' "$TEST_TMP/logs/$node.log" >&2 ||
         die "$node needed a recovery retry during an undisturbed conversion"
+    ! grep -F 'protocol error' "$TEST_TMP/logs/$node.log" >&2 ||
+        die "$node dropped a healthy peer during an undisturbed conversion"
 done
 log 'automatic conversion converged without recovery retries'

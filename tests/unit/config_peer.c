@@ -948,6 +948,8 @@ static void test_coordinated_local_initialization(void)
         pid_t child = g_state.config_coordinator.storage.pid; assert(child > 0);
         assert(g_state.config_coordinator.phase == LCS_CONFIG_COORD_INITIALIZING && g_state.config_initialization.consumed);
         assert(!g_state.config_initialization_requested && !g_state.config_runtime.agreement.store);
+        /* The answer to a repeated query arrives after the round is used. */
+        assert(!receive_freeze(&reply, (int)node) && !g_state.config_initialization.failed);
         int status; pid_t result = 0;
         for (unsigned i = 0; i < 5000 && !result; i++)
         { result = waitpid(child, &status, WNOHANG | WUNTRACED); if (!result) usleep(1000); }
