@@ -646,6 +646,7 @@ known retries return recorded facts immediately without another proposal:
 
 | Result | Exit | Meaning |
 | --- | --- | --- |
+| `unchanged` | 0 | Enabled policy already matches the admitted local catalog; no proposal, request reservation or new admission receipt. Reported revisions describe that existing catalog. |
 | `applied` | 0 | Exact decision and completed local configuration admission recorded. |
 | `rejected` | 1 | This submission was not admitted; inspect the reason. An ID conflict does not abort the original. |
 | `pending` | 2 | Exact commitment known; local admission incomplete. |
@@ -762,12 +763,14 @@ lcs resource enable public
 They accept the usual `--request-id`, `--expected-revision`, `--expected-digest`
 and `--json` options. Disable commits policy and drains the resource and affected
 dependents; it survives restart. Enable permits placement and clears runtime
-stops and start-failure latches on application. Repeated enable records a fresh
-administrative intent. Cleanup safety checks still apply. These are configuration
+stops and start-failure latches on a disabled-to-enabled transition. Matching
+persistent policy is an idempotent success, without a new revision or runtime
+retry. Use `resource start NAME` to clear a runtime stop or start failure when
+policy is already enabled. Cleanup safety checks still apply. These are configuration
 changes, while `resource start/stop` remain RAM-only runtime controls; start cannot
 override persistent disable.
 
-`policy_revision` is daemon-maintained metadata for that administrative intent,
+`policy_revision` is daemon-maintained metadata for the last enabled-policy change,
 not a user option to `resource update`. Policy changes preserve `birth_revision`
 when the backend is unchanged. Bulk import preserves the requested enabled
 policy but normalizes source policy revisions against the local predecessor,
@@ -785,3 +788,15 @@ Creation/backend changes to enabled VIPs require the submitting daemon's interfa
 to exist. A disabled definition may be repaired while its interface is absent;
 enabling later performs normal per-node activation checks. Runtime failure latches
 are never written into this JSON. See [runtime failures](manual.md#persistent-enable-policy-and-runtime-failures).
+
+
+A matching `resource enable/disable` response uses JSON outcome `unchanged`, or
+`result: done` in text. The existing admitted revision/digest is returned; the
+supplied/generated request ID is echoed but is not reserved or persisted.
+`config request-status` for that new ID therefore remains unknown. Known IDs
+are checked first and preserve their original historical outcome and argument
+binding. Explicit revision/digest guards, full-member admission and quorum still
+apply. Use an expected-revision guard when a retry must be rejected after an
+intervening catalog change. The shortcut is unavailable while a newer committed
+catalog awaits local application. A matching policy can be observed while unrelated transaction
+bookkeeping is busy, without starting another writer or proposer.

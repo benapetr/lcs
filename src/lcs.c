@@ -1402,24 +1402,27 @@ static int cmd_move(const char *socket_path, const char *vip, const char *node, 
 
 static int print_mutation_result(const lcs_config_mutation_result_t *response, bool json_output)
 {
-    static const char *names[] = {"applied", "rejected", "pending", "unknown"};
+    static const char *names[] = {"applied", "rejected", "pending", "unknown", "unchanged"};
     const lcs_config_request_view_t *view = &response->request;
     if (json_output)
     {
         printf("{\"scope\":\"local\",\"request_id\":"); print_json_string(stdout, view->id);
         printf(",\"result\":\"%s\",\"committed_revision\":", names[response->result]);
-        if (view->state >= LCS_CONFIG_REQUEST_COMMITTED)
+        if (response->result == LCS_CONFIG_MUTATION_UNCHANGED)
+        { printf("%llu,\"committed_digest\":", (unsigned long long)response->unchanged_revision); print_json_string(stdout, response->unchanged_digest); }
+        else if (view->state >= LCS_CONFIG_REQUEST_COMMITTED)
         { printf("%llu,\"committed_digest\":", (unsigned long long)(view->base_revision + 1)); print_json_string(stdout, view->value_digest); }
         else printf("null,\"committed_digest\":null");
         printf(",\"applied_revision\":");
-        if (view->state == LCS_CONFIG_REQUEST_APPLIED) printf("%llu", (unsigned long long)(view->base_revision + 1)); else printf("null");
+        if (response->result == LCS_CONFIG_MUTATION_UNCHANGED) printf("%llu", (unsigned long long)response->unchanged_revision);
+        else if (view->state == LCS_CONFIG_REQUEST_APPLIED) printf("%llu", (unsigned long long)(view->base_revision + 1)); else printf("null");
         printf(",\"reason\":"); print_json_string(stdout, diagnostic_message(response->diagnostic.code));
         diagnostic_json_fields(&response->diagnostic); puts("}");
     }
     else
     {
         if (verbose_output) printf("request: %s\n", view->id);
-        bool done = response->result == LCS_CONFIG_MUTATION_APPLIED;
+        bool done = response->result == LCS_CONFIG_MUTATION_APPLIED || response->result == LCS_CONFIG_MUTATION_UNCHANGED;
         const char *result_color = done ? COLOR_GREEN :
             response->result == LCS_CONFIG_MUTATION_REJECTED ? COLOR_RED : COLOR_YELLOW;
         printf("result: %s%s%s", color(result_color), done ? "done" : names[response->result], color(COLOR_RESET));
@@ -1435,7 +1438,7 @@ static int print_mutation_result(const lcs_config_mutation_result_t *response, b
         if (verbose_output && view->state >= LCS_CONFIG_REQUEST_COMMITTED)
             printf("committed value: %llu %s\n", (unsigned long long)(view->base_revision + 1), view->value_digest);
     }
-    return response->result;
+    return response->result == LCS_CONFIG_MUTATION_UNCHANGED ? 0 : response->result;
 }
 static int submit_once(const char *socket_path, const lcs_config_mutation_t *request, const char *import_document,
                size_t import_length, lcs_config_mutation_result_t *response)

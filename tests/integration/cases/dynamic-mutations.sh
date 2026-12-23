@@ -114,7 +114,7 @@ for node in node1 node2 node3; do wait_until 40 "$node repaired projection" admi
 python3 - "$LCS" "$(node_socket node1)" <<'PYTHON'
 import json,socket,struct,subprocess,sys,time
 cli,path=sys.argv[1:]; args=[b'resource',b'update',b'vip1',b'priority=100']
-body=struct.pack('!H64sBQ65sH',2,b'detached-edit',0,0,b'',len(args))
+body=struct.pack('!H64sBQ65sH',3,b'detached-edit',0,0,b'',len(args))
 body+=b''.join(struct.pack('!H',len(a))+a for a in args)
 for attempt in range(20):
     with socket.socket(socket.AF_UNIX) as sock:

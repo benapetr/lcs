@@ -3,11 +3,11 @@
 #define LCS_CONFIG_MUTATION_PROTOCOL_H
 #include "config_request_status_protocol.h"
 #include "diagnostic_protocol.h"
-#define LCS_CONFIG_MUTATION_FORMAT 2
+#define LCS_CONFIG_MUTATION_FORMAT 3
 #define LCS_CONFIG_MUTATION_ARG_MAX 64
-#define LCS_CONFIG_MUTATION_RESPONSE_SIZE (3u + LCS_CONFIG_REQUEST_STATUS_SIZE + LCS_DIAGNOSTIC_SIZE)
+#define LCS_CONFIG_MUTATION_RESPONSE_SIZE (3u + LCS_CONFIG_REQUEST_STATUS_SIZE + LCS_DIAGNOSTIC_SIZE + 8u + LCS_CONFIG_DIGEST_SIZE)
 enum { LCS_CONFIG_MUTATION_APPLIED = 0, LCS_CONFIG_MUTATION_REJECTED = 1,
-       LCS_CONFIG_MUTATION_PENDING = 2, LCS_CONFIG_MUTATION_UNKNOWN = 3 };
+       LCS_CONFIG_MUTATION_PENDING = 2, LCS_CONFIG_MUTATION_UNKNOWN = 3, LCS_CONFIG_MUTATION_UNCHANGED = 4 };
 typedef struct
 {
     char id[LCS_CONFIG_REQUEST_MAX + 1];
@@ -23,6 +23,8 @@ typedef struct
     uint8_t result;
     lcs_config_request_view_t request;
     lcs_diagnostic_t diagnostic;
+    uint64_t unchanged_revision;
+    char unchanged_digest[LCS_CONFIG_DIGEST_SIZE];
 } lcs_config_mutation_result_t;
 int lcs_config_mutation_encode(const lcs_config_mutation_t *request, void *payload, size_t cap, size_t *length);
 int lcs_config_mutation_decode(const void *payload, size_t length, lcs_config_mutation_t *request);

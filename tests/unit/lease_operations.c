@@ -454,8 +454,28 @@ static void test_frozen_lock_blocks_acquire_but_preserves_renewal(void)
     assert(!active_operation() && g_state.lease_grants[0].promised_epoch == 7);
 }
 
+static void test_dynamic_recovery_does_not_delay_renewal(void)
+{
+    initialize_state();
+    g_state.resource_generation_enabled = true;
+    g_state.peers[1].voting_ready = true;
+    g_state.peers[2].voting_ready = false;
+    establish_local_ownership(fake_now_ms + 5000);
+    assert(!lease_start_renew(0, -1));
+    assert(pending[1].active && !pending[2].active);
+    finish_rpc(1, 0); lease_process_operations(-1);
+    assert(!active_operation() && g_state.resources[0].state == LCS_RES_ACTIVE);
+    assert(commit_count == 1 && drop_count == 0);
+    lease_release_majority(0, 0, g_state.resources[0].epoch, g_state.resources[0].lease_id, -1);
+    assert(pending[1].active && pending[2].active);
+    assert(pending[2].type == LCS_MSG_LEASE_RELEASE);
+    finish_rpc(1, 0); finish_rpc(2, 0); lease_process_operations(-1);
+    assert(!active_operation());
+}
+
 int main(void)
 {
+    test_dynamic_recovery_does_not_delay_renewal();
     test_frozen_lock_blocks_acquire_but_preserves_renewal();
     test_acquire_requires_processed_majority();
     test_acquire_commits_after_majority();

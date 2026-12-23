@@ -56,6 +56,8 @@ The diagnostic code is separate from transaction outcome:
 - `pending` / exit 2 preserves a known committed decision awaiting local admission.
 - `unknown` / exit 3 preserves uncertainty; it does not mean rejection or abort.
 - `applied` / exit 0 means the request has a local admission receipt.
+- `unchanged` / exit 0 means enabled policy already matches the admitted catalog;
+  its revision is reported without creating a transaction or request receipt.
 
 Local argument failures also use exit 2, without submitting a mutation.
 Blocked historical/current requests retain their existing scope rules: a later
@@ -70,10 +72,10 @@ are required by this presentation refactor.
 
 ## Local protocol formats
 
-- Definition requests/results use mutation format **2**. A result contains the
+- Definition requests/results use mutation format **3**. A result contains the
   existing outcome/request facts followed by a typed diagnostic instead of a
   256-byte English reason. Import BEGIN still uses its format-1 upload envelope,
-  wrapping a format-2 mutation descriptor.
+  wrapping a format-3 mutation descriptor.
 - Local `config status` uses **format 6** for INI, frozen and JSON states alike.
   The node prefix and application facts are followed by a diagnostic and command
   capability byte. Advisory peer bootstrap metadata remains format 1.
@@ -181,3 +183,9 @@ bit 2 local start failure, bit 3 cleanup classified nonretryable. The CLI expose
 It also accepts released format 1004 (whose byte was only the runtime stop flag).
 `start-failed` is a runtime diagnostic; `resource-disabled` explains why a runtime
 start cannot override persistent policy and suggests `resource enable NAME`.
+
+Mutation result format 3 appends u64 `unchanged_revision` and a canonical 65-byte
+`unchanged_digest` after the diagnostic. They must be zero/empty for ordinary
+results. Outcome 4 (`unchanged`, CLI exit 0) requires a positive revision, valid
+digest and an unknown request view, so it cannot fabricate a recorded admission.
+Text renders both applied and unchanged success as `result: done`.

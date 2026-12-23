@@ -466,7 +466,7 @@ Commands:
 | `resource move RESOURCE NODE` | Request a controlled cluster-level handoff of `RESOURCE` to `NODE`. The target must be an online `full-member`. |
 | `resource start RESOURCE` | Clear a runtime administrative stop and retry a local permanent start failure. Persistent policy must be enabled. |
 | `resource stop RESOURCE` | Administratively stop a resource in cluster memory and release it through the normal stop path, including hooks. The stop is not persisted across a full cluster restart. |
-| `resource enable RESOURCE` | Persistently enable a dynamic definition, clear runtime stops and start failures, and allow normal placement. |
+| `resource enable RESOURCE` | Persistently enable a disabled dynamic definition and allow normal placement. Already enabled succeeds without changes; use `resource start` to clear runtime stops/failures. |
 | `resource disable RESOURCE` | Persistently disable a dynamic definition and drain it through normal stopping. Survives a full cluster restart. |
 | `resource clear-conflict RESOURCE` | Clear a resource conflict state after an administrator has inspected and fixed the underlying address conflict. |
 
@@ -742,8 +742,12 @@ If two nodes still race for the same resource because of simultaneous manual mov
 On an admitted dynamic JSON cluster, `lcs resource disable NAME` commits
 `enabled: false` and initiates stopping, including dependency draining and hooks.
 `lcs resource enable NAME` commits enabled policy, clears runtime administrative
-stops and local start-failure latches, and allows normal placement. Repeating
-`enable` is an explicit new start intent even when the policy was already enabled.
+stops and local start-failure latches when transitioning from disabled to enabled,
+and allows normal placement. Repeating enable/disable when persistent policy
+already matches returns `done` without a new revision, storage write, request
+record or resource action. It still checks admission, quorum, expected revision
+and known request-ID conflicts. Use `resource start NAME` to retry runtime stops
+or start failures on an already enabled resource.
 Both commands use the same quorum, request IDs and revision guards as definition
 edits. They are unavailable in legacy INI mode. Enabling does not bypass cleanup,
 quorum, dependency or conflict checks and does not guarantee immediate activation.
@@ -756,8 +760,8 @@ Enabled/disabled is configuration policy, independent of the runtime states
 A permanent start failure latches `start_failed` on the affected node/resource.
 Other eligible nodes may host it; dynamic members advertise their local failure
 so placement can avoid that node. Repair the cause and run `lcs resource start
-NAME` on the affected node, or issue persistent `resource enable NAME` to retry
-cluster-wide. Failure latches and retry timers live only in RAM; they do not
+NAME` on the affected node. A transition from persistently disabled to enabled
+also clears start-failure latches cluster-wide. Failure latches and retry timers live only in RAM; they do not
 silently change enabled policy. Changing the resource backend resets its runtime
 identity. A daemon restart also retries through startup cleanup.
 
@@ -785,3 +789,12 @@ the address is absent everywhere locally. If the address exists elsewhere or
 inspection fails, cleanup must not claim success. A successful delete is checked
 again, including when a wrong prefix prevented removal. Runtime failure handling
 adds no disk journal or storage dependency to leases, heartbeats or VIP moves.
+
+
+Dynamic definition application keeps established peer TCP connections open.
+Resource messages carry a membership, revision and digest envelope; a newer
+revision requires fresh state synchronization before resource voting resumes.
+Old resource RPCs are cancelled against their old table, while configuration
+traffic and partially transmitted bytes remain intact. Late old resource frames
+are ignored, and conflicting digests or membership identities are rejected.
+Initial legacy migration still uses its existing freeze and drain safeguards.

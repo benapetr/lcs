@@ -506,6 +506,14 @@ static int cli_server_mutation_result(int epoll_fd, int slot_idx, uint32_t seq, 
     /* A rejected submission says nothing about an earlier request with this ID. */
     if (result == LCS_CONFIG_MUTATION_REJECTED)
     { memset(&response.request, 0, sizeof(response.request)); strcpy(response.request.id, id); }
+    if (result == LCS_CONFIG_MUTATION_UNCHANGED)
+    {
+        /* Observation of an admitted catalog, not a fabricated request receipt. */
+        memset(&response.request, 0, sizeof(response.request)); strcpy(response.request.id, id);
+        response.request.history = LCS_CONFIG_HISTORY_AVAILABLE;
+        response.unchanged_revision = g_state.config_runtime.application.applied.revision;
+        strcpy(response.unchanged_digest, g_state.config_runtime.application.applied.digest);
+    }
     response.diagnostic = *diagnostic;
     lcs_log_debug("CLI definition result request=%s code=%s detail=%s", id, lcs_diagnostic_name(diagnostic->code), reason);
     unsigned char payload[LCS_CONFIG_MUTATION_RESPONSE_SIZE];
@@ -573,6 +581,20 @@ static bool cli_server_host_change_allowed(const lcs_config_mutation_t *request,
     return false;
 }
 
+static bool cli_server_policy_unchanged(const lcs_config_mutation_t *request)
+{
+    if (request->argc != 3 || strcmp(request->argv[0], "resource") ||
+        (strcmp(request->argv[1], "enable") && strcmp(request->argv[1], "disable")) ||
+        !cli_server_definitions_enabled() || config_manager_applying() ||
+        g_state.config_coordinator.failed || g_state.config_coordinator.closing ||
+        !g_state.resource_generation_admitted || g_state.config_application_fenced ||
+        g_state.config_application_remapping || config_reload_in_progress() || !cluster_has_quorum() ||
+        !lcs_config_value_equal(&g_state.config_runtime.application.applied, &g_state.config_runtime.agreement.committed))
+        return false;
+    int index = lcs_config_resource_index(&g_state.cfg, request->argv[2]);
+    return index >= 0 && g_state.cfg.resources[index].configured_disabled == !strcmp(request->argv[1], "disable");
+}
+
 static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_header_t *hdr, const unsigned char *payload,
                                   const char *import_document, size_t import_length)
 {
@@ -625,6 +647,13 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
         else if (g_state.config_transactions.proposer.proposal.requested.document &&
             !strcmp(g_state.config_transactions.proposer.proposal.requested.request_id, request->id))
         { result = LCS_CONFIG_MUTATION_UNKNOWN; cli_server_reason(&diagnostic, LCS_DIAG_RESERVATION_PENDING, error, sizeof(error), "original reservation is in progress; query this request ID without resubmitting"); }
+        else if (!import_document && cli_server_policy_unchanged(request))
+        {
+            result = LCS_CONFIG_MUTATION_UNCHANGED;
+            lcs_diagnostic_set(&diagnostic, LCS_DIAG_OK, request->argv[2], "enabled",
+                !strcmp(request->argv[1], "enable") ? "true" : "false");
+            snprintf(error, sizeof(error), "resource already has requested enabled policy; no transaction submitted");
+        }
         else if (g_state.self_index < 0 || g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_FULL)
             cli_server_reason(&diagnostic, LCS_DIAG_FULL_MEMBER_REQUIRED, error, sizeof(error), "quorum-only nodes cannot coordinate definition edits; submit on a full member");
         else if (config_manager_failed() || g_state.config_coordinator.failed)

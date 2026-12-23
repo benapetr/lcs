@@ -123,10 +123,15 @@ with socket.socket() as listener:
                 send(sock, 37, 62000, envelope)
                 send(sock, 31, 60008, query(8))
                 assert receive_type(sock, 32)[27] == 2
-                # The same socket cannot switch to another generation in place.
+                # A higher generation keeps the config channel, without giving INI votes.
                 changed_envelope = (struct.pack("!HHQQQ", 1, 26, INSTANCE, local_instance, 2) +
                                     membership + baseline + b"\1")
                 send(sock, 37, 62001, changed_envelope)
+                send(sock, 31, 60009, query(9))
+                assert receive_type(sock, 32)[27] == 2
+                # The same revision with a conflicting digest is a protocol violation.
+                forged_envelope = changed_envelope[:93] + b"c" * 64 + b"\0" + b"\1"
+                send(sock, 37, 62003, forged_envelope)
                 closed(sock)
                 closed(sock)
             sock, local_instance = establish(listener, 6)

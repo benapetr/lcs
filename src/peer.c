@@ -727,13 +727,14 @@ static int peer_queue_frame(int epoll_fd, int node_idx, uint16_t type, uint32_t 
     unsigned char prefix[LCS_RESOURCE_FRAME_PREFIX];
     size_t prefix_length = 0;
     uint32_t body_length = length;
-    if (g_state.config_application_remapping && lcs_resource_frame_type(type))
+    if (g_state.config_application_remapping && lcs_resource_frame_type(type) &&
+        !(g_state.resource_generation_enabled && type == LCS_MSG_HEARTBEAT))
         return 1;
     if (g_state.resource_generation_enabled && (type == LCS_MSG_CONFIG_RELOAD || type == LCS_MSG_CONFIG_RELOAD_COMMIT))
         return -1;
     if (g_state.resource_generation_enabled && lcs_resource_frame_type(type))
     {
-        if (!g_state.resource_generation_admitted || peer->conn_state != LCS_PEER_ESTABLISHED ||
+        if ((!g_state.resource_generation_admitted && type != LCS_MSG_HEARTBEAT) || peer->conn_state != LCS_PEER_ESTABLISHED ||
             peer->protocol_version < LCS_PROTO_FEATURE_RESOURCE_GENERATION ||
             (!peer->resource_generation_matches && type != LCS_MSG_HEARTBEAT &&
              type != LCS_MSG_STATE_SYNC_REQ && type != LCS_MSG_STATE_SYNC_RESP))
@@ -1279,6 +1280,19 @@ static void peer_fail_inflight_rpcs(peer_runtime_t *peer)
         if (rpc->active && !rpc->done)
             peer_complete_rpc(rpc, -1);
     }
+}
+
+/* Keep configuration traffic and the byte stream intact. Partially sent old
+ * resource frames must drain in order; their generation envelope fences them. */
+void peer_invalidate_resource_rpcs(void)
+{
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+        for (size_t j = 0; j < LCS_MAX_PEER_RPC_INFLIGHT; j++)
+        {
+            peer_rpc_runtime_t *rpc = &g_state.peers[i].in_flight[j];
+            if (rpc->active && !rpc->done && lcs_resource_frame_type(rpc->req_type))
+                peer_complete_rpc(rpc, -1);
+        }
 }
 
 static void peer_reset_sequence_cache(peer_runtime_t *peer)
@@ -2289,8 +2303,23 @@ int peer_decode_resource_frame(int node_idx, const lcs_frame_header_t *wire, con
             lcs_resource_frame_decode(payload, wire->length, peer->instance_id, g_state.instance_id,
                                          &generation, &type, body, &length))
             return -1;
-        if (peer->resource_generation_known && !lcs_resource_generation_equal(&peer->resource_generation, &generation))
-            return -1; /* Generations are immutable for the lifetime of one socket. */
+        if (peer->resource_generation_known)
+        {
+            if (strcmp(peer->resource_generation.membership, generation.membership)) return -1;
+            /* Late/queued old messages cannot roll back observations, readiness
+             * or satisfy an RPC in the new generation. */
+            if (generation.revision < peer->resource_generation.revision) return 1;
+            if (generation.revision == peer->resource_generation.revision &&
+                strcmp(peer->resource_generation.digest, generation.digest)) return -1;
+            if (generation.revision > peer->resource_generation.revision)
+            {
+                peer->voting_ready = false;
+                peer->initial_sync_complete = false;
+                peer->start_failed_mask = 0;
+                peer->state_sync_pending = true;
+                peer->next_heartbeat_ms = 0;
+            }
+        }
         peer->resource_generation = generation;
         peer->resource_generation_known = true;
         peer->resource_generation_matches = g_state.resource_generation_enabled && g_state.resource_generation_admitted &&

@@ -63,12 +63,14 @@ int peer_install_resource_generation(int epoll_fd, const lcs_config_value_t *val
     g_state.votes_seen = 0;
     move_cancel_all(epoll_fd, "resource generation changing");
     lease_cancel_all_operations();
-    peer_close_all_for_config_reload(epoll_fd);
+    peer_invalidate_resource_rpcs();
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
         g_state.peers[i].voting_ready = false;
         g_state.peers[i].initial_sync_complete = false;
-        g_state.peers[i].resource_generation_known = false;
+        /* Preserve the peer's monotonic generation observation across local
+         * remapping. Resource RPCs were cancelled against the old table. */
+        g_state.peers[i].start_failed_mask = 0;
         g_state.peers[i].resource_generation_matches = false;
     }
     return 0;

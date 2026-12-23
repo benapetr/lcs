@@ -556,3 +556,26 @@ normalized. Backend birth identity is unchanged by policy edits. Only this
 configuration policy is persistent: failure classification, attempts, timers,
 per-node placement latches and runtime start/stop remain in memory. Application
 and peer versions stay 1.2.0 and 6 respectively.
+
+
+## Unreleased idempotent policy and persistent peer sessions
+
+Local mutation format advances to **3**, including the format-3 descriptor in
+the existing import envelope. Result outcome 4 (`unchanged`) observes matching
+persistent enabled policy without allocating a successor revision or request
+receipt. Results append u64 unchanged revision and a 65-byte digest; these are
+zero for other outcomes. Unknown request views remain unknown. Text reports
+`done`, JSON `unchanged`, exit 0. No earlier unreleased mutation decoder is kept.
+
+Peer protocol remains **6**, supported range 5–6. Dynamic resource generations
+can advance on an established connection with unchanged membership. The envelope
+layout is unchanged. Revisions must advance monotonically; old frames are ignored,
+and equal-revision conflicting digests or a changed membership are rejected.
+Generation remapping cancels old resource RPCs and resets resource synchronization,
+without closing TCP, discarding partial stream data or cancelling configuration
+RPCs. Delayed freeze acknowledgements for consumed/failed initialization rounds
+are ignored, without relaxing validation of active rounds. Heartbeats may
+continue while resource generation admission is fenced;
+voting readiness stays fenced and ordinary lease/state requests retain their
+admission checks. Initial INI freeze/drain behavior and static reload behavior
+remain separate. No released wire-5 resource formats change.

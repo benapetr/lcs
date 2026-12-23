@@ -175,16 +175,33 @@ static void test_resource_generation_admission(void)
     wire.length = (uint32_t)length;
     assert(!peer_decode_resource_frame(1, &wire, payload, &inner, &body) && inner.type == LCS_MSG_LEASE_ACK);
     assert(inner.seq == wire.seq && !inner.length);
-    /* A generation cannot change in place on one socket. */
-    lcs_resource_generation_t newer = g_state.resource_generation; newer.revision++;
+    /* A newer catalog keeps the transport, but requires fresh resource sync. */
+    lcs_resource_generation_t older = g_state.resource_generation, newer = older; newer.revision++;
+    peer->voting_ready = peer->initial_sync_complete = true;
+    peer->start_failed_mask = 1;
     assert(!lcs_resource_frame_prefix(&newer, 101, 100, LCS_MSG_LEASE_ACK, 0, payload, sizeof(payload), &length));
     wire.length = (uint32_t)length;
-    assert(peer_decode_resource_frame(1, &wire, payload, &inner, &body) < 0);
-    /* A different generation on a fresh session leaves the config channel open. */
-    peer->resource_generation_known = false;
-    peer->voting_ready = peer->initial_sync_complete = true;
     assert(peer_decode_resource_frame(1, &wire, payload, &inner, &body) == 1);
-    assert(!peer->resource_generation_matches && !peer->voting_ready && !peer->initial_sync_complete);
+    assert(peer->fd == 1 && peer->conn_state == LCS_PEER_ESTABLISHED);
+    assert(!peer->resource_generation_matches && !peer->voting_ready && !peer->initial_sync_complete && !peer->start_failed_mask);
+    assert(peer->state_sync_pending && peer->resource_generation.revision == newer.revision);
+    g_state.resource_generation = newer;
+    assert(!peer_decode_resource_frame(1, &wire, payload, &inner, &body));
+    peer->voting_ready = peer->initial_sync_complete = true;
+    assert(!lcs_resource_frame_prefix(&older, 101, 100, LCS_MSG_LEASE_ACK, 0, payload, sizeof(payload), &length));
+    wire.length = (uint32_t)length;
+    assert(peer_decode_resource_frame(1, &wire, payload, &inner, &body) == 1);
+    assert(peer->resource_generation_matches && peer->voting_ready && peer->initial_sync_complete);
+    assert(peer->resource_generation.revision == newer.revision);
+    lcs_resource_generation_t forged = newer; forged.digest[0] = 'c';
+    assert(!lcs_resource_frame_prefix(&forged, 101, 100, LCS_MSG_LEASE_ACK, 0, payload, sizeof(payload), &length));
+    wire.length = (uint32_t)length;
+    assert(peer_decode_resource_frame(1, &wire, payload, &inner, &body) < 0);
+    forged = newer; forged.membership[0] = 'c';
+    assert(!lcs_resource_frame_prefix(&forged, 101, 100, LCS_MSG_LEASE_ACK, 0, payload, sizeof(payload), &length));
+    wire.length = (uint32_t)length;
+    assert(peer_decode_resource_frame(1, &wire, payload, &inner, &body) < 0);
+    assert(!lcs_resource_frame_prefix(&newer, 101, 100, LCS_MSG_LEASE_ACK, 0, payload, sizeof(payload), &length));
     wire.type = LCS_MSG_CONFIG_TX_CONTROL; wire.length = sizeof(message);
     assert(!peer_decode_resource_frame(1, &wire, message, &inner, &body));
     /* Neither legacy local authority nor wire 5 may consume wrapped resource state. */
@@ -206,10 +223,26 @@ static void test_resource_generation_admission(void)
     assert(!peer->out_len && peer->state_sync_pending);
 }
 
+static void test_generation_cancels_only_resource_rpcs(void)
+{
+    memset(&g_state, 0, sizeof(g_state)); g_state.cfg.node_count = 2;
+    peer_runtime_t *peer = &g_state.peers[1];
+    peer->fd = 77; peer->conn_state = LCS_PEER_ESTABLISHED;
+    peer->in_flight[0] = (peer_rpc_runtime_t){.active = true, .req_type = LCS_MSG_LEASE_REQ};
+    peer->in_flight[1] = (peer_rpc_runtime_t){.active = true, .req_type = LCS_MSG_CONFIG_TX_CONTROL};
+    peer->out_len = 55; peer->out_off = 7; peer->in_len = 9;
+    peer_invalidate_resource_rpcs();
+    assert(peer->in_flight[0].done && peer->in_flight[0].status < 0);
+    assert(peer->in_flight[1].active && !peer->in_flight[1].done);
+    assert(peer->fd == 77 && peer->conn_state == LCS_PEER_ESTABLISHED);
+    assert(peer->out_len == 55 && peer->out_off == 7 && peer->in_len == 9);
+}
+
 int main(void)
 {
     test_broadcasts_wait_for_handshake();
     test_config_status_feature_gate();
     test_resource_generation_admission();
+    test_generation_cancels_only_resource_rpcs();
     return 0;
 }

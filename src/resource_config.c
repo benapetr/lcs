@@ -835,8 +835,10 @@ int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t curre
             { fail_code(diagnostic, LCS_DIAG_NOT_ACTIVATED, argv[2], NULL, NULL, err, err_len, "persistent policy requires dynamic configuration"); goto out; }
             if (!resource || argc != 3)
             { fail_code(diagnostic, !resource ? LCS_DIAG_UNKNOWN_RESOURCE : LCS_DIAG_INVALID_ARGUMENT_COUNT, argv[2], NULL, NULL, err, err_len, "enable/disable requires one resource name"); goto out; }
-            if (json_object_set_new(resource, "enabled", json_boolean(!strcmp(argv[1], "enable"))) ||
-                json_object_set_new(resource, "policy_revision", json_integer((json_int_t)current_revision + 1)))
+            bool enabled = !strcmp(argv[1], "enable");
+            bool was_enabled = !json_is_false(json_object_get(resource, "enabled"));
+            if (enabled != was_enabled && (json_object_set_new(resource, "enabled", json_boolean(enabled)) ||
+                json_object_set_new(resource, "policy_revision", json_integer((json_int_t)current_revision + 1))))
             { fail_diagnostic(diagnostic, err, err_len, "cannot set resource policy"); goto out; }
         }
         else if (!strcmp(argv[1], "update"))

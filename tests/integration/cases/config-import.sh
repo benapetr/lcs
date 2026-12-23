@@ -50,7 +50,7 @@ ids=[]
 for mode in ('partial','duplicate','offset','sequence','interleaved','overrun','total','format','expired'):
     identity=('upload-'+mode).encode(); ids.append(identity.decode())
     args=[b'config',b'import',b'json']
-    descriptor=struct.pack('!H64sBQ65sH',2,identity,0,0,b'',3)+b''.join(struct.pack('!H',len(a))+a for a in args)
+    descriptor=struct.pack('!H64sBQ65sH',3,identity,0,0,b'',3)+b''.join(struct.pack('!H',len(a))+a for a in args)
     begin=struct.pack('!HI',2 if mode=='format' else 1,524289 if mode=='total' else 20)+descriptor
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(12); sock.connect(path); sock.sendall(frame(45,begin))

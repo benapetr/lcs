@@ -304,8 +304,9 @@ durable distributed configuration protocol.
   are integrated below.
 - [x] Bind dynamic resource requests/replies, state sync and voting heartbeats to
   complete applied generation digests, membership and daemon instances before
-  resource dispatch or RPC completion. Reject in-place session generation changes;
-  keep configuration catch-up available for mismatches and reject wire-5 dynamic
+  resource dispatch or RPC completion. Permit monotonic generation advances on
+  existing sockets; reject conflicting identities and discard stale frames. Keep
+  configuration catch-up available for mismatches and reject wire-5 dynamic
   sessions. Explicit install/admit APIs cancel indexed peer operations before
   remapping and require durable matching applied state before generation traffic.
   Live backend/remap/startup adapters use these APIs under the manager's fences.
@@ -661,7 +662,9 @@ supported automatic activation or recovery. Existing
   LCS resource types, supported options, group semantics, and deletion rules.
   Do not imply support for Pacemaker resource agents or unsupported `pcs` features.
 - [x] Add dynamic-only persistent `resource enable/disable`, independent of
-  runtime start/stop; disable drains, enable records fresh intent and clears stops.
+  runtime start/stop; disable drains and a disabled-to-enabled transition clears
+  stops. Matching policy is a no-op success with no revision, journal or backend
+  mutation; revision and request-identity guards remain enforced.
   Preserve backend identities and normalize policy metadata on import.
 - [x] Classify backend failures, latch permanent per-node `start_failed` and
   unsafe `stop_failed`, retain cleanup fences and allow manual retries. Back off
@@ -669,6 +672,12 @@ supported automatic activation or recovery. Existing
   Covered by `resource-policy-failures.sh`, `permanent-cleanup.sh`,
   `permanent-cleanup-legacy.sh` and typed
   backend/result and resource-policy unit tests.
+- [x] Retain peer TCP/configuration channels across dynamic generation remaps;
+  cancel old resource RPCs, reject stale/conflicting generation traffic and
+  require fresh synchronization. Cover monotonic frame gating, actual disconnect
+  recovery and connection inode preservation in `resource-policy-noop.sh` and
+  peer/frame/startup unit tests. Matching policy leaves history and revision
+  unchanged; runtime retry remains explicit `resource start`.
 - [x] Add resource `create`, `update`, and `delete`, plus corresponding group
   operations, routed through one whole-snapshot transaction path.
 - [x] Implement and unit-test the internal candidate editor for pcs-style resource

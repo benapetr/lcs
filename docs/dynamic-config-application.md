@@ -37,11 +37,11 @@ predecessor. Clients cannot supply or reuse birth revisions.
 
 Resource array indices are local sorted-table offsets, not durable identities.
 For active dynamic sessions, every resource message must be bound to the applied
-configuration digest and incarnation, either in a new envelope or an explicitly
-negotiated immutable session context. This includes lease requests/replies,
+configuration digest and incarnation through its generation envelope. This includes
+lease requests/replies,
 renewals, release, state sync, administrative controls and delayed worker results.
-An index without a matching context cannot address a resource. Closing sessions,
-cancelling indexed operations and discarding queued frames precede remapping.
+An index without a matching context cannot address a resource. Cancelling indexed
+operations precedes remapping; queued frames retain their generation envelopes.
 Wire-5 sessions may be used during legacy upgrade, but cannot vote or host under
 dynamic authority. A reconnect must not downgrade the authority or feature gate.
 
@@ -63,11 +63,16 @@ outside this envelope and remain available between different resource generation
 
 Admission runs before resource dispatch, state import or RPC completion. It
 requires negotiated wire 6, the admitted peer's instance, this daemon's instance,
-a valid resource inner type and canonical digests. One socket can advertise only
-one immutable generation. A malformed envelope or an in-place generation change
-closes that connection. A well-formed generation mismatch drops resource traffic
-and clears peer voting/recovery-sync eligibility, while retaining configuration
-transport so catch-up can proceed. Unwrapped resource traffic cannot restore a
+a valid resource inner type and canonical digests. A socket may advance to a
+higher generation of the same cluster membership identity; this resets resource
+voting and synchronization until fresh matching-generation state arrives. Old generations
+are ignored without rolling back observations. A malformed envelope, changed
+membership or conflicting digest at the same revision closes the connection.
+A well-formed generation mismatch drops resource traffic and clears peer
+voting/recovery-sync eligibility while retaining configuration transport for
+catch-up. Local remapping cancels old resource RPCs without discarding buffered
+bytes or interrupting configuration RPCs; full TCP reconnects are unnecessary.
+Unwrapped resource traffic cannot restore a
 socket that has advertised a generation. An INI-authoritative receiver cannot
 consume wrapped resource state. HELLO's voting-ready bit cannot enable a dynamic
 peer; matching wrapped heartbeat/state traffic is required.
@@ -463,10 +468,15 @@ more. A returning member can rely on that instead of on other absent members.
 
 ### Sessions during a change
 
-Installing closes peer sessions, because resource messages are bound to one
-generation. Members retry quickly while a change is applied. A running resource
-keeps its granted lease until that lease's own deadline, even if its peers switch
-first and quorum is briefly not visible.
+Installing resource changes preserves established peer TCP sessions. Pending resource
+RPCs from the previous generation are cancelled, and resource frames remain bound
+to their generation. Peers synchronize the new generation over the existing
+connection before becoming eligible to vote. Acquisition and renewal skip peers
+which advertise that they cannot vote, so recovery heartbeats do not make a
+healthy majority wait for unanswered lease RPCs. Releases can still be sent.
+Changes to host slots can still close
+the affected peer sessions. A running resource keeps its granted lease until that
+lease's own deadline, even if its peers switch first and quorum is briefly not visible.
 
 ## Explicit startup backend cleanup
 

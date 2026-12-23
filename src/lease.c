@@ -389,6 +389,11 @@ static int lease_op_send_to_peer(int epoll_fd, lease_runtime_t *op, int node_idx
 {
     /* A joining host has no vote. */
     if (!lcs_config_host_votes(&g_state.cfg, (size_t)node_idx)) return -1;
+    /* Dynamic recovery heartbeats keep transport alive before resource voting
+     * is admitted. Such a peer drops lease requests, so waiting for its timeout
+     * would consume the healthy majority's renewal window. Releases still flow. */
+    if (g_state.resource_generation_enabled && op->type != LCS_LEASE_OP_RELEASE &&
+        !g_state.peers[node_idx].voting_ready) return -1;
     unsigned char req[LCS_MAX_FRAME];
     size_t req_len = 0;
     if (lease_encode_msg(req, sizeof(req), &req_len, (uint16_t)op->resource_idx, (uint16_t)op->owner_idx, op->epoch, op->lease_id, g_state.cfg.lease_ms, g_state.instance_id) != 0)

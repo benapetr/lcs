@@ -63,10 +63,10 @@ assert s["state"] == "unknown" and s["history"] == "available" and s["base_revis
 
 "$LCS" -s "$(node_socket node1)" config export | python3 -c 'import json, sys; assert json.load(sys.stdin)["revision"] == 3'
 "$LCS" -s "$(node_socket node1)" config export applied | python3 -c 'import json, sys; s=json.load(sys.stdin); assert s["revision"] == 2 and s["resources"]["vip1"]["address"] == "127.0.0.201/32"'
-if "$LCS" -s "$(node_socket node1)" resource start vip1 >"$TEST_TMP/mutation.log" 2>&1; then
+if "$LCS" -s "$(node_socket node1)" --json resource start vip1 >"$TEST_TMP/mutation.log" 2>&1; then
     die 'recovery allowed a CLI mutation'
 fi
-grep -Fq 'fenced during recovery, application or reload' "$TEST_TMP/mutation.log" || die 'missing recovery fence diagnostic'
+python3 -c 'import json,sys; assert json.load(sys.stdin)["code"]=="definitions-fenced"' <"$TEST_TMP/mutation.log" || die 'missing recovery fence diagnostic'
 "$LCS" -s "$(node_socket node1)" --json config status >"$TEST_TMP/config-status.json"
 python3 - "$TEST_TMP/config-status.json" <<'PY'
 import json, sys

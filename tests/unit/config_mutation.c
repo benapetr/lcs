@@ -75,6 +75,15 @@ int main(void)
     free(block);
     free(request); free(decoded);
 
+    lcs_config_mutation_result_t unchanged = {.result = LCS_CONFIG_MUTATION_UNCHANGED}, no_op;
+    strcpy(unchanged.request.id, "no-op-a"); unchanged.request.history = LCS_CONFIG_HISTORY_AVAILABLE;
+    unchanged.unchanged_revision = 7; memset(unchanged.unchanged_digest, 'a', 64);
+    assert(!lcs_config_mutation_result_encode(&unchanged, payload, sizeof(payload), &length));
+    assert(!lcs_config_mutation_result_decode(payload, length, &no_op));
+    assert(no_op.result == LCS_CONFIG_MUTATION_UNCHANGED && no_op.unchanged_revision == 7);
+    assert(no_op.request.state == LCS_CONFIG_REQUEST_UNKNOWN && !no_op.request.base_revision);
+    unchanged.unchanged_revision = 0;
+    assert(lcs_config_mutation_result_encode(&unchanged, payload, sizeof(payload), &length) < 0);
     lcs_config_mutation_result_t result = {.result = LCS_CONFIG_MUTATION_UNKNOWN}; strcpy(result.request.id, "edit-a"); lcs_diagnostic_set(&result.diagnostic, LCS_DIAG_INVALID_ADDRESS, "vip1", "address", "192.0.2.1");
     lcs_config_mutation_result_t outcome;
     assert(!lcs_config_mutation_result_encode(&result, payload, sizeof(payload), &length));

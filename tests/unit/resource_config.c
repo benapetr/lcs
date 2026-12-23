@@ -319,7 +319,7 @@ static void test_enable_policy(void)
     assert(!enabled.resources[index].configured_disabled && enabled.resources[index].policy_revision == 3);
     assert(enabled.resources[index].birth_revision == active.resources[index].birth_revision);
     assert(!lcs_resource_config_edit(&enabled, 3, 3, 3, on, &restarted, error, sizeof(error)));
-    assert(restarted.resources[index].policy_revision == 4); /* Explicit intent despite enabled=true. */
+    assert(restarted.resources[index].policy_revision == 3); /* Repeating policy preserves its identity. */
     assert(!lcs_resource_config_encode(&enabled, 3, &document, &length, error, sizeof(error)));
     assert(!lcs_resource_config_import_diagnostic(&enabled, 3, 3, document, length, &restarted, error, sizeof(error), NULL));
     assert(restarted.resources[index].policy_revision == 3); /* Export/import is not a repeated enable. */

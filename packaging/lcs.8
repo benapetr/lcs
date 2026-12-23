@@ -246,8 +246,12 @@ replaces fields; empty values remove optional overrides.
 .TP
 .B resource enable|disable NAME
 Persistently enable or disable a resource in an activated dynamic JSON cluster.
-Disable drains it through normal stopping; enable clears runtime stops and start
-failure latches and permits placement. Repeated enable records fresh start intent.
+Disable drains it through normal stopping; a disabled-to-enabled transition
+clears runtime stops and start failures and permits placement. If policy already
+matches, return done without another revision, writer, journal entry or backend
+operation. Use resource start NAME to retry an already enabled resource.
+JSON reports unchanged with the existing admitted revision; its echoed new ID
+has no recorded transaction receipt. Revision/request-ID guards and quorum still apply.
 These are definition transactions with the same quorum and revision safeguards.
 Runtime start/stop remain in memory; start cannot override persistent disable.
 .TP

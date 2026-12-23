@@ -955,6 +955,9 @@ static void test_coordinated_local_initialization(void)
         for (unsigned i = 0; i < 5000 && !result; i++)
         { result = waitpid(child, &status, WNOHANG | WUNTRACED); if (!result) usleep(1000); }
         assert(result == child && WIFSTOPPED(status)); assert(config_peer_initialization_start() == 1);
+        lcs_config_initialization_round_t consumed = g_state.config_initialization;
+        assert(!receive_freeze(&reply, (int)node)); /* Delayed ACK after consumption keeps transport alive. */
+        assert(!memcmp(&consumed, &g_state.config_initialization, sizeof(consumed)));
         assert(!kill(child, SIGCONT)); stop_freeze_sync = false;
         for (unsigned i = 0; i < 5000 && g_state.config_coordinator.storage.pid; i++) { config_peer_process(-1); usleep(1000); }
         assert(!g_state.config_coordinator.storage.pid && g_state.config_coordinator.completed_initializations == 1);

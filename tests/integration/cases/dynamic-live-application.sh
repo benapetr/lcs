@@ -61,10 +61,10 @@ applied = json.loads((root/'applied-export.json').read_text())
 assert committed['revision'] == 4 and committed['resources']['vip1']['address'] == '127.0.0.203/32'
 assert applied['revision'] == 3 and applied['resources']['vip1']['address'] == '127.0.0.202/32'
 PY
-if "$LCS" -s "$(node_socket node2)" resource stop vip1 >"$TEST_TMP/cli-error.log" 2>&1; then
+if "$LCS" -s "$(node_socket node2)" --json resource stop vip1 >"$TEST_TMP/cli-error.log" 2>&1; then
     die 'live application allowed CLI mutation'
 fi
-grep -Fq 'fenced during recovery, application or reload' "$TEST_TMP/cli-error.log" || die 'missing application fence diagnostic'
+python3 -c 'import json,sys; assert json.load(sys.stdin)["code"]=="definitions-fenced"' <"$TEST_TMP/cli-error.log" || die 'missing application fence diagnostic'
 ! node_status_has node1 'vip1 127.0.0.203/32 dev=lo state=active' || die 'replacement activated before owner proof'
 if [[ "${LCS_IT_RESTART_DURING_APPLICATION:-0}" == 1 ]]; then
     # Exercise cancellation/close with a saved pending application, then recover

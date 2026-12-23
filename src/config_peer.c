@@ -581,7 +581,11 @@ int config_peer_receive_freeze(int epoll_fd, int node, uint16_t type, const void
                 &message.receipt, lcs_now_ms(), NULL, 0);
             return result < 0 ? -1 : 0;
         }
-        int result = lcs_config_initialization_receipt(&g_state.config_initialization, (size_t)node,
+        lcs_config_initialization_round_t *initialization = &g_state.config_initialization;
+        if (initialization->active && message.receipt.attempt == initialization->attempt &&
+            (initialization->failed || initialization->consumed))
+            return 0; /* A delayed reply cannot revoke a finished initialization. */
+        int result = lcs_config_initialization_receipt(initialization, (size_t)node,
             peer->instance_id, &message.receipt, lcs_now_ms(), NULL, 0);
         return result < 0 ? -1 : 0;
     }

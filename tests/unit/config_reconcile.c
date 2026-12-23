@@ -57,9 +57,8 @@ void lease_cancel_all_operations(void)
 void peer_adopt_hosts(int epoll_fd, const lcs_config_t *previous)
 { (void)epoll_fd; (void)previous; }
 
-void peer_close_all_for_config_reload(int epoll_fd)
+void peer_invalidate_resource_rpcs(void)
 {
-    (void)epoll_fd;
     assert(generation_cancellations % 3 == 2); generation_cancellations++;
 }
 

@@ -60,6 +60,7 @@ void peer_broadcast_config_reload(int epoll_fd);
 void peer_broadcast_config_reload_commit(int epoll_fd, const void *payload,
                                          uint32_t len);
 void peer_close_all_for_config_reload(int epoll_fd);
+void peer_invalidate_resource_rpcs(void);
 void peer_pump_epoll_event(int epoll_fd, const struct epoll_event *ev);
 void peer_poll(int epoll_fd);
 
