@@ -344,7 +344,7 @@ Options:
 | `-s SOCKET`, `--socket SOCKET` | Connect to this local `lcsd` Unix socket instead of `/run/lcs/lcsd.sock`. Useful for tests, multiple local daemons, or non-default packaging paths. |
 | `--version`, `-V` | Print the CLI version and exit. |
 | `--no-colors` | Disable terminal colors. |
-| `-v`, `--verbose` | Show the permanent start-failure explanation in text resource overviews. `-vv` is also accepted. JSON diagnostics are always complete. |
+| `-v`, `--verbose` | Show request IDs, committed values and permanent start-failure explanations. `-vv` is also accepted. JSON diagnostics are always complete. |
 | `--help`, `-h` | Print usage information and exit. |
 
 Commands:

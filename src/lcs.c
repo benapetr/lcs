@@ -70,7 +70,7 @@ static void usage(FILE *out)
     fprintf(out, "       lcs [OPTIONS] resource enable|disable NAME (persistent dynamic policy)\n");
     fprintf(out, "       lcs [OPTIONS] resource update NAME key=value... | resource delete NAME\n");
     fprintf(out, "       lcs [OPTIONS] resource group create|update|add|remove|delete GROUP [options|resources]\n");
-    fprintf(out, "\nUse -v or --verbose to show permanent start-failure explanations.\n");
+    fprintf(out, "\nUse -v or --verbose for request IDs, committed values and start-failure explanations.\n");
     fprintf(out, "\nColors are enabled on terminals. Use --no-colors to disable them.\n");
 }
 
@@ -1356,9 +1356,15 @@ static int print_mutation_result(const lcs_config_mutation_result_t *response, b
     }
     else
     {
-        printf("request: %s\nresult: %s\n", view->id, names[response->result]);
+        if (verbose_output) printf("request: %s\n", view->id);
+        const char *result_color = response->result == LCS_CONFIG_MUTATION_APPLIED ? COLOR_GREEN :
+            response->result == LCS_CONFIG_MUTATION_REJECTED ? COLOR_RED : COLOR_YELLOW;
+        printf("result: %s%s%s", color(result_color), names[response->result], color(COLOR_RESET));
+        if (!verbose_output && (response->result == LCS_CONFIG_MUTATION_PENDING || response->result == LCS_CONFIG_MUTATION_UNKNOWN))
+            printf(" [request_id=%s]", view->id);
+        printf(": ");
         diagnostic_print(stdout, &response->diagnostic);
-        if (view->state >= LCS_CONFIG_REQUEST_COMMITTED)
+        if (verbose_output && view->state >= LCS_CONFIG_REQUEST_COMMITTED)
             printf("committed value: %llu %s\n", (unsigned long long)(view->base_revision + 1), view->value_digest);
     }
     return response->result;
@@ -1423,7 +1429,7 @@ static int cmd_definition_mutation(const char *socket_path, int argc, char **arg
     }
     lcs_config_mutation_result_t response = {.result = LCS_CONFIG_MUTATION_UNKNOWN};
     strcpy(response.request.id, request->id); free(request);
-    fprintf(stderr, "lcs: request_id=%s\n", response.request.id);
+    if (verbose_output) fprintf(stderr, "lcs: request_id=%s\n", response.request.id);
     lcs_diagnostic_set(&response.diagnostic, LCS_DIAG_TRANSPORT_UNKNOWN, NULL, NULL, NULL);
     int fd = connect_socket(socket_path);
     if (fd < 0) return print_mutation_result(&response, json_output);

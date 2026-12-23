@@ -116,7 +116,7 @@ Connect to the given local daemon socket instead of the default
 .IR /run/lcs/lcsd.sock .
 .TP
 .BR \-v ", " \-\-verbose
-Show permanent start-failure explanations in text status and resource list output.
+Show request IDs, committed values and permanent start-failure explanations.
 The start_failed state remains visible without verbosity. JSON diagnostics remain
 complete. Repeated flags such as -vv are accepted.
 .TP
@@ -205,8 +205,11 @@ These commands accept
 Omitted bases use the current committed value for new IDs and original base for
 known IDs. Exact ordered argument retries return existing facts, never a second
 proposal. Use the original coordinator; peer records lack client descriptors.
-The CLI prints generated IDs before sending and waits up to 30 seconds for local
-admission. Exit codes: 0 applied, 1 rejected, 2 committed but pending admission,
+With -v, the CLI prints generated IDs before sending. Default text results place
+the outcome and explanation on one line; applied is green, rejected red and
+pending/unknown yellow when colors are enabled. Pending/unknown retain the ID
+inline for recovery. JSON retains complete request facts. The CLI waits up to
+30 seconds for local admission. Exit codes: 0 applied, 1 rejected, 2 committed but pending admission,
 3 unknown. Usage errors retain exit 2. Supports
 .BR --json .
 Reasons include bound backend/projection errors and repair instructions when

@@ -597,8 +597,13 @@ you to the original coordinator. Missing/corrupt history never authorizes reuse,
 a new proposal, or automatic journal initialization. A full journal rejects new
 IDs without evicting old outcomes.
 
-The CLI generates an ID if omitted and prints it to stderr before sending. Supply
-your own ID when interruption recovery matters. It waits up to 30 seconds on the
+The CLI generates an ID if omitted. With `-v`/`--verbose`, it prints the ID to
+stderr before sending and includes request/committed-value details in text
+results. Default text results put the outcome and explanation on one line;
+applied is green, rejected red, and pending/unknown yellow when terminal colors
+are enabled. Pending/unknown results retain the request ID inline for recovery.
+JSON always retains request/revision/diagnostic fields. Supply your own ID when
+interruption recovery matters. It waits up to 30 seconds on the
 server (35-second socket timeout) for the durable local admission receipt. Exact
 known retries return recorded facts immediately without another proposal:
 
