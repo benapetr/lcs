@@ -607,9 +607,8 @@ local promise and valid correlated promise hints from the preceding attempt.
 Hints never alter the current ballot, count as votes or provide durable proof;
 PREPARE persists the new promise. Stale/unsolicited hints are ignored. Phase one
 still recovers the highest accepted value reported by its majority, including an
-earlier activation request rather than the newly requested identity. Full or
-poisoned history blocks progress instead of evicting evidence. The bounded
-history remains an operator recovery constraint after repeated failed attempts.
+earlier activation request rather than the newly requested identity. Poisoned
+history blocks progress; a full one forgets its oldest finished entry.
 A connected preferred proposer with failed storage must be repaired or taken
 offline before another full member becomes preferred.
 
@@ -955,12 +954,10 @@ Recovery rejects receipts ahead of or conflicting with the durable applied
 catalog. Historical local admission is distinct from current resource health,
 all-peer acknowledgement and the unfinished full client wait/response lifecycle.
 
-The core currently holds 128 identities with a 128-KiB record bound. It never
-evicts an observed ID: capacity refuses new entries while exact retries remain
-readable/idempotent. This is an internal storage bound, not a limit imposed on
-current legacy INI operation. Explicit activated transactions use this bound. Before exposing
-mutation commands, retention/compaction and missing-history behavior must be
-integrated explicitly rather than silently forgetting identifiers.
+The core holds the latest 128 identities with a 128-KiB record bound. A new entry
+displaces the oldest finished one: decided, or overtaken by a later decision. The
+current decision and an accepted value are never displaced. Retries of a displaced
+ID are no longer recognized, and its status is unknown.
 
 Explicit initialization authorization creates only a missing record; corrupt or
 foreign existing state is never reset. A newly initialized empty record says

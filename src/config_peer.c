@@ -713,7 +713,7 @@ static void process_activation(void)
         !g_state.config_application_remapping || g_state.resource_generation_enabled ||
         g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_FULL ||
         coordinator->phase != LCS_CONFIG_COORD_READY || coordinator->storage.pid > 0 ||
-        coordinator->application_owner || runtime->requests.count >= LCS_CONFIG_REQUEST_HISTORY_MAX) return;
+        coordinator->application_owner) return;
     if (!g_state.config_activation_retry_ms)
     { g_state.config_activation_retry_ms = now + 1000u; return; }
     if (now < g_state.config_activation_retry_ms) return;

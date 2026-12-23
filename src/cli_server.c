@@ -615,8 +615,6 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
         else if (g_state.config_transactions.proposer.proposal.requested.document &&
             !strcmp(g_state.config_transactions.proposer.proposal.requested.request_id, request->id))
         { result = LCS_CONFIG_MUTATION_UNKNOWN; cli_server_reason(&diagnostic, LCS_DIAG_RESERVATION_PENDING, error, sizeof(error), "original reservation is in progress; query this request ID without resubmitting"); }
-        else if (runtime->requests.count == LCS_CONFIG_REQUEST_HISTORY_MAX)
-            cli_server_reason(&diagnostic, LCS_DIAG_HISTORY_FULL, error, sizeof(error), "request history is full; retain it and recover/expand retention before submitting new definitions");
         else if (g_state.self_index < 0 || g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_FULL)
             cli_server_reason(&diagnostic, LCS_DIAG_FULL_MEMBER_REQUIRED, error, sizeof(error), "quorum-only nodes cannot coordinate definition edits; submit on a full member");
         else if (config_manager_failed() || g_state.config_coordinator.failed)

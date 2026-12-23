@@ -440,7 +440,7 @@ static void test_request_capacity_and_invalid_successor(void)
     value = request_value("overflow"); forbid_io = true;
     assert(!lcs_config_coordinator_start_requests(&coordinator, &job, error, sizeof(error)));
     await_request_ready();
-    assert(coordinator.completed_requests == 1 && coordinator.last_request_result == LCS_CONFIG_REQUEST_CAPACITY);
+    assert(coordinator.completed_requests == 1 && coordinator.last_request_result == LCS_CONFIG_REQUEST_RECORDED);
     assert(runtime.requests.count == LCS_CONFIG_REQUEST_HISTORY_MAX && !runtime.requests.poisoned && !coordinator.failed);
     lcs_config_value_clear(&value); cleanup();
 }

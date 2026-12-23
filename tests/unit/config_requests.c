@@ -224,14 +224,38 @@ static void failures_and_capacity(void)
         char id[32]; snprintf(id, sizeof(id), "reserved-%zu", history.count);
         value = proposal(id); assert(reserve(&value) == LCS_CONFIG_REQUEST_RECORDED); lcs_config_value_clear(&value);
     }
-    value = proposal("overflow"); forbid_sync = true;
-    assert(reserve(&value) == LCS_CONFIG_REQUEST_CAPACITY && !history.poisoned);
-    lcs_config_value_clear(&value); value = proposal("reserved-127");
+    value = proposal("reserved-127"); forbid_sync = true;
     assert(reserve(&value) == LCS_CONFIG_REQUEST_EXISTS); forbid_sync = false;
     learn(&value);
     assert(lcs_config_requests_observe(&history, &agreement, error, sizeof(error)) == LCS_CONFIG_REQUEST_RECORDED);
     lcs_config_value_clear(&value); reopen(); assert(history.count == LCS_CONFIG_REQUEST_HISTORY_MAX && history.records[127].committed);
-    assert(lcs_config_requests_find(&history, "request-a")->committed && !lcs_config_requests_find(&history, "overflow"));
+    /* A full history forgets its oldest finished entry, one for each new one. A
+     * worker's result which drops anything else is refused. */
+    char oldest[LCS_CONFIG_REQUEST_MAX + 1], second[LCS_CONFIG_REQUEST_MAX + 1];
+    strcpy(oldest, history.records[0].id); strcpy(second, history.records[1].id);
+    lcs_config_requests_t before = history;
+    value = proposal("overflow"); assert(reserve(&value) == LCS_CONFIG_REQUEST_RECORDED);
+    assert(history.count == LCS_CONFIG_REQUEST_HISTORY_MAX && !lcs_config_requests_find(&history, oldest));
+    assert(lcs_config_requests_find(&history, second) && lcs_config_requests_find(&history, "reserved-127")->committed);
+    assert(!strcmp(history.records[127].id, "overflow")); lcs_config_value_clear(&value);
+    lcs_config_requests_t after = history;
+    assert(!lcs_config_requests_export(&after, &document, &length, error, sizeof(error)));
+    history = before; assert(!lcs_config_requests_import(&history, document, length, error, sizeof(error))); free(document);
+    memmove(&after.records[0], &after.records[1], 126 * sizeof(after.records[0]));
+    strcpy(after.records[126].id, "invented-a"); strcpy(after.records[127].id, "invented-b");
+    assert(!lcs_config_requests_export(&after, &document, &length, error, sizeof(error)));
+    history = before; assert(lcs_config_requests_import(&history, document, length, error, sizeof(error)) && history.poisoned); free(document);
+    reopen(); assert(!strcmp(history.records[127].id, "overflow"));
+    /* Even when every entry is an unfinished attempt, the next one fits; the
+     * current decision is never forgotten. */
+    for (unsigned i = 0; i < 2 * LCS_CONFIG_REQUEST_HISTORY_MAX; i++)
+    {
+        char id[32]; snprintf(id, sizeof(id), "attempt-%u", i);
+        value = proposal(id); assert(reserve(&value) == LCS_CONFIG_REQUEST_RECORDED); lcs_config_value_clear(&value);
+    }
+    assert(history.count == LCS_CONFIG_REQUEST_HISTORY_MAX && lcs_config_requests_find(&history, "reserved-127")->committed);
+    assert(lcs_config_requests_find(&history, "attempt-255") && !lcs_config_requests_find(&history, "attempt-0"));
+    reopen();
     struct stat status; assert(!fstatat(store.directory_fd, "requests.json", &status, 0) && (status.st_mode & 0777) == 0600);
 }
 static int finish_worker(lcs_config_agreement_worker_t *worker, int *operation)

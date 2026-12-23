@@ -186,11 +186,15 @@ int lcs_config_requests_import(lcs_config_requests_t *history, const char *docum
     strcpy(next->member, history->member); strcpy(next->membership, history->membership);
     int result = load(next, document, length, err, err_len);
     if (!result && next->count < history->count) result = -1;
+    /* One new entry may have displaced one old entry of a full history. */
+    size_t skipped = 0;
     for (size_t i = 0; !result && i < history->count; i++)
-        if (!same_identity(&next->records[i], &history->records[i]) ||
-            strcmp(next->records[i].client_digest, history->records[i].client_digest) ||
-            (history->records[i].committed && !next->records[i].committed) ||
-            (history->records[i].applied && !next->records[i].applied)) result = -1;
+    {
+        const lcs_config_request_record_t *old = &history->records[i], *new = &next->records[i - skipped];
+        if (!skipped && history->count == LCS_CONFIG_REQUEST_HISTORY_MAX && !same_identity(new, old)) { skipped = 1; continue; }
+        if (!same_identity(new, old) || strcmp(new->client_digest, old->client_digest) ||
+            (old->committed && !new->committed) || (old->applied && !new->applied)) result = -1;
+    }
     if (!result) *history = *next;
     else { history->poisoned = true; fail(err, err_len, "worker replay would replace durable request history; recovery required"); }
     free(next); return result;
@@ -253,13 +257,31 @@ int lcs_config_requests_recover(lcs_config_requests_t *history, const lcs_config
     if (!result) *history = *next;
     free(next); return result;
 }
-static int record(lcs_config_requests_t *history, const lcs_config_request_record_t *request, char *err, size_t err_len)
+/* The history only answers retries and status queries about recent changes.
+ * Forget the oldest finished one: decided, or overtaken by a later decision.
+ * Attempts at the next revision are unfinished; only if nothing else is left,
+ * the oldest of those goes, but never the one which may still be chosen. */
+static size_t oldest_forgettable(const lcs_config_requests_t *history, const lcs_config_agreement_t *agreement)
+{
+    const lcs_config_value_t *committed = &agreement->committed, *accepted = &agreement->accepted;
+    size_t unfinished = history->count;
+    for (size_t i = 0; i < history->count; i++)
+    {
+        const lcs_config_request_record_t *r = &history->records[i];
+        if (!strcmp(r->id, committed->request_id) || (accepted->document && !strcmp(r->id, accepted->request_id))) continue;
+        if (r->base_revision < committed->revision) return i;
+        if (unfinished == history->count) unfinished = i;
+    }
+    return unfinished;
+}
+
+static int record(lcs_config_requests_t *history, const lcs_config_agreement_t *agreement,
+                  const lcs_config_request_record_t *request, char *err, size_t err_len)
 {
     const lcs_config_request_record_t *existing = lcs_config_requests_find(history, request->id);
     if (existing && !same_identity(existing, request)) return LCS_CONFIG_REQUEST_CONFLICT;
     if (existing && (!request->committed || existing->committed) && (!request->applied || existing->applied))
         return LCS_CONFIG_REQUEST_EXISTS;
-    if (!existing && history->count == LCS_CONFIG_REQUEST_HISTORY_MAX) return LCS_CONFIG_REQUEST_CAPACITY;
     lcs_config_requests_t *next = malloc(sizeof(*next));
     if (!next) return fail(err, err_len, "cannot allocate request transition");
     *next = *history;
@@ -270,7 +292,16 @@ static int record(lcs_config_requests_t *history, const lcs_config_request_recor
          * fingerprint (or its absence) rather than copying the new record. */
         r->committed |= request->committed; r->applied |= request->applied;
     }
-    else next->records[next->count++] = *request;
+    else
+    {
+        if (next->count == LCS_CONFIG_REQUEST_HISTORY_MAX)
+        {
+            size_t oldest = oldest_forgettable(next, agreement);
+            memmove(&next->records[oldest], &next->records[oldest + 1], (next->count - oldest - 1) * sizeof(next->records[0]));
+            next->count--;
+        }
+        next->records[next->count++] = *request;
+    }
     int result = save(next, err, err_len);
     if (!result) *history = *next;
     else history->poisoned = true;
@@ -301,7 +332,7 @@ int lcs_config_requests_reserve_client(lcs_config_requests_t *history, const lcs
     lcs_config_request_record_t request = {.base_revision = agreement->committed.revision};
     strcpy(request.client_digest, client_digest);
     strcpy(request.id, requested->request_id); strcpy(request.base_digest, agreement->committed.digest); strcpy(request.value_digest, requested->digest);
-    return record(history, &request, err, err_len);
+    return record(history, agreement, &request, err, err_len);
 }
 int lcs_config_requests_reserve(lcs_config_requests_t *history, const lcs_config_agreement_t *agreement,
                                   uint64_t expected_revision, const char *expected_digest,
@@ -369,7 +400,7 @@ int lcs_config_requests_observe(lcs_config_requests_t *history, const lcs_config
     strcpy(request.id, agreement->committed.request_id); strcpy(request.base_digest, agreement->parent_digest);
     strcpy(request.value_digest, agreement->committed.digest);
     if (!record_valid(&request)) return fail(err, err_len, "invalid committed request identity");
-    return record(history, &request, err, err_len);
+    return record(history, agreement, &request, err, err_len);
 }
 
 int lcs_config_requests_check_application(const lcs_config_requests_t *history,
@@ -406,5 +437,5 @@ int lcs_config_requests_apply(lcs_config_requests_t *history, const lcs_config_a
     strcpy(request.id, agreement->committed.request_id); strcpy(request.base_digest, agreement->parent_digest);
     strcpy(request.value_digest, agreement->committed.digest);
     if (!record_valid(&request)) return fail(err, err_len, "invalid admitted request identity");
-    return record(history, &request, err, err_len);
+    return record(history, agreement, &request, err, err_len);
 }

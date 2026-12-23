@@ -196,7 +196,7 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_DESCRIPTOR_UNKNOWN: return "client descriptor unknown on this node; query request-status or retry on the original coordinator";
         case LCS_DIAG_REQUEST_CONFLICT: return "request ID conflicts with different arguments; query the original request separately";
         case LCS_DIAG_RESERVATION_PENDING: return "outcome unknown; original reservation retained. Query request-status; exact retries do not submit a second proposal";
-        case LCS_DIAG_HISTORY_FULL: return "request history is full; retain it and recover/expand retention before submitting new definitions";
+        case LCS_DIAG_HISTORY_FULL: return "request history is full"; /* No longer sent. */
         case LCS_DIAG_FULL_MEMBER_REQUIRED: return "this operation requires a full-member node; submit on a full member";
         case LCS_DIAG_RECOVERY_REQUIRED: return "outcome unknown; configuration store/coordinator recovery required. Retain state, repair and restart; query this request ID";
         case LCS_DIAG_APPLICATION_BLOCKED: return "submission not admitted; local application blocked. Inspect config status and daemon logs; repair before retrying";

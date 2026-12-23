@@ -786,6 +786,7 @@ static void test_proposal_reservation_order_and_timeout(void)
         lcs_config_value_clear(&value); cleanup();
     }
 }
+static void until_history_finished(node_t *node);
 static void test_proposal_history_admission(void)
 {
     setup();
@@ -821,10 +822,11 @@ static void test_proposal_history_admission(void)
     assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, 1000) < 0);
     lcs_config_value_clear(&value); value = candidate("over-capacity");
     assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, 1000));
-    for (unsigned i = 0; i < 5000 && nodes[0].transactions.proposer.phase != LCS_CONFIG_PROPOSER_UNKNOWN; i++) network_tick(1000);
-    assert(nodes[0].transactions.proposer.phase == LCS_CONFIG_PROPOSER_UNKNOWN);
-    assert(!nodes[0].runtime.agreement.promised && !frames && !nodes[0].coordinator.failed);
-    assert(nodes[0].coordinator.completed_requests == 1 && nodes[0].coordinator.last_request_result == LCS_CONFIG_REQUEST_CAPACITY);
+    for (unsigned i = 0; i < 5000 && nodes[0].transactions.proposer.phase != LCS_CONFIG_PROPOSER_COMPLETE; i++) network_tick(1000);
+    assert(nodes[0].transactions.proposer.phase == LCS_CONFIG_PROPOSER_COMPLETE && !nodes[0].coordinator.failed);
+    until_history_finished(&nodes[0]);
+    assert(lcs_config_requests_find(&nodes[0].runtime.requests, "over-capacity")->committed);
+    assert(nodes[0].coordinator.completed_requests >= 1 && nodes[0].coordinator.last_request_result == LCS_CONFIG_REQUEST_RECORDED);
     assert(nodes[0].runtime.requests.count == LCS_CONFIG_REQUEST_HISTORY_MAX);
     lcs_config_value_clear(&value); cleanup();
 }
@@ -921,18 +923,18 @@ static void test_accept_history_conflicts_and_capacity(void)
         assert(!send_control(1, &control)); await_operation(&nodes[1], 0);
         assert(!send_value(1, 2, LCS_CONFIG_TRANSFER_ACCEPT, 0, &value, 32));
         await_operation(&nodes[1], 1);
+        if (mode == 1)
+        {
+            /* A full history does not cost this member its vote. */
+            assert(nodes[1].received.result == LCS_CONFIG_TX_OK && nodes[1].runtime.agreement.accepted.document);
+            assert(nodes[1].runtime.requests.count == LCS_CONFIG_REQUEST_HISTORY_MAX);
+            lcs_config_value_clear(&value); cleanup();
+            continue;
+        }
         assert(nodes[1].received.result == LCS_CONFIG_TX_REJECTED && !nodes[1].coordinator.failed);
         assert(!nodes[1].runtime.agreement.accepted.document && !nodes[1].coordinator.accepting.document);
         assert(nodes[1].coordinator.completed_requests == (mode == 2 ? 0u : 1u));
-        assert(nodes[1].runtime.requests.count == (mode == 0 ? 1u : mode == 1 ? LCS_CONFIG_REQUEST_HISTORY_MAX : 0u));
-        if (mode == 1)
-        {
-            lcs_config_value_clear(&value); value = candidate("full-0");
-            assert(!send_value(1, 3, LCS_CONFIG_TRANSFER_ACCEPT, 0, &value, 32));
-            await_operation(&nodes[1], 2);
-            assert(nodes[1].received.result == LCS_CONFIG_TX_OK);
-            assert(nodes[1].runtime.requests.count == LCS_CONFIG_REQUEST_HISTORY_MAX);
-        }
+        assert(nodes[1].runtime.requests.count == (mode == 0 ? 1u : 0u));
         lcs_config_value_clear(&value); cleanup();
     }
 }
@@ -1080,9 +1082,17 @@ static void test_learned_observation_rejections(void)
         forbid_io = true;
         assert(!send_value(1, 1, LCS_CONFIG_TRANSFER_LEARN, 3, &value, 32));
         until_observing(&nodes[1]); until_history_finished(&nodes[1]);
+        if (mode)
+        {
+            /* A full history must not stop a member which learns a decision. */
+            assert(!nodes[1].coordinator.failed && nodes[1].coordinator.last_request_result == LCS_CONFIG_REQUEST_RECORDED);
+            assert(lcs_config_requests_find(&nodes[1].runtime.requests, "learned-identity")->committed);
+            lcs_config_value_clear(&value); cleanup();
+            continue;
+        }
         assert(nodes[1].coordinator.failed && nodes[1].runtime.requests.poisoned);
         assert(nodes[1].coordinator.completed_votes == 1 && nodes[1].coordinator.completed_requests == 1);
-        assert(nodes[1].coordinator.last_request_result == (mode ? LCS_CONFIG_REQUEST_CAPACITY : LCS_CONFIG_REQUEST_CONFLICT));
+        assert(nodes[1].coordinator.last_request_result == LCS_CONFIG_REQUEST_CONFLICT);
         lcs_config_transactions_process(&nodes[1].transactions, 1000, receive, &nodes[1]);
         assert(nodes[1].received.result == LCS_CONFIG_TX_OK && nodes[1].runtime.agreement.committed.revision == 1);
         for (size_t i = 0; i < nodes[1].runtime.requests.count; i++) assert(!nodes[1].runtime.requests.records[i].committed);

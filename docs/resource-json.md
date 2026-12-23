@@ -79,7 +79,7 @@ Existing durable freezes now automatically propose activation after all-member
 readiness, using the lowest-index connected full member and a current wire-6
 majority. Candidates preserve complete frozen definitions. Retries allocate fresh
 instance/attempt identities, retain unknown request reservations and recover
-previously accepted values through higher-ballot phase one. Full/poisoned history
+previously accepted values through higher-ballot phase one. Poisoned history
 blocks progress; it is never pruned to make room for retries. Ordinary running INI
 clusters now initiate durable locking after all-member capability and matching
 definition checks, using the drain described below.
@@ -629,8 +629,9 @@ an ID requires the exact original ordered arguments, including `delete` versus
 Origin descriptor evidence is local: another node may know commitment/admission
 but cannot verify the original command. Retry there returns unknown and directs
 you to the original coordinator. Missing/corrupt history never authorizes reuse,
-a new proposal, or automatic journal initialization. A full journal rejects new
-IDs without evicting old outcomes.
+a new proposal, or automatic journal initialization. Each host remembers its latest
+128 changes. The status of older ones is unknown, and an ID which was forgotten
+counts as new. Use `--expected-revision` if a script may repeat a very old command.
 
 The CLI generates an ID if omitted. With `-v`/`--verbose`, it prints the ID to
 stderr before sending and includes request/committed-value details in text

@@ -2,6 +2,8 @@
 
 ## v1.2.0
 
+- The number of configuration changes is not limited. Each host remembers the latest 128 for retries and status queries.
+
 - Clusters no longer have to be described in the configuration file. With only `name` and optionally `secret` configured, `lcs cluster init` creates a cluster and `lcs host add/list/remove` manage its hosts at runtime, without interrupting running resources. Existing `[node]` sections are imported once after an upgrade.
 - Hosts have permanent numbers and quorum follows the agreed list. A new host counts only once it is synchronized. Dead hosts can be removed, also without a majority (`--force`), and learn about it when they return.
 
