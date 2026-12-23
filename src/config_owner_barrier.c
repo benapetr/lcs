@@ -172,6 +172,16 @@ int lcs_config_owner_observe(lcs_config_owner_round_t *round, size_t node, uint6
         return -1;
     if (!(round->required & (UINT32_C(1) << node)))
         return 0;
+    if (!instance && node != round->self)
+    {
+        /* A lost session proves neither a restart nor continued life. Discard
+         * the peer's answer, including a completed round, and keep its instance:
+         * only that same daemon can be asked again, before the same deadline. */
+        uint32_t bit = UINT32_C(1) << node;
+        round->stopped &= ~bit; round->queried &= ~bit;
+        round->sealed = false;
+        return 0;
+    }
     if (round->expected_instance[node] && round->expected_instance[node] != instance)
     { round->failed = true; return -1; }
     round->expected_instance[node] = instance;

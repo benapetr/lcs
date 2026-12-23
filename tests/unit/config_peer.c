@@ -780,6 +780,15 @@ static void test_frozen_startup_and_status(void)
     g_state.config_status_keepalive_ms = 0; config_peer_process(-1);
     assert(queued == 4 && g_state.config_status.serial == serial && !g_state.config_status.prepared);
     assert(!g_state.config_initialization.active && !g_state.config_coordinator.storage.pid);
+    /* An installed generation awaiting admission still withholds heartbeats, so
+     * its sessions need the same keepalive; it stops once frames may flow. */
+    g_state.resource_generation_enabled = true;
+    g_state.config_status_keepalive_ms = 0; config_peer_process(-1);
+    assert(queued == 6 && g_state.config_status.serial == serial);
+    g_state.config_application_remapping = false;
+    g_state.config_status_keepalive_ms = 0; config_peer_process(-1);
+    assert(queued == 6);
+    g_state.config_application_remapping = true; g_state.resource_generation_enabled = false;
     lcs_config_status_view_t view, decoded;
     assert(!config_peer_view(&view) && view.phase == LCS_CONFIG_DIAG_FROZEN && !view.admitted);
     unsigned char payload[4096], saved[4096]; size_t length;

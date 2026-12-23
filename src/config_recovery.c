@@ -194,7 +194,13 @@ static int catalog_job(lcs_config_recovery_t *recovery, bool finish, uint64_t no
     if (finish) memcpy(job.application_digest, recovery->target.digest, sizeof(job.application_digest));
     int result = lcs_config_coordinator_start_application(coordinator, recovery, &job, recovery->error, sizeof(recovery->error));
     if (result < 0) return failure_detail(recovery, "cannot persist recovery catalog", recovery->error, true);
-    if (!result) recovery->completion = coordinator->completed_applications + 1;
+    if (!result)
+    {
+        recovery->completion = coordinator->completed_applications + 1;
+        /* The new catalog invalidates the current cleanup evidence. Peers must
+         * wait for its verified replacement, not see this as failed cleanup. */
+        recovery->network->suspended = true;
+    }
     return 0;
 }
 
@@ -242,6 +248,7 @@ int lcs_config_recovery_process(lcs_config_recovery_t *recovery,
             }
             if (result) return failure(recovery, "recovery scope history unavailable; retain cleanup evidence", true);
         }
+        recovery->network->suspended = false;
         if (recovery->cleanup)
         {
             lcs_config_startup_stop(recovery->cleanup);

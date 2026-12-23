@@ -26,6 +26,9 @@ typedef struct
     uint32_t pending_replies;
     lcs_config_owner_recovery_t recovery;
     void *recovery_context;
+    /* The recovery controller is replacing the catalog and its cleanup evidence.
+     * Answer PENDING, never STOPPED, and make no retirement progress meanwhile. */
+    bool suspended;
     bool closing;
 } lcs_config_owner_network_t;
 

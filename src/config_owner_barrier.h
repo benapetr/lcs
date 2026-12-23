@@ -83,8 +83,10 @@ int lcs_config_owner_begin(lcs_config_owner_round_t *round, const lcs_config_t *
 /* Register a locally sealed receipt; self is never automatically acknowledged. */
 int lcs_config_owner_local(lcs_config_owner_round_t *round, const lcs_config_owner_receipt_t *receipt);
 /* MUST observe session changes and recheck poll immediately before installation,
- * even after completion. Losing/changing a known full-member instance fails
- * the round; a new daemon cannot inherit its predecessor's stop evidence. */
+ * even after completion. A different instance fails the round: a new daemon
+ * cannot inherit its predecessor's stop evidence. Instance 0 (session lost)
+ * discards that peer's answer and reopens the round; only the same instance can
+ * answer again, and the original deadline still applies. */
 int lcs_config_owner_observe(lcs_config_owner_round_t *round, size_t node, uint64_t instance);
 /* 0 query produced, 1 unnecessary, -1 failed/expired. Retry sends cannot extend
  * the deadline; the transport must copy messages before returning to its caller. */

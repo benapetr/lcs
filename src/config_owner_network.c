@@ -22,6 +22,7 @@ int lcs_config_owner_network_init(lcs_config_owner_network_t *network, const lcs
  * apply the next scope: they must retire this scope before sealing that next one. */
 static void advance_release(lcs_config_owner_network_t *network, uint64_t now_ms)
 {
+    if (network->suspended) return;
     if (network->recovery && network->recovery(network->recovery_context, NULL) < 0)
         lcs_config_owner_network_revoke(network);
     if (!network->receipt.sealed || network->receipt.failed || !network->application || network->application->poisoned)
@@ -145,6 +146,8 @@ static uint8_t query_result(lcs_config_owner_network_t *network, const lcs_confi
 {
     if (network->application && network->application->poisoned)
         return LCS_CONFIG_OWNER_FAILED;
+    if (network->suspended)
+        return network->receipt.failed ? LCS_CONFIG_OWNER_FAILED : LCS_CONFIG_OWNER_PENDING;
     if (network->recovery)
     {
         int proof = network->recovery(network->recovery_context, query);

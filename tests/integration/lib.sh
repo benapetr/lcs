@@ -213,7 +213,29 @@ wait_for_socket()
 wait_for_quorum()
 {
     local node="$1"
-    wait_until 12 "$node quorum" node_status_has "$node" "quorum: yes"
+    # A fresh cluster converts to JSON authority first. Verified cleanup scales
+    # with its resources; config-activation-converges.sh guards against retries.
+    wait_until 25 "$node quorum" node_status_has "$node" "quorum: yes"
+}
+
+node_admitted()
+{
+    "$LCS" -s "$(node_socket "$1")" --json config status 2>/dev/null | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+assert s["authority"] == "json" and s["admitted"] and s["application_state"] == "active"
+' 2>/dev/null
+}
+
+# Quorum is visible before automatic conversion starts, and members finish it at
+# slightly different times. Runtime commands are refused until the queried node
+# and the resource owner are admitted, so wait before issuing them.
+wait_for_admission()
+{
+    local node
+    for node in "$@"; do
+        wait_until 40 "$node admission" node_admitted "$node"
+    done
 }
 
 wait_for_owner()

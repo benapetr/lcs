@@ -382,7 +382,7 @@ durable distributed configuration protocol.
 - [x] Add internal old-owner proof primitives: exact catalog transition/drain
   scopes, pinned local stop receipts, strict message codecs, and instance-bound
   collection from every full member. No majority, disconnect or timer implies
-  stop; failed cleanup, contradictory replies and session changes invalidate proof.
+  stop; failed cleanup, contradictory replies and instance changes invalidate proof.
 - [x] Connect the old-owner proof collector to admitted wire-6 peer transport
   and explicit local drain callbacks for one pinned transition, with bounded
   responses/retries, instance teardown invalidation, cleanup-failure revocation
@@ -861,6 +861,13 @@ supported automatic activation or recovery. Existing
 - [x] Cover competing proposers and stale/duplicate/expired messages in unit
   transport harnesses; exercise public-command quorum loss, detached clients,
   origin restart, reconnects and definition remapping in process regressions.
+- [x] Make undisturbed automatic conversion converge without recovery retries.
+  Members close sessions when installing a generation, at different times; keep
+  the owner round open for the same daemon instances, answer PENDING while cleanup
+  evidence is replaced, and keep installed-but-unadmitted sessions alive. Covered
+  by `config-activation-converges.sh`, `large-cluster-counts.sh` and owner-round,
+  recovery-table and peer keepalive unit tests. The 16.583-second lab gap has not
+  been remeasured with this change.
 - [ ] Extend the real-daemon matrix to simultaneous public edits, asymmetric
   partitions, coordinator changes, delayed/duplicate messages and stale reconnects
   during repeated remaps. Existing unit/harness coverage is not this full matrix.

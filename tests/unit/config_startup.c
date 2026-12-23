@@ -1219,7 +1219,7 @@ static void test_concrete_recovery_tables(void)
     assert(!lcs_config_recovery_start(&managers[1], &peer_coordinator, &bus.nodes[1], recovery_install, &other));
     assert(!symlinkat("../agreement.json", g_state.config_bootstrap.snapshots.directory_fd, "resources.json"));
     live_owner_network = &bus.nodes[0];
-    bool checked = false, closed_proof = false, checked_retry = false, repaired_projection = false;
+    bool checked = false, closed_proof = false, expired_proof = false, checked_retry = false, repaired_projection = false;
     for (unsigned i = 0; i < 10000; i++)
     {
         if (!checked && managers[0].phase == LCS_CONFIG_RECOVERY_INSTALL)
@@ -1247,6 +1247,17 @@ static void test_concrete_recovery_tables(void)
             assert(lcs_config_recovery_live_install(&live, &view, error, sizeof(error)) == 1 && live_cancellations == 6);
             checked_retry = true;
         }
+        if (!closed_proof && managers[0].phase == LCS_CONFIG_RECOVERY_FINISH)
+        {
+            /* Installation closed the peer session. FINISH waits for that daemon's
+             * fresh answer instead of persisting or discarding the collection. */
+            const lcs_config_owner_round_t *round = &bus.nodes[0].round;
+            assert(!round->failed && !round->sealed && round->stopped == 1 && !managers[0].completion);
+            assert(g_state.config_runtime.application.applied.revision == 2);
+            closed_proof = true;
+            /* An expired collection still needs an explicit idempotent retry. */
+            bus.nodes[0].round.deadline_ms = 1;
+        }
         manager_tick(&bus, managers);
         for (size_t n = 0; n < 2; n++)
             if (managers[n].phase == LCS_CONFIG_RECOVERY_BLOCKED)
@@ -1260,7 +1271,7 @@ static void test_concrete_recovery_tables(void)
                     assert(!unlinkat(g_state.config_bootstrap.snapshots.directory_fd, "resources.json", 0));
                     repaired_projection = true;
                 }
-                if (!n && managers[n].blocked_phase == LCS_CONFIG_RECOVERY_FINISH) closed_proof = true;
+                if (!n && managers[n].blocked_phase == LCS_CONFIG_RECOVERY_FINISH) expired_proof = true;
                 lcs_config_runtime_t *other_runtime = n ? &g_state.config_runtime : &peer;
                 if (managers[1 - n].cleanup && lcs_config_startup_verified(managers[1 - n].cleanup,
                     other_runtime, bus.nodes[1 - n].instance))
@@ -1270,7 +1281,7 @@ static void test_concrete_recovery_tables(void)
         if (i == 9999) fprintf(stderr, "live recovery states %u/%u errors %s / %s\n", managers[0].phase, managers[1].phase, managers[0].error, managers[1].error);
         assert(i < 9999); usleep(1000);
     }
-    assert(checked && closed_proof && checked_retry && repaired_projection && live_cancellations == 6 && live.attempt == 1);
+    assert(checked && closed_proof && expired_proof && checked_retry && repaired_projection && live_cancellations == 6 && live.attempt == 1);
     assert(g_state.cfg.resource_count == 3 && !strcmp(g_state.cfg.resources[1].name, "a_parent"));
     assert(g_state.resources[1].epoch == 50 && !memcmp(&g_state.lease_grants[1], &promised, sizeof(promised)));
     assert(g_state.resources[1].disabled && g_state.resources[1].disabled_generation == 10);

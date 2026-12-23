@@ -895,7 +895,22 @@ static void test_owner_barrier_proofs(void)
     assert(!lcs_config_owner_answer(&receipts[0], 100, 101, &query, &reply));
     assert(!lcs_config_owner_reply(&rounds[1], 0, 100, 1007, &reply));
     assert(lcs_config_owner_poll(&rounds[1], 1008) == 1);
-    assert(lcs_config_owner_observe(&rounds[0], 1, 0) < 0); /* Even a sealed round is invalidated. */
+    /* Session loss reopens even a sealed round; only a fresh answer from the
+     * same daemon completes it, and PENDING after reconnect is not proof. */
+    assert(!lcs_config_owner_observe(&rounds[0], 1, 0));
+    assert(rounds[0].stopped == 1 && !rounds[0].sealed && !lcs_config_owner_poll(&rounds[0], 1009));
+    reply = stale; reply.target_instance = 100; reply.id = rounds[0].id;
+    assert(lcs_config_owner_reply(&rounds[0], 1, 101, 1009, &reply) == 1); /* Not asked on this session. */
+    assert(!lcs_config_owner_query(&rounds[0], 1, 101, 1009, &query));
+    reply = query; reply.kind = LCS_CONFIG_OWNER_REPLY; reply.result = LCS_CONFIG_OWNER_PENDING;
+    reply.sender_instance = 101; reply.target_instance = 100;
+    assert(!lcs_config_owner_reply(&rounds[0], 1, 101, 1009, &reply) && !lcs_config_owner_poll(&rounds[0], 1009));
+    assert(!lcs_config_owner_answer(&receipts[1], 101, 100, &query, &reply));
+    assert(!lcs_config_owner_reply(&rounds[0], 1, 101, 1009, &reply) && lcs_config_owner_poll(&rounds[0], 1009) == 1);
+    lcs_config_owner_round_t late = rounds[0]; /* A reopened round keeps its original deadline. */
+    assert(!lcs_config_owner_observe(&late, 1, 0) && late.deadline_ms == 11000 && lcs_config_owner_poll(&late, 11000) < 0);
+    assert(!lcs_config_owner_observe(&rounds[0], 1, 0));
+    assert(lcs_config_owner_observe(&rounds[0], 1, 102) < 0); /* A restarted daemon cannot resume it. */
     assert(lcs_config_owner_poll(&rounds[0], 1009) < 0);
     assert(lcs_config_owner_begin(&rounds[0], runtime.base, &scope, 0, instances, 1, 1010) < 0);
     assert(!lcs_config_owner_begin(&rounds[0], runtime.base, &scope, 0, instances, 2, 1010));
@@ -1053,12 +1068,19 @@ static void test_owner_network_exchange(void)
     for (size_t i = 0; i < 3; i++)
         assert(lcs_config_owner_poll(&bus.nodes[i].round, 10051) == 1);
 
-    /* A session change invalidates a completed proof and clears buffered replies. */
+    /* Session loss withdraws a completed proof and clears buffered replies. The
+     * same round completes once the same daemon answers on a new session. */
     lcs_config_owner_network_disconnect(&bus.nodes[0], 1);
-    assert(bus.nodes[0].round.failed && bus.nodes[0].receipt.sealed && !bus.nodes[0].receipt.failed);
-    assert(!lcs_config_owner_network_retry(&bus.nodes[0], 11000));
-    owner_exchange(&bus, instances, 11001);
-    assert(lcs_config_owner_poll(&bus.nodes[0].round, 11002) == 1 && bus.nodes[0].serial == 2);
+    assert(!bus.nodes[0].round.failed && bus.nodes[0].receipt.sealed && !bus.nodes[0].receipt.failed);
+    assert(!lcs_config_owner_poll(&bus.nodes[0].round, 10060));
+    assert(lcs_config_owner_network_retry(&bus.nodes[0], 10060) < 0);
+    /* A peer replacing its catalog evidence is not ready, rather than failed. */
+    bus.nodes[1].suspended = true;
+    owner_exchange(&bus, instances, 10400);
+    assert(!bus.nodes[0].round.failed && !lcs_config_owner_poll(&bus.nodes[0].round, 10401));
+    bus.nodes[1].suspended = false;
+    owner_exchange(&bus, instances, 10700);
+    assert(lcs_config_owner_poll(&bus.nodes[0].round, 11002) == 1 && bus.nodes[0].serial == 1);
     instances[1] = 201; bus.source = 0;
     lcs_config_owner_network_process(&bus.nodes[0], instances, 11003, owner_send, &bus);
     assert(bus.nodes[0].round.failed);
@@ -1079,12 +1101,16 @@ static void test_owner_network_exchange(void)
     assert(bus.nodes[0].round.failed && lcs_config_owner_network_retry(&bus.nodes[1], 12003) < 0);
 
     /* An unavailable full member stays required; query retries cannot extend expiry. */
-    /* Force a fresh explicit round after session loss, with node0 unavailable. */
+    /* Neither a reopened nor a fresh explicit round passes with node0 unavailable. */
     lcs_config_owner_network_disconnect(&bus.nodes[2], 0);
-    assert(!lcs_config_owner_network_retry(&bus.nodes[2], 13001));
     instances[0] = 0;
     bus.source = 2;
-    lcs_config_owner_network_process(&bus.nodes[2], instances, 23001, owner_send, &bus);
+    lcs_config_owner_network_process(&bus.nodes[2], instances, 19999, owner_send, &bus);
+    assert(!bus.nodes[2].round.failed && !lcs_config_owner_poll(&bus.nodes[2].round, 19999));
+    lcs_config_owner_network_process(&bus.nodes[2], instances, 20000, owner_send, &bus);
+    assert(bus.nodes[2].round.failed);
+    assert(!lcs_config_owner_network_retry(&bus.nodes[2], 20001));
+    lcs_config_owner_network_process(&bus.nodes[2], instances, 30001, owner_send, &bus);
     assert(bus.nodes[2].round.failed && bus.nodes[2].round.required == 7);
     bus.head = bus.tail = 0;
     assert(!lcs_config_application_finish(&runtime.application, first.digest, error, sizeof(error)));
@@ -1237,14 +1263,16 @@ static void test_live_owner_network_recheck(void)
             lcs_config_owner_network_disconnect(&bus.nodes[0], 1);
         else
             g_state.resources[0].state = LCS_RES_STOP_FAILED;
-        assert(tick() < 0 && reconcile.phase == LCS_CONFIG_RECONCILE_BLOCKED && !live.installed);
-        assert(!generation_cancellations);
+        /* A lost session holds installation until the same daemon answers again;
+         * failed local cleanup blocks it. */
+        int blocked = tick();
+        assert(fault ? blocked < 0 && reconcile.phase == LCS_CONFIG_RECONCILE_BLOCKED :
+            !blocked && reconcile.phase == LCS_CONFIG_RECONCILE_INSTALL);
+        assert(!live.installed && !generation_cancellations);
         if (!fault)
         {
             assert(!bus.nodes[0].receipt.failed);
-            assert(!lcs_config_owner_network_retry(&bus.nodes[0], lcs_now_ms()));
-            owner_exchange(&bus, instances, lcs_now_ms() + 250);
-            assert(!lcs_config_reconcile_retry(&reconcile));
+            owner_exchange(&bus, instances, lcs_now_ms() + 500);
             until(LCS_CONFIG_RECONCILE_ADMIT);
             assert(!tick()); live_synchronized();
             bus.nodes[0].instances[1] = 999;
@@ -1335,8 +1363,7 @@ static void test_owner_receipt_retirement(void)
     assert(bus.nodes[0].release.failed && bus.nodes[0].receipt.sealed && !bus.nodes[0].retired);
     assert(!lcs_config_owner_network_retry(&bus.nodes[0], ++now));
     lcs_config_owner_network_disconnect(&bus.nodes[1], 0);
-    assert(bus.nodes[1].release.failed && bus.nodes[1].receipt.sealed);
-    assert(!lcs_config_owner_network_retry(&bus.nodes[1], ++now));
+    assert(!bus.nodes[1].release.failed && bus.nodes[1].release.stopped == 2 && bus.nodes[1].receipt.sealed);
     owner_exchange(&bus, instances, now += 300);
 
     bus.drop_applied_replies = 4;

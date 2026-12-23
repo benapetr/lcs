@@ -443,9 +443,11 @@ local stop. Unavailable full members remain required. Quorum-only members do not
 host backends and cannot contribute owner proof. A quorum decision, gossip,
 PENDING response, disconnection or elapsed timeout cannot substitute for stop.
 Timeout fails the round; explicit retries use a new ID and collect evidence again.
-A changed/lost full-member instance or contradictory current reply invalidates
-even a completed round. The caller must observe sessions and recheck the barrier
-immediately before installation.
+A changed full-member instance or contradictory current reply invalidates even a
+completed round. A lost session discards that member's answer and reopens the
+round, including a completed one: only the same daemon instance can answer again,
+on a new session and before the original deadline. The caller must observe
+sessions and recheck the barrier immediately before installation.
 
 A local receipt may be sealed only after known restart cleanup and the complete
 local drain, including stop/post-stop hooks and outstanding workers, while old
@@ -483,8 +485,11 @@ Queries never start cleanup or create a receipt. Legacy INI-only nodes answer
 PENDING without initializing distributed history. There is one copied pending
 response per peer; failed queue attempts retain it for retry, and a local
 revocation changes unsent STOPPED responses to FAILED. Session loss discards
-buffered responses and invalidates a collection bound to that instance, including
-a completed collection. Query retries run at most every 250 ms and retain the
+buffered responses and withdraws that member's answer from the current
+collection, including a completed one, until the same instance answers again.
+While the recovery controller replaces its catalog and cleanup evidence, the
+member answers PENDING: its old evidence no longer applies and cleanup has not
+failed. Query retries run at most every 250 ms and retain the
 original ten-second collection deadline. A transport failure cannot reduce the
 required full-member set. A valid FAILED response blocks the barrier without
 being treated as malformed traffic.
@@ -499,7 +504,10 @@ collection may be explicitly retried under a new round ID while retaining its
 local stop receipt and fences; neither timeout nor a retry repairs failed cleanup.
 Transport/session processing must precede reconciliation so the final check sees
 current admission. Normal installation closes indexed sessions only after this
-check; other collectors may need to retry after those intentional reconnects.
+check. Members install at different times, so other collectors re-query after
+those intentional reconnects within the same round. From installation until
+admission a member withholds resource frames, including heartbeats; repeated
+configuration status keeps its sessions alive without advertising readiness.
 
 A new scope waits while the previous receipt is pinned, including when a newer
 checkpoint becomes pending during application. The all-full-member retirement
@@ -533,7 +541,7 @@ can then acknowledge its own application and collect exact confirmation from
 every configured full member. Quorum-only members do not host the old backends
 and are excluded from this cleanup lifetime barrier. The complete configured
 full-member set remains required across outages. Failed/conflicting evidence,
-session changes or the fixed deadline leave the receipt pinned; explicit retries
+instance changes or the fixed deadline leave the receipt pinned; explicit retries
 use a new round ID and collect again. Failed cleanup or poisoned application
 state cannot be repaired with a network retry.
 
@@ -864,9 +872,10 @@ lease, queued worker or activation attempt. A new incarnation/backend gets fresh
 unowned state and no old promise. Removed slots are cleared. Private promises are
 never serialized as resource gossip or converted into observed ownership.
 
-Closing generation sessions can invalidate a previously complete owner round.
-The controller therefore rechecks proof before FINISH and requires an explicit
-fresh collection before retrying installation/FINISH. The install callback is
+Closing generation sessions reopens a previously complete owner round. The
+controller therefore rechecks proof before FINISH and waits for fresh answers from
+the same instances. An expired or contradicted collection still requires an
+explicit fresh round before retrying installation/FINISH. The install callback is
 idempotent for the exact attempt, full table and generation digest; a retry does
 not close sessions again or reset preserved promises. It leaves recovery,
 definition/remapping fences, the application hold and generation admission in

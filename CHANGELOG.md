@@ -6,6 +6,8 @@
 - Classified backend failures: permanent start failures latch per node, temporary failures retry with capped backoff, and unsafe cleanup retains fences until verified or manually retried. Missing-interface VIP cleanup verifies actual address absence; runtime failures remain in RAM.
 - Extended unreleased local status to format 1005 with separate enabled, runtime-stop and failure facts. Peer protocol remains 6 with released wire-5 rolling-upgrade support.
 
+- Fixed automatic conversion and recovery repeatedly restarting owner-stop collection when members reconnect after installing definitions. A reconnecting daemon is asked again within the same round; a restarted daemon still invalidates it. Members replacing cleanup evidence report pending rather than failed, and keep sessions alive between installation and admission.
+
 - New or changed VIP backends submitted through dynamic definition commands or import now require an existing interface on the submitting node. Missing links return `interface-not-found` with the resource/interface context and a CLI hint to list available links.
 - Replaced unreleased text-based daemon/CLI errors with numeric diagnostic codes and structured context. The CLI supplies explanations and examples; JSON exposes stable diagnostic identifiers. Pending/unknown outcomes remain distinct, and detailed backend/storage diagnostics stay in daemon logs.
 

@@ -777,13 +777,15 @@ void config_peer_process(int epoll_fd)
         g_state.config_status_retry_ms = 0;
     if (!g_state.config_status.serial)
         return;
-    /* Cold frozen nodes retain resource-frame fences, including heartbeats.
+    /* Fenced nodes withhold every resource frame, including heartbeats, from a
+     * durable freeze until their installed generation is ready for admission.
      * Repeat advisory metadata to maintain the independent coordination channel;
      * these frames never advertise voting readiness or authorize activation. */
     uint64_t now = lcs_now_ms();
-    bool keepalive = g_state.config_application_remapping && !g_state.resource_generation_enabled &&
+    bool keepalive = g_state.config_application_remapping &&
         g_state.config_runtime.activation.store && !g_state.config_runtime.activation.poisoned &&
-        (g_state.config_runtime.activation.phase == LCS_CONFIG_ACTIVATION_FROZEN ||
+        (g_state.resource_generation_enabled ||
+         g_state.config_runtime.activation.phase == LCS_CONFIG_ACTIVATION_FROZEN ||
          lcs_config_runtime_initialization_prepared(&g_state.config_runtime) ||
          lcs_config_runtime_activation_pending(&g_state.config_runtime) ||
          lcs_config_runtime_activation_chosen(&g_state.config_runtime)) && now >= g_state.config_status_keepalive_ms;
