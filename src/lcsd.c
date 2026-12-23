@@ -358,7 +358,12 @@ static int load_daemon_config(const daemon_options_t *opts)
 {
     memset(&g_state, 0, sizeof(g_state));
     char err[256] = {0};
-    if (lcs_config_load(opts->config_path, &g_state.cfg, err, sizeof(err)) != 0)
+    lcs_config_state_t state = lcs_config_bootstrap_inspect(opts->config_path);
+    int result = state == LCS_CONFIG_STATE_NONE ? 1 :
+        lcs_config_load_cluster(opts->config_path, &g_state.cfg, err, sizeof(err));
+    if (result > 0 || (!result && state == LCS_CONFIG_STATE_CREATED && g_state.cfg.node_count))
+        result = lcs_config_load(opts->config_path, &g_state.cfg, err, sizeof(err));
+    if (result != 0)
     {
         lcs_log_open("lcsd", !opts->daemonize, opts->verbosity, !opts->no_syslog, !opts->no_timestamp);
         lcs_log_error("config error: %s", err);
@@ -743,6 +748,8 @@ int main(int argc, char **argv)
     int waiting = lcs_membership_waiting(&g_state.config_bootstrap.state, bootstrap_error, sizeof(bootstrap_error));
     bool listed = !waiting && g_state.cfg.node_count && fstatat(g_state.config_bootstrap.state.directory_fd, "activation.json",
         &frozen, AT_SYMLINK_NOFOLLOW) && errno == ENOENT;
+    const lcs_config_t *file = &g_state.cfg;
+    struct { uint32_t lease_ms, renew_ms, peer_timeout_ms; } given = {file->lease_ms, file->renew_ms, file->peer_timeout_ms};
     int identity = waiting < 0 ? -1 : listed || waiting ? 1 : lcs_cluster_record_load(&g_state.config_bootstrap.state, &g_state.cfg, g_state.cfg.self_named,
                                            bootstrap_error, sizeof(bootstrap_error));
     if (waiting > 0 || (identity > 0 && !g_state.cfg.node_count))
@@ -757,6 +764,14 @@ int main(int argc, char **argv)
     /* "cluster init" leaves only an identity behind. */
     g_first_start = identity == 0 && fstatat(g_state.config_bootstrap.state.directory_fd, "activation.json",
         &frozen, AT_SYMLINK_NOFOLLOW) && errno == ENOENT;
+    if (identity == 0 && ((given.lease_ms != LCS_DEFAULT_LEASE_MS && given.lease_ms != g_state.cfg.lease_ms) ||
+        (given.renew_ms != LCS_DEFAULT_RENEW_MS && given.renew_ms != g_state.cfg.renew_ms) ||
+        (given.peer_timeout_ms != LCS_DEFAULT_PEER_TIMEOUT_MS && given.peer_timeout_ms != g_state.cfg.peer_timeout_ms)))
+        lcs_log_warn("lease timing in %s differs from the cluster's and is not used: lease_ms=%u renew_ms=%u peer_timeout_ms=%u apply",
+                     opts.config_path, g_state.cfg.lease_ms, g_state.cfg.renew_ms, g_state.cfg.peer_timeout_ms);
+    if (g_state.cfg.ignored_sections)
+        lcs_log_info("hosts and resources are managed with lcs commands; %zu other sections in %s are not used",
+                     g_state.cfg.ignored_sections, opts.config_path);
     if (lcs_config_runtime_open(&g_state.config_runtime, &g_state.config_bootstrap.state,
                                 &g_state.cfg, bootstrap_error, sizeof(bootstrap_error)))
     {

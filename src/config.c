@@ -18,6 +18,7 @@
 typedef enum
 {
     SEC_NONE,
+    SEC_IGNORED,
     SEC_CLUSTER,
     SEC_NODE,
     SEC_GROUP,
@@ -555,7 +556,9 @@ static void strip_inline_comment(char *line)
     }
 }
 
-int lcs_config_load(const char *path, lcs_config_t *cfg, char *err, size_t err_len)
+/* Without cluster_only every line counts. With it, the state directory describes
+ * the cluster, and only [cluster] and usable [node] addresses matter. */
+static int load(const char *path, lcs_config_t *cfg, bool cluster_only, char *err, size_t err_len)
 {
     lcs_config_init_defaults(cfg);
     FILE *f = fopen(path, "r");
@@ -576,6 +579,19 @@ int lcs_config_load(const char *path, lcs_config_t *cfg, char *err, size_t err_l
         if (*line == '\0' || *line == '#' || *line == ';')
             continue;
 
+        if (cluster_only && *line == '[' && strchr(line, ']'))
+        {
+            char body[sizeof(line_buf)];
+            snprintf(body, sizeof(body), "%s", line);
+            if (parse_section(cfg, body, &sec, NULL, 0, line_no) != 0 || (sec.type != SEC_CLUSTER && sec.type != SEC_NODE))
+            {
+                sec = (section_t){ SEC_IGNORED, -1 };
+                cfg->ignored_sections++;
+            }
+            continue;
+        }
+        if (sec.type == SEC_IGNORED && *line != '[')
+            continue;
         if (*line == '[')
         {
             if (parse_section(cfg, line, &sec, err, err_len, line_no) != 0)
@@ -586,6 +602,15 @@ int lcs_config_load(const char *path, lcs_config_t *cfg, char *err, size_t err_l
             continue;
         }
         char *eq = strchr(line, '=');
+        if (sec.type == SEC_NODE && cluster_only)
+        {
+            char *node_value = eq ? lcs_trim(eq + 1) : line;
+            if (eq)
+                *eq = '\0';
+            if (eq && *node_value)
+                (void)apply_key(cfg, sec, lcs_trim(line), node_value, NULL, 0, line_no);
+            continue;
+        }
         if (!eq)
         {
             set_err(err, err_len, line_no, "expected key = value");
@@ -612,8 +637,31 @@ int lcs_config_load(const char *path, lcs_config_t *cfg, char *err, size_t err_l
     }
     fclose(f);
     cfg->self_named = *cfg->self_name != 0;
-    return lcs_config_finalize(cfg, err, err_len);
+    if (!cluster_only)
+        return lcs_config_finalize(cfg, err, err_len);
+    /* Judge the cluster section alone, then keep what is usable of the rest. */
+    size_t listed = cfg->node_count;
+    cfg->node_count = cfg->group_count = cfg->resource_count = 0;
+    memset(cfg->groups, 0, sizeof(cfg->groups));
+    memset(cfg->resources, 0, sizeof(cfg->resources));
+    if (lcs_config_finalize(cfg, err, err_len) != 0)
+        return -1;
+    for (size_t i = 0; i < listed; i++)
+    {
+        lcs_node_config_t node = cfg->nodes[i];
+        if ((node.address_set && !valid_ip_or_host(node.address)) || !node.port)
+            continue;
+        cfg->nodes[cfg->node_count++] = node;
+    }
+    memset(&cfg->nodes[cfg->node_count], 0, (LCS_MAX_NODES - cfg->node_count) * sizeof(cfg->nodes[0]));
+    return 0;
 }
+
+int lcs_config_load(const char *path, lcs_config_t *cfg, char *err, size_t err_len)
+{ return load(path, cfg, false, err, err_len); }
+
+int lcs_config_load_cluster(const char *path, lcs_config_t *cfg, char *err, size_t err_len)
+{ return load(path, cfg, true, err, err_len); }
 
 int lcs_config_finalize(lcs_config_t *cfg, char *err, size_t err_len)
 { return lcs_config_finalize_diagnostic(cfg, err, err_len, NULL); }

@@ -184,8 +184,8 @@ static void apply_local_address(lcs_node_config_t *node, const lcs_config_t *bas
     if (local < 0 || !base->nodes[local].local || node->id > base->genesis.node_count ||
         (base->nodes[local].id && base->nodes[local].id != node->id)) return;
     const lcs_node_config_t *own = &base->nodes[local];
-    memcpy(node->address, own->address, sizeof(node->address));
-    node->address_set = own->address_set; node->port = own->port; node->local = true;
+    if (own->address_set) { memcpy(node->address, own->address, sizeof(node->address)); node->address_set = true; }
+    node->port = own->port; node->local = true;
 }
 
 static int decode_hosts(json_t *hosts, json_t *next_id, const lcs_config_t *base, lcs_config_t *next)

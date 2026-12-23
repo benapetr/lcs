@@ -110,7 +110,11 @@ int lcs_cluster_record_decode(const char *text, size_t length, lcs_config_t *cfg
             node->role = (lcs_node_role_t)role; node->port = (uint16_t)port; node->address_set = *node->address != 0;
             int own = lcs_config_node_index(cfg, node->name);
             if (own >= 0 && cfg->nodes[own].local)
-            { lcs_node_role_t agreed = node->role; *node = cfg->nodes[own]; node->role = agreed; }
+            {
+                if (cfg->nodes[own].address_set)
+                { memcpy(node->address, cfg->nodes[own].address, sizeof(node->address)); node->address_set = true; }
+                node->port = cfg->nodes[own].port; node->local = true;
+            }
         }
     }
     json_decref(root);

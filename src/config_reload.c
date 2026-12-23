@@ -287,7 +287,7 @@ void config_reload_request(void)
 {
     if (config_reload_definitions_frozen())
     {
-        lcs_log_warn("configuration reload request ignored: resource definitions are frozen for distributed configuration");
+        lcs_log_warn("configuration reload request ignored: hosts, groups and resources are managed with lcs commands");
         return;
     }
     if (g_state.config_reload.agreed)

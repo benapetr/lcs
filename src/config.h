@@ -106,6 +106,7 @@ typedef struct
     char cluster_uuid[LCS_UUID_SIZE]; /* Agreed at conversion; empty for INI/bootstrap. */
     uint32_t self_id;                 /* This host's permanent number, once known. */
     bool self_named;                  /* node = is set in the INI file. */
+    size_t ignored_sections;          /* Skipped by lcs_config_load_cluster. */
     bool dynamic_hosts;               /* nodes[] are fixed slots from an agreed snapshot. */
     uint32_t next_host_id;
     uint64_t hosts_revision;          /* Snapshot revision which supplied nodes[]. */
@@ -117,6 +118,10 @@ typedef struct
 
 void      lcs_config_init_defaults(lcs_config_t *cfg);
 int       lcs_config_load(const char *path, lcs_config_t *cfg, char *err, size_t err_len);
+/* For a host whose state directory describes the cluster: other sections than
+ * [cluster] are skipped, whatever they contain. Kept [node] entries only tell how
+ * this host reaches original members; the list may lack this host. */
+int       lcs_config_load_cluster(const char *path, lcs_config_t *cfg, char *err, size_t err_len);
 int       lcs_config_self_index(const lcs_config_t *cfg);
 int       lcs_config_node_index(const lcs_config_t *cfg, const char *name);
 int       lcs_config_group_index(const lcs_config_t *cfg, const char *name);

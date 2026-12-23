@@ -214,7 +214,7 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_TRANSPORT_UNKNOWN: return "transport outcome unknown; query or retry this request ID on the original node";
         case LCS_DIAG_INVALID_RESPONSE: return "unsupported or invalid response; outcome unknown, query this ID on the original node";
         case LCS_DIAG_OPERATION_FAILED: return "operation failed; inspect resource status and daemon logs";
-        case LCS_DIAG_RELOAD_FROZEN: return "resource definitions are frozen for distributed configuration";
+        case LCS_DIAG_RELOAD_FROZEN: return "nothing to reload: hosts, groups and resources are managed with lcs commands, not in the configuration file. Restart lcsd to apply changes in [cluster]";
         case LCS_DIAG_RELOAD_UNSUPPORTED: return "the current online quorum does not support resource reload";
         case LCS_DIAG_RELOAD_LOCKED: return "configuration reload candidate is already agreement-locked";
         case LCS_DIAG_RELOAD_REQUESTED: return "configuration reload requested";

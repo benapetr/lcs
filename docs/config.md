@@ -1,7 +1,9 @@
 # Configuration Reference
 
 New clusters need only `[cluster]` with `name` and optionally `secret`; hosts and
-resources are then managed by commands, see [Hosts](manual.md#hosts).
+resources are then managed by commands, see [Hosts](manual.md#hosts). In a converted
+cluster everything outside `[cluster]` is ignored, apart from addresses of `[node]`
+sections; see [upgraded clusters](manual.md#clusters-upgraded-from-11).
 
 This is an annotated full configuration template for describing a whole cluster in
 the file. The same definition should be used on every node, with only the local

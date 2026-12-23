@@ -19,6 +19,14 @@ typedef struct
     bool initialization_locked; /* Permanent until close/recovery; no more INI refresh. */
 } lcs_config_bootstrap_t;
 
+/* What the state directory says, before the configuration file is read. */
+typedef enum
+{
+    LCS_CONFIG_STATE_NONE = 0, /* The file describes the cluster, if any. */
+    LCS_CONFIG_STATE_CREATED,  /* Identity only: "cluster init", or an interrupted conversion of listed nodes. */
+    LCS_CONFIG_STATE_CLUSTER,  /* Definitions are saved, or the host waits for a cluster. */
+} lcs_config_state_t;
+lcs_config_state_t lcs_config_bootstrap_inspect(const char *config_path);
 /* Opens/locks storage WITHOUT changing bootstrap markers or snapshots. Daemon
  * startup must recover agreement/application state before considering INI import. */
 int lcs_config_bootstrap_open_storage(lcs_config_bootstrap_t *bootstrap,

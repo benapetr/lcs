@@ -128,6 +128,47 @@ out:
     return rc;
 }
 
+/* Where the state directory and the snapshot of a configuration file are. */
+static int storage_paths(const char *config_path, char snapshot[PATH_MAX], char directory[PATH_MAX], char *err, size_t err_len)
+{
+    /* Canonicalize the INI path so relative aliases use the same state lock.
+     * Custom configurations have isolated sibling files, including fixtures
+     * running several nodes in the same directory. */
+    char *absolute = realpath(config_path, NULL);
+    if (!absolute)
+        return fail(err, err_len, "cannot resolve static configuration path");
+    int n1, n2;
+    if (strcmp(absolute, LCS_DEFAULT_CONFIG_PATH) == 0)
+    {
+        n1 = snprintf(snapshot, PATH_MAX, "/etc/lcs/resources.json");
+        n2 = snprintf(directory, PATH_MAX, "/var/lib/lcs");
+    }
+    else
+    {
+        n1 = snprintf(snapshot, PATH_MAX, "%s.resources.json", absolute);
+        n2 = snprintf(directory, PATH_MAX, "%s.state", absolute);
+    }
+    free(absolute);
+    if (n1 >= (int)PATH_MAX || n2 >= (int)PATH_MAX)
+        return fail(err, err_len, "storage path is too long");
+    return 0;
+}
+
+lcs_config_state_t lcs_config_bootstrap_inspect(const char *config_path)
+{
+    char snapshot[PATH_MAX], directory[PATH_MAX], path[PATH_MAX + 32];
+    if (storage_paths(config_path, snapshot, directory, NULL, 0)) return LCS_CONFIG_STATE_NONE;
+    const struct { const char *file; lcs_config_state_t state; } evidence[] = {
+        {"activation.json", LCS_CONFIG_STATE_CLUSTER}, {"waiting.json", LCS_CONFIG_STATE_CLUSTER}, {"cluster.json", LCS_CONFIG_STATE_CREATED}};
+    for (size_t i = 0; i < sizeof(evidence) / sizeof(evidence[0]); i++)
+    {
+        struct stat st;
+        snprintf(path, sizeof(path), "%s/%s", directory, evidence[i].file);
+        if (!lstat(path, &st)) return evidence[i].state;
+    }
+    return LCS_CONFIG_STATE_NONE;
+}
+
 int lcs_config_bootstrap_open_storage(lcs_config_bootstrap_t *bootstrap,
                                       const char *config_path,
                                       char *err, size_t err_len)
@@ -136,27 +177,9 @@ int lcs_config_bootstrap_open_storage(lcs_config_bootstrap_t *bootstrap,
     bootstrap->worker_pipe = -1;
     bootstrap->state.directory_fd = bootstrap->state.lock_fd = -1;
     bootstrap->snapshots.directory_fd = bootstrap->snapshots.lock_fd = -1;
-    /* Canonicalize the INI path so relative aliases use the same state lock.
-     * Custom configurations have isolated sibling files, including fixtures
-     * running several nodes in the same directory. */
-    char *absolute = realpath(config_path, NULL);
-    if (!absolute)
-        return fail(err, err_len, "cannot resolve static configuration path");
     char snapshot[PATH_MAX], directory[PATH_MAX];
-    int n1, n2;
-    if (strcmp(absolute, LCS_DEFAULT_CONFIG_PATH) == 0)
-    {
-        n1 = snprintf(snapshot, sizeof(snapshot), "/etc/lcs/resources.json");
-        n2 = snprintf(directory, sizeof(directory), "/var/lib/lcs");
-    }
-    else
-    {
-        n1 = snprintf(snapshot, sizeof(snapshot), "%s.resources.json", absolute);
-        n2 = snprintf(directory, sizeof(directory), "%s.state", absolute);
-    }
-    free(absolute);
-    if (n1 >= (int)sizeof(snapshot) || n2 >= (int)sizeof(directory))
-        return fail(err, err_len, "storage path is too long");
+    if (storage_paths(config_path, snapshot, directory, err, err_len))
+        return -1;
     if (lcs_config_store_open(&bootstrap->state, directory, err, err_len))
         return -1;
     char *slash = strrchr(snapshot, '/');

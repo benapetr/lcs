@@ -83,7 +83,7 @@ reload_json="$("$LCS" -s "$(node_socket node1)" --json reload)" || reload_result
 [[ "$reload_result" == 1 ]] || die "JSON-authority reload did not reject INI definition changes"
 [[ "$(printf '%s\n' "$reload_json" | json_get 'data["ok"]')" == "false" ]] ||
     die "reload JSON did not report rejection"
-printf '%s\n' "$reload_json" | json_get 'data["message"]' | grep -Fq 'resource definitions are frozen' ||
+printf '%s\n' "$reload_json" | json_get 'data["message"]' | grep -Fq 'managed with lcs commands' ||
     die "reload JSON did not explain the authority restriction"
 
 version_json_a="$("$LCS" --json --version)"
