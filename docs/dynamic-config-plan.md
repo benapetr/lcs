@@ -699,7 +699,7 @@ durable distributed configuration protocol.
 
 Definition commands below are available on admitted JSON full members after
 supported automatic activation or recovery. Existing
-`resource start/stop/move` remain runtime controls with their current semantics.
+`resource start/stop/move` remain runtime controls; persistent enable policy is separate.
 
 - [x] Model new resource/group definition commands on `pcs` syntax and conventions
   wherever practical, so administrators familiar with `pcs` can use familiar
@@ -712,6 +712,15 @@ supported automatic activation or recovery. Existing
 - [x] Document unavoidable syntax or behavior differences explicitly, including
   LCS resource types, supported options, group semantics, and deletion rules.
   Do not imply support for Pacemaker resource agents or unsupported `pcs` features.
+- [x] Add dynamic-only persistent `resource enable/disable`, independent of
+  runtime start/stop; disable drains, enable records fresh intent and clears stops.
+  Preserve backend identities and normalize policy metadata on import.
+- [x] Classify backend failures, latch permanent per-node `start_failed` and
+  unsafe `stop_failed`, retain cleanup fences and allow manual retries. Back off
+  transient failures, verify VIP absence and keep runtime failures in RAM.
+  Covered by `resource-policy-failures.sh`, `permanent-cleanup.sh`,
+  `permanent-cleanup-legacy.sh` and typed
+  backend/result and resource-policy unit tests.
 - [x] Add resource `create`, `update`, and `delete`, plus corresponding group
   operations, routed through one whole-snapshot transaction path.
 - [x] Implement and unit-test the internal candidate editor for pcs-style resource

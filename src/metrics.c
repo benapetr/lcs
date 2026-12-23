@@ -110,7 +110,7 @@ void lcs_metrics_handle_client(int fd)
                             g_state.cfg.groups[resource->group_idx].name : "";
         metrics_append(body, cap, &len,
                        "lcs_resource_state{cluster=\"%s\",resource=\"%s\",type=\"%s\",state=\"%s\"} 1\n",
-                       cluster, resource->name, type, lcs_resource_state_name(res->state));
+                       cluster, resource->name, type, lcs_resource_state_name(res->start_failed && res->owner_node < 0 ? LCS_RES_START_FAILED : res->state));
         for (size_t n = 0; n < g_state.cfg.node_count; n++)
         {
             metrics_append(body, cap, &len,

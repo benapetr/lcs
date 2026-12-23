@@ -376,3 +376,11 @@ depends_on = public_v4
 # pre_stop = /usr/local/libexec/lcs/app-pre-stop
 # post_stop = /usr/local/libexec/lcs/app-post-stop
 ```
+
+
+Dynamic resource objects also have a persistent `enabled` policy (default true).
+Use `lcs resource disable NAME` to commit a disable and stop the resource, or
+`lcs resource enable NAME` to commit enabled policy and permit starting again.
+Runtime `start/stop` and failure latches remain in memory. See the
+[JSON policy reference](resource-json.md#persistent-resource-enable-policy) and
+[error recovery manual](manual.md#persistent-enable-policy-and-runtime-failures).

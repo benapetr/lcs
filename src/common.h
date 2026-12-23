@@ -66,6 +66,7 @@ typedef enum
     LCS_RES_STARTING = 3,
     LCS_RES_STOPPING = 4,
     LCS_RES_STOP_FAILED = 5,
+    LCS_RES_START_FAILED = 6,
 } lcs_resource_state_t;
 
 typedef enum
@@ -101,6 +102,8 @@ static inline const char *lcs_resource_state_name(lcs_resource_state_t state)
             return "starting";
         case LCS_RES_STOPPING:
             return "stopping";
+        case LCS_RES_START_FAILED:
+            return "start_failed";
         case LCS_RES_STOP_FAILED:
             return "stop_failed";
         default:

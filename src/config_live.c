@@ -257,6 +257,16 @@ static int install(void *context, const lcs_config_reconcile_view_t *view, char 
         if (previous >= 0)
         {
             g_state.resources[i] = old->resources[previous];
+            if (view->target->resources[i].policy_revision != view->old_config->resources[previous].policy_revision &&
+                !view->target->resources[i].configured_disabled)
+            {
+                g_state.resources[i].disabled = false; g_state.resources[i].start_failed = false;
+                g_state.resources[i].activation_result = 0; g_state.resources[i].activation_attempts = 0;
+                uint64_t now = lcs_now_ms();
+                g_state.resources[i].disabled_generation = now > g_state.resources[i].disabled_generation ?
+                    now : g_state.resources[i].disabled_generation + 1;
+                g_state.resources[i].next_activation_attempt_ms = 0;
+            }
             g_state.lease_grants[i] = old->grants[previous];
         }
         else

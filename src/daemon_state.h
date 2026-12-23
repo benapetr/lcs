@@ -171,6 +171,10 @@ typedef struct
     bool failover_pending;
     bool home_blocked;
     bool disabled;
+    bool start_failed;
+    int activation_result, cleanup_result;
+    unsigned activation_attempts, cleanup_attempts;
+    uint64_t next_cleanup_attempt_ms, last_failure_log_ms;
     bool shutdown_release_required;
     bool shutdown_release_confirmed;
     bool handoff_pending;
@@ -236,6 +240,7 @@ typedef struct
     uint64_t next_connect_attempt_ms;
     uint64_t next_heartbeat_ms;
     bool state_sync_pending;
+    uint32_t start_failed_mask;
     uint64_t connect_deadline_ms;
     uint32_t hello_seq;
     uint32_t backoff_ms;

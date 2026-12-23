@@ -52,6 +52,8 @@ typedef struct
     uint32_t priority;
     bool priority_set;
     bool interface_normalized;
+    bool configured_disabled; /* Durable dynamic enabled=false policy. */
+    uint64_t policy_revision; /* Last explicit enable/disable intent; zero is default. */
     uint64_t birth_revision; /* Dynamic backend incarnation; zero for INI/bootstrap. */
 } lcs_resource_config_t;
 

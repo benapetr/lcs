@@ -226,6 +226,13 @@ int lcs_config_recovery_live_install(void *context, const lcs_config_reconcile_v
         g_state.resources[i].home_blocked = prior->home_blocked;
         g_state.resources[i].disabled_generation = prior->disabled_generation;
         g_state.resources[i].disabled = prior->disabled;
+        if (view->target->resources[i].policy_revision != view->old_config->resources[previous].policy_revision &&
+            !view->target->resources[i].configured_disabled)
+        {
+            g_state.resources[i].disabled = false;
+            uint64_t now = lcs_now_ms();
+            g_state.resources[i].disabled_generation = now > prior->disabled_generation ? now : prior->disabled_generation + 1;
+        }
         g_state.lease_grants[i] = old->grants[previous];
     }
     free(old); g_state.cfg = *view->target;

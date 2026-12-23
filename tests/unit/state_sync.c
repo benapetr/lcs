@@ -371,8 +371,28 @@ static void test_duplicate_id_does_not_partially_apply(void)
     assert(g_state.resources[0].home_generation == 3);
 }
 
+static void test_per_node_start_failure(void)
+{
+    initialize_state(1);
+    test_state_entry_t entry = active_entry(0, UINT16_MAX, 0, 5, 0, 0);
+    entry.state = LCS_RES_START_FAILED;
+    unsigned char payload[LCS_MAX_FRAME];
+    size_t len = encode_state(payload, &entry, 1);
+    assert_rejected_unchanged(payload, len); /* Released/INI state semantics unchanged. */
+    g_state.resource_generation_enabled = true;
+    assert(cluster_apply_state(payload, len, 2) == 0);
+    assert(g_state.peers[2].start_failed_mask == 1);
+    assert(!g_state.resources[0].start_failed); /* Never poison another node's latch. */
+    assert(g_state.resources[0].owner_node < 0 && !g_state.resources[0].lease_id);
+    entry.state = LCS_RES_STOPPED;
+    len = encode_state(payload, &entry, 1);
+    assert(cluster_apply_state(payload, len, 2) == 0);
+    assert(!g_state.peers[2].start_failed_mask);
+}
+
 int main(void)
 {
+    test_per_node_start_failure();
     test_valid_merge_rules();
     test_repeated_sync_cannot_ratchet_deadline_or_grant();
     test_echoed_starting_state_cannot_regress_local_owner();

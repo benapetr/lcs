@@ -700,3 +700,46 @@ streamed also leaves a structured unknown result with the original request ID.
 An uncertain transport result is not an abort. No peer wire or
 package dependency changes are required; import uses the existing local Unix
 socket access policy and wire-6 configuration transaction path.
+
+
+## Persistent resource enable policy
+
+Schema 2 resource objects accept optional `enabled` (boolean, default `true`) and
+`policy_revision` (unsigned revision, default zero, no greater than the snapshot
+revision). Canonical snapshots omit `enabled` when true and omit a zero policy
+revision, preserving canonical bytes for existing snapshots. Schema 1/legacy INI
+snapshots do not accept these fields.
+
+Use the distributed definition commands:
+
+```sh
+lcs resource disable public
+lcs resource enable public
+```
+
+They accept the usual `--request-id`, `--expected-revision`, `--expected-digest`
+and `--json` options. Disable commits policy and drains the resource and affected
+dependents; it survives restart. Enable permits placement and clears runtime
+stops and start-failure latches on application. Repeated enable records a fresh
+administrative intent. Cleanup safety checks still apply. These are configuration
+changes, while `resource start/stop` remain RAM-only runtime controls; start cannot
+override persistent disable.
+
+`policy_revision` is daemon-maintained metadata for that administrative intent,
+not a user option to `resource update`. Policy changes preserve `birth_revision`
+when the backend is unchanged. Bulk import preserves the requested enabled
+policy but normalizes source policy revisions against the local predecessor,
+then allocates fresh metadata for actual policy changes. Importing an old export
+with unchanged enabled policy does not replay its historical enable command.
+
+For example, a disabled resource may contain:
+
+```json
+{"type":"vip","address":"192.0.2.10/32","interface":"eth0",
+ "birth_revision":2,"enabled":false,"policy_revision":4}
+```
+
+Creation/backend changes to enabled VIPs require the submitting daemon's interface
+to exist. A disabled definition may be repaired while its interface is absent;
+enabling later performs normal per-node activation checks. Runtime failure latches
+are never written into this JSON. See [runtime failures](manual.md#persistent-enable-policy-and-runtime-failures).

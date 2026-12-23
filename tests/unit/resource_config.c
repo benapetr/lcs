@@ -253,6 +253,38 @@ static void test_typed_validation(void)
     free(candidate); free(before);
 }
 
+static void test_enable_policy(void)
+{
+    load_base(); char error[256]; lcs_config_t active, disabled, enabled, restarted;
+    const char *off[] = {"resource","disable","public"}, *on[] = {"resource","enable","public"};
+    assert(lcs_resource_config_edit(&base, 0, 0, 3, off, &disabled, error, sizeof(error)) < 0);
+    assert(!lcs_resource_config_assign_identities(&base, 0, &base, &active, error, sizeof(error)));
+    assert(!lcs_resource_config_edit(&active, 1, 1, 3, off, &disabled, error, sizeof(error)));
+    int index = lcs_config_resource_index(&disabled, "public");
+    assert(disabled.resources[index].configured_disabled && disabled.resources[index].policy_revision == 2);
+    assert(disabled.resources[index].birth_revision == active.resources[index].birth_revision);
+    char *document = NULL; size_t length; uint64_t revision;
+    assert(!lcs_resource_config_encode(&disabled, 2, &document, &length, error, sizeof(error)));
+    assert(strstr(document, "\"enabled\": false"));
+    assert(!lcs_resource_config_decode(document, length, &base, &restarted, &revision, error, sizeof(error)));
+    assert(revision == 2 && restarted.resources[index].configured_disabled); free(document);
+    assert(!lcs_resource_config_edit(&disabled, 2, 2, 3, on, &enabled, error, sizeof(error)));
+    assert(!enabled.resources[index].configured_disabled && enabled.resources[index].policy_revision == 3);
+    assert(enabled.resources[index].birth_revision == active.resources[index].birth_revision);
+    assert(!lcs_resource_config_edit(&enabled, 3, 3, 3, on, &restarted, error, sizeof(error)));
+    assert(restarted.resources[index].policy_revision == 4); /* Explicit intent despite enabled=true. */
+    assert(!lcs_resource_config_encode(&enabled, 3, &document, &length, error, sizeof(error)));
+    assert(!lcs_resource_config_import_diagnostic(&enabled, 3, 3, document, length, &restarted, error, sizeof(error), NULL));
+    assert(restarted.resources[index].policy_revision == 3); /* Export/import is not a repeated enable. */
+    free(document);
+    assert(!lcs_resource_config_encode(&disabled, 2, &document, &length, error, sizeof(error)));
+    assert(!lcs_resource_config_import_diagnostic(&enabled, 3, 3, document, length, &restarted, error, sizeof(error), NULL));
+    assert(restarted.resources[index].configured_disabled && restarted.resources[index].policy_revision == 4);
+    free(document);
+    restarted.resources[index].policy_revision = 2;
+    assert(lcs_resource_config_validate_successor(&enabled, 3, &restarted, 4, error, sizeof(error)) < 0);
+}
+
 int main(void)
 {
     load_base();
@@ -385,6 +417,7 @@ int main(void)
     assert(lcs_resource_config_edit(&base, LCS_RESOURCE_REVISION_MAX,
         LCS_RESOURCE_REVISION_MAX, 3, remove_extra, &candidate, err, sizeof(err)) == -1);
     assert(strstr(err, "exhausted"));
+    test_enable_policy();
     test_typed_validation();
     test_incarnations();
     test_import();

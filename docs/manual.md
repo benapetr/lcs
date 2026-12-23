@@ -332,6 +332,8 @@ lcs [-s SOCKET|--socket SOCKET] resource list
 lcs [-s SOCKET|--socket SOCKET] resource move RESOURCE NODE
 lcs [-s SOCKET|--socket SOCKET] resource start RESOURCE
 lcs [-s SOCKET|--socket SOCKET] resource stop RESOURCE
+lcs [-s SOCKET|--socket SOCKET] resource enable RESOURCE
+lcs [-s SOCKET|--socket SOCKET] resource disable RESOURCE
 lcs [-s SOCKET|--socket SOCKET] resource clear-conflict RESOURCE
 ```
 
@@ -353,8 +355,10 @@ Commands:
 | `reload` | Refresh cached peer DNS addresses and ask the local daemon to begin the same coordinated resource-configuration reload as `SIGHUP`. DNS failures retain the previous cache. |
 | `resource list` | Print a compact resource-only view. |
 | `resource move RESOURCE NODE` | Request a controlled cluster-level handoff of `RESOURCE` to `NODE`. The target must be an online `full-member`. |
-| `resource start RESOURCE` | Clear an administrative stop and allow normal placement again. |
+| `resource start RESOURCE` | Clear a runtime administrative stop and retry a local permanent start failure. Persistent policy must be enabled. |
 | `resource stop RESOURCE` | Administratively stop a resource in cluster memory and release it through the normal stop path, including hooks. The stop is not persisted across a full cluster restart. |
+| `resource enable RESOURCE` | Persistently enable a dynamic definition, clear runtime stops and start failures, and allow normal placement. |
+| `resource disable RESOURCE` | Persistently disable a dynamic definition and drain it through normal stopping. Survives a full cluster restart. |
 | `resource clear-conflict RESOURCE` | Clear a resource conflict state after an administrator has inspected and fixed the underlying address conflict. |
 
 `lcs status` shows how long the observed cluster membership has stayed in the current shape. This timer resets whenever any node changes between online and offline, including `3/3 -> 2/3`, `2/3 -> 3/3`, or `2/3` with one offline node changing to `2/3` with a different offline node.
@@ -496,7 +500,7 @@ Before recovery can complete, a full-member also removes every configured VIP
 and stops every configured systemd service locally. This prevents a resource
 left running by a crashed daemon or enabled unit from overlapping a later
 cluster owner. If shutdown cannot be verified, the node remains `recovering`,
-advertises the resource as `stop_failed`, and retries cleanup. The failure must
+advertises the resource as `stop_failed`, and retries temporary cleanup failures with capped backoff. Permanent failures wait for a manual `resource stop RESOURCE` after repair. The failure must
 be corrected locally or the node must be fenced before the cluster will use the
 resource again. Quorum-only nodes do not perform resource cleanup.
 
@@ -570,7 +574,7 @@ The target node activates the VIP only after it holds a current majority lease f
 
 If local removal fails, the owner enters `stop_failed` and keeps ownership visible instead of reporting a safe release. After fixing the local cause, run `lcs resource stop RESOURCE` again on that node to retry cleanup. If the resource cannot be proven stopped, fence or reboot the node before starting the resource elsewhere.
 
-`lcs resource start RESOURCE` clears that flag and allows normal placement to start the resource again. The flag is intentionally not persisted; if the whole cluster is restarted, resources start according to the configuration and normal placement rules.
+`lcs resource start RESOURCE` clears that flag and allows normal placement to start the resource again. The flag is intentionally not persisted; if the whole cluster is restarted, resources start according to the persistent enabled policy and normal placement rules.
 
 ---
 
@@ -614,3 +618,54 @@ The cluster remains operational whenever majority quorum is available. In a stan
 Automatic placement is deterministic. In a healthy cluster with synchronized state, all nodes should calculate the same target full-member for a stopped resource, so only that selected node attempts to acquire the lease. Group placement and rebalance use deterministic rules as well, with a single coordinator selected from the first online full-member by sorted node name.
 
 If two nodes still race for the same resource because of simultaneous manual moves, transient state divergence, or unstable connectivity, lease epochs and majority quorum prevent both from winning. A node that fails to obtain a majority releases any partial grants and retries later. Retry scheduling includes randomized jitter, so contenders are unlikely to keep retrying in lockstep forever.
+
+
+## Persistent enable policy and runtime failures
+
+On an admitted dynamic JSON cluster, `lcs resource disable NAME` commits
+`enabled: false` and initiates stopping, including dependency draining and hooks.
+`lcs resource enable NAME` commits enabled policy, clears runtime administrative
+stops and local start-failure latches, and allows normal placement. Repeating
+`enable` is an explicit new start intent even when the policy was already enabled.
+Both commands use the same quorum, request IDs and revision guards as definition
+edits. They are unavailable in legacy INI mode. Enabling does not bypass cleanup,
+quorum, dependency or conflict checks and does not guarantee immediate activation.
+
+Enabled/disabled is configuration policy, independent of the runtime states
+`stopped`, `starting`, `active`, `stopping`, `conflict`, `start_failed` and
+`stop_failed`. JSON status distinguishes `enabled`, `runtime_stopped`,
+`start_failed` and `cleanup_retryable`.
+
+A permanent start failure latches `start_failed` on the affected node/resource.
+Other eligible nodes may host it; dynamic members advertise their local failure
+so placement can avoid that node. Repair the cause and run `lcs resource start
+NAME` on the affected node, or issue persistent `resource enable NAME` to retry
+cluster-wide. Failure latches and retry timers live only in RAM; they do not
+silently change enabled policy. Changing the resource backend resets its runtime
+identity. A daemon restart also retries through startup cleanup.
+
+Transient backend failures retry after 1, 2, 4, 8, 16 and then 30 seconds, capped
+at 30 seconds. Permanent failures, such as a missing configured interface,
+malformed VIP address, missing/masked systemd unit or a typed permission denial,
+require repair and a manual retry. Unknown errors and timeouts are treated
+conservatively as transient. A failed pre-start hook or startup cleanup hook is
+permanent unless it exits 75
+(`EX_TEMPFAIL`); a signal is transient. Runtime pre-stop failures still attempt
+backend cleanup; runtime post hooks remain advisory. Startup recovery retains its
+requirement for successful cleanup hooks.
+
+A start failure that may have left an active backend must complete rollback
+before becoming a safely stopped start failure. Unconfirmed cleanup remains
+`stop_failed`, with ownership/recovery fences retained. Run `resource stop NAME`
+on the affected node after repair. Retrying locally owned failed cleanup is allowed
+even without quorum; starting and persistent policy edits still require quorum.
+The stop also retains a runtime administrative stop when startup recovery
+completes. A sealed failure of a live configuration
+owner proof can still require restart to collect fresh proof. Neither permanent
+classification nor lease expiry is proof that a backend stopped.
+
+VIP cleanup checks actual local addresses. A missing interface is harmless when
+the address is absent everywhere locally. If the address exists elsewhere or
+inspection fails, cleanup must not claim success. A successful delete is checked
+again, including when a wrong prefix prevented removal. Runtime failure handling
+adds no disk journal or storage dependency to leases, heartbeats or VIP moves.

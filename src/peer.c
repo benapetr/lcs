@@ -1395,6 +1395,7 @@ void peer_close_connection(int epoll_fd, int node_idx, bool mark_offline, const 
     peer_fail_inflight_rpcs(peer);
     peer->outbound = false;
     peer->conn_state = LCS_PEER_DISCONNECTED;
+    peer->start_failed_mask = 0;
     peer->connect_deadline_ms = 0;
     peer->hello_seq = 0;
     peer->in_len = 0;

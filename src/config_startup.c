@@ -3,6 +3,7 @@
 #include "vip.h"
 #include "systemd_service.h"
 #include "worker.h"
+#include "backend_result.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -162,7 +163,8 @@ static int collect_worker(lcs_config_startup_t *startup, int *result)
     do { got = waitpid(startup->pid, &status, WNOHANG); } while (got < 0 && errno == EINTR);
     if (!got) return 0;
     if (got < 0) return -1;
-    *result = WIFEXITED(status) && !WEXITSTATUS(status) ? 0 : -1;
+    *result = WIFEXITED(status) && !WEXITSTATUS(status) ? 0 :
+        WIFEXITED(status) && WEXITSTATUS(status) != 75 ? LCS_BACKEND_PERMANENT : LCS_BACKEND_RETRY;
     return 1;
 }
 
@@ -181,7 +183,8 @@ int lcs_config_startup_process(lcs_config_startup_t *startup, uint64_t now_ms)
         if (timed_out) cancel_worker(startup);
         int result = -1, collected = collect_worker(startup, &result);
         if (!collected) return 0;
-        bool failed = collected < 0 || result || startup->killed || timed_out;
+        bool interrupted = collected < 0 || startup->killed || timed_out;
+        bool failed = result || interrupted;
         startup->pid = 0; startup->killed = false;
         startup->hook_worker = startup->service_worker = false;
         if (collected < 0) startup->invalid = true;
@@ -190,16 +193,23 @@ int lcs_config_startup_process(lcs_config_startup_t *startup, uint64_t now_ms)
         if (startup->phase == LCS_CONFIG_STARTUP_PRE_STOP)
         {
             startup->pre_failed = failed; /* Still remove the backend on pre-stop failure. */
+            startup->pre_result = interrupted ? LCS_BACKEND_RETRY : result;
             startup->phase = LCS_CONFIG_STARTUP_BACKEND;
         }
         else if (failed)
+        {
+            startup->backend_result = interrupted ? LCS_BACKEND_RETRY : result;
             return fail(startup, "startup backend removal or post-stop hook failed; cleanup/fencing repair required");
+        }
         else
             startup->phase = startup->phase == LCS_CONFIG_STARTUP_BACKEND ? LCS_CONFIG_STARTUP_POST_STOP : LCS_CONFIG_STARTUP_NEXT;
         if (startup->phase == LCS_CONFIG_STARTUP_NEXT)
         {
             if (startup->pre_failed)
+            {
+                startup->backend_result = startup->pre_result;
                 return fail(startup, "startup pre-stop hook failed; backend removed but cleanup requires repair");
+            }
             *cleanup_completed(startup) |= UINT32_C(1) << startup->index;
         }
         return 0;
@@ -254,14 +264,15 @@ int lcs_config_startup_process(lcs_config_startup_t *startup, uint64_t now_ms)
         if (!*path)
         {
             if (pre) startup->phase = LCS_CONFIG_STARTUP_BACKEND;
-            else if (startup->pre_failed) return fail(startup, "startup pre-stop hook failed; backend removed but cleanup requires repair");
+            else if (startup->pre_failed) { startup->backend_result = startup->pre_result; return fail(startup, "startup pre-stop hook failed; backend removed but cleanup requires repair"); }
             else { *cleanup_completed(startup) |= UINT32_C(1) << startup->index; startup->phase = LCS_CONFIG_STARTUP_NEXT; }
             return 0;
         }
         if (start_hook(startup, path, pre ? "pre-stop" : "post-stop"))
         {
             if (!pre) return fail(startup, "cannot start startup post-stop hook");
-            startup->pre_failed = true; startup->phase = LCS_CONFIG_STARTUP_BACKEND;
+            startup->pre_failed = true; startup->pre_result = LCS_BACKEND_RETRY;
+            startup->phase = LCS_CONFIG_STARTUP_BACKEND;
             return 0;
         }
     }
@@ -278,7 +289,7 @@ int lcs_config_startup_retry(lcs_config_startup_t *startup)
     if (!startup || startup->pid > 0 || startup->phase != LCS_CONFIG_STARTUP_BLOCKED || startup->closing || !bound(startup))
         return -1;
     startup->phase = LCS_CONFIG_STARTUP_PRE_STOP;
-    startup->pre_failed = false; startup->error[0] = 0;
+    startup->pre_failed = false; startup->backend_result = startup->pre_result = 0; startup->error[0] = 0;
     return 0;
 }
 

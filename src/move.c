@@ -206,7 +206,7 @@ static int move_validate_request(const void *payload, uint32_t len, int *resourc
         snprintf(message, message_len, "target node is not a full-member");
         return -LCS_DIAG_FULL_MEMBER_REQUIRED;
     }
-    if (g_state.resources[*resource_idx].disabled)
+    if (g_state.resources[*resource_idx].disabled || g_state.cfg.resources[*resource_idx].configured_disabled)
     {
         snprintf(message, message_len, "resource is administratively stopped");
         return -LCS_DIAG_RESOURCE_STOPPED;

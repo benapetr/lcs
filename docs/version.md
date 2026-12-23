@@ -543,3 +543,27 @@ Automatic first-freeze initiation also requires every member's legacy lease-voti
 readiness, so failed/incomplete startup cleanup can recover before migration.
 Explicit responders defer local freezing until physical startup cleanup is
 verified. These are local admission checks, without additional wire fields.
+
+
+## Unreleased persistent policy and typed backend outcomes
+
+Ordinary local status advances from 1004 to **1005**. Its resource disabled byte
+becomes flags: bit 0 runtime stop, bit 1 configured disable, bit 2 local permanent
+start failure, bit 3 permanent cleanup failure. The new CLI still reads released
+1004. Numeric diagnostics add 62 (`start-failed`) and 63 (`resource-disabled`).
+
+Peer protocol remains **6**, supported range 5–6. Unreleased dynamic wire-6
+state synchronization adds ownerless state 6 (`start_failed`), recorded as a
+per-source resource failure mask. It is not global disabled policy or stop proof.
+Legacy INI/wire-5 operation sends the existing stopped state, preserving released
+rolling-upgrade behavior. No compatibility decoder is needed for earlier
+unreleased dynamic wire-6 prototypes.
+
+Resource JSON schema remains 2 with optional `enabled` and `policy_revision`.
+Absent values mean enabled and zero; canonical output omits those defaults so
+existing persisted canonical snapshots retain their bytes. Policy revisions are
+validated against the predecessor and allocated successor; imported metadata is
+normalized. Backend birth identity is unchanged by policy edits. Only this
+configuration policy is persistent: failure classification, attempts, timers,
+per-node placement latches and runtime start/stop remain in memory. Application
+and peer versions stay 1.2.0 and 6 respectively.

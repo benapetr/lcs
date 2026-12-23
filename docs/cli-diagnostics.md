@@ -160,3 +160,13 @@ presentation independently. The mnemonic is stable machine-facing output.
 | 59 | `stop-failed` |
 | 60 | `request-limit` |
 | 61 | `interface-not-found` |
+| 62 | `start-failed` |
+| 63 | `resource-disabled` |
+
+Ordinary local status format **1005** keeps the resource layout and uses its
+former disabled byte as flags: bit 0 runtime stop, bit 1 persistent disable,
+bit 2 local start failure, bit 3 cleanup classified nonretryable. The CLI exposes
+`enabled`, `runtime_stopped`, `start_failed`, and `cleanup_retryable` separately.
+It also accepts released format 1004 (whose byte was only the runtime stop flag).
+`start-failed` is a runtime diagnostic; `resource-disabled` explains why a runtime
+start cannot override persistent policy and suggests `resource enable NAME`.

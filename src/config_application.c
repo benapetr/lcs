@@ -194,7 +194,7 @@ static int plan_values(const lcs_config_t *base, const lcs_config_value_t *appli
                     found = true;
             dependencies_changed = !found;
         }
-        if (dependencies_changed)
+        if (dependencies_changed || (!old->configured_disabled && next->configured_disabled))
             plan->drain |= UINT32_C(1) << old_idx;
     }
     plan->drain |= plan->cleanup;

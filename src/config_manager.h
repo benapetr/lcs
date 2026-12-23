@@ -26,6 +26,8 @@ const lcs_config_value_t *config_manager_error_target(void);
 int config_manager_has_historical_vips(char *err, size_t err_len);
 /* Also attaches a learned activation on an already frozen running node, retaining
  * its coordinator, sessions and resource fences until normal recovery admission. */
+int config_manager_retry_cleanup(const char *name);
+bool config_manager_cleanup_diagnostic(lcs_diagnostic_t *diagnostic, bool *retryable);
 void config_manager_process(int epoll_fd);
 void config_manager_stop(void);
 void config_manager_shutdown_process(void);

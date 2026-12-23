@@ -26,6 +26,7 @@ typedef struct
     uint64_t instance, deadline_ms;
     uint32_t completed, history_completed[LCS_CONFIG_APPLICATION_HISTORY];
     size_t index, snapshot;
+    int backend_result, pre_result;
     pid_t pid;
     lcs_config_startup_phase_t phase;
     bool service_worker, hook_worker, killed, closing, invalid, pre_failed, quorum_only, owner_bound;

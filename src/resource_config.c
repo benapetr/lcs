@@ -95,7 +95,7 @@ static int decode_resource(const char *name, json_t *object,
 {
     static const char *const keys[] = {
         "type", "address", "interface", "systemd_unit", "group", "home_node",
-        "priority", "depends_on", "pre_start", "post_start", "pre_stop", "post_stop", "birth_revision", NULL
+        "priority", "depends_on", "pre_start", "post_start", "pre_stop", "post_stop", "birth_revision", "enabled", "policy_revision", NULL
     };
     char type[32] = "";
     if (!name_valid(name) || !keys_valid(object, keys) ||
@@ -111,6 +111,12 @@ static int decode_resource(const char *name, json_t *object,
     }
     else if (birth)
         return -1;
+    json_t *enabled = json_object_get(object, "enabled"), *policy = json_object_get(object, "policy_revision");
+    if ((!dynamic && (enabled || policy)) || (enabled && !json_is_boolean(enabled)) ||
+        (policy && (!json_is_integer(policy) || json_integer_value(policy) < 0 || (uint64_t)json_integer_value(policy) > revision)))
+        return -1;
+    resource->configured_disabled = enabled && json_is_false(enabled);
+    resource->policy_revision = policy ? (uint64_t)json_integer_value(policy) : 0;
     snprintf(resource->name, sizeof(resource->name), "%s", name);
     resource->type = strcmp(type, "vip") == 0 ? LCS_RESOURCE_VIP :
                      strcmp(type, "service") == 0 ? LCS_RESOURCE_SERVICE : 0;
@@ -261,6 +267,10 @@ static json_t *encode_resource(const lcs_resource_config_t *resource,
         goto error;
     if (cfg->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION &&
         json_object_set_new(object, "birth_revision", json_integer((json_int_t)resource->birth_revision)))
+        goto error;
+    if (cfg->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION &&
+        ((resource->configured_disabled && json_object_set_new(object, "enabled", json_false())) ||
+         (resource->policy_revision && json_object_set_new(object, "policy_revision", json_integer((json_int_t)resource->policy_revision)))))
         goto error;
     if (put_string(object, "type", lcs_resource_type_name(resource->type)))
         goto error;
@@ -606,6 +616,16 @@ int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t curre
             if (apply_options(resource, argc - 4, argv + 4, false, err, err_len, diagnostic))
                 goto out;
         }
+        else if (!strcmp(argv[1], "enable") || !strcmp(argv[1], "disable"))
+        {
+            if (base->resource_schema_version != LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION)
+            { fail_code(diagnostic, LCS_DIAG_NOT_ACTIVATED, argv[2], NULL, NULL, err, err_len, "persistent policy requires dynamic configuration"); goto out; }
+            if (!resource || argc != 3)
+            { fail_code(diagnostic, !resource ? LCS_DIAG_UNKNOWN_RESOURCE : LCS_DIAG_INVALID_ARGUMENT_COUNT, argv[2], NULL, NULL, err, err_len, "enable/disable requires one resource name"); goto out; }
+            if (json_object_set_new(resource, "enabled", json_boolean(!strcmp(argv[1], "enable"))) ||
+                json_object_set_new(resource, "policy_revision", json_integer((json_int_t)current_revision + 1)))
+            { fail_diagnostic(diagnostic, err, err_len, "cannot set resource policy"); goto out; }
+        }
         else if (!strcmp(argv[1], "update"))
         {
             if (!resource || argc < 4)
@@ -695,6 +715,12 @@ int lcs_resource_config_import_diagnostic(const lcs_config_t *base, uint64_t cur
     int result = lcs_resource_config_decode_diagnostic(document, length, base, proposed, &source_revision, err, err_len, diagnostic);
     /* Imported revision/identity metadata describes the source only. Even an
      * exported old or future snapshot must get identities from this predecessor. */
+    if (!result)
+        for (size_t i = 0; i < proposed->resource_count; i++)
+        {
+            int old = lcs_config_resource_index(base, proposed->resources[i].name);
+            proposed->resources[i].policy_revision = old >= 0 ? base->resources[old].policy_revision : 0;
+        }
     if (!result) result = lcs_resource_config_assign_identities(base, current_revision, proposed, candidate, err, err_len);
     free(proposed); return result;
 }
@@ -751,6 +777,8 @@ int lcs_resource_config_assign_identities(const lcs_config_t *base,
         for (size_t i = 0; i < next->resource_count; i++)
         {
             int old = lcs_config_resource_index(base, next->resources[i].name);
+            if (active && (old < 0 || base->resources[old].configured_disabled != next->resources[i].configured_disabled))
+                next->resources[i].policy_revision = current_revision + 1;
             next->resources[i].birth_revision = !active ? 0 :
                 old >= 0 && lcs_config_backend_equal(&base->resources[old], &next->resources[i]) ?
                 base->resources[old].birth_revision : current_revision + 1;
@@ -793,6 +821,12 @@ int lcs_resource_config_validate_successor(const lcs_config_t *base,
         uint64_t expected = !active ? 0 :
             old >= 0 && lcs_config_backend_equal(&base->resources[old], &candidate->resources[i]) ?
             base->resources[old].birth_revision : revision;
+        uint64_t old_policy = old >= 0 ? base->resources[old].policy_revision : 0;
+        if (candidate->resources[i].policy_revision != old_policy && candidate->resources[i].policy_revision != revision)
+            return fail(err, err_len, "policy revision does not match predecessor or successor");
+        if (old >= 0 && base->resources[old].configured_disabled != candidate->resources[i].configured_disabled &&
+            candidate->resources[i].policy_revision != revision)
+            return fail(err, err_len, "changed enabled policy needs a fresh policy revision");
         if (candidate->resources[i].birth_revision != expected)
             return fail(err, err_len, "resource incarnation does not match committed predecessor");
     }

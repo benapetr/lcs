@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Petr Bena <petr@bena.rocks>
 
 #include "systemd_service.h"
+#include "backend_result.h"
 
 #include "log.h"
 #include "worker.h"
@@ -136,9 +137,13 @@ static int service_call_unit_method(const lcs_resource_config_t *res, const char
         lcs_log_warn("systemd %s failed for service %s unit=%s: %s",
                      method, res->name, res->systemd_unit,
                      err.message ? err.message : "D-Bus call failed");
+        bool absent = sd_bus_error_has_name(&err, "org.freedesktop.systemd1.NoSuchUnit");
+        bool permanent = absent || sd_bus_error_has_name(&err, "org.freedesktop.systemd1.UnitMasked") ||
+            sd_bus_error_has_name(&err, "org.freedesktop.DBus.Error.AccessDenied") ||
+            sd_bus_error_has_name(&err, "org.freedesktop.DBus.Error.InvalidArgs");
         sd_bus_error_free(&err);
         sd_bus_unref(bus);
-        return -1;
+        return absent && !wait_active ? 0 : permanent ? LCS_BACKEND_PERMANENT : LCS_BACKEND_RETRY;
     }
     (void)sd_bus_message_read(reply, "o", &job);
     lcs_log_info("systemd %s requested for service %s unit=%s job=%s",
@@ -237,18 +242,18 @@ static int systemd_service_start_sync(const lcs_resource_config_t *res)
         return 0;
     lcs_log_warn("cannot start service %s unit=%s: built without systemd D-Bus support",
                  res->name, res->systemd_unit);
-    return -1;
+    return LCS_BACKEND_PERMANENT;
 }
 
 static int systemd_service_stop_sync(const lcs_resource_config_t *res)
 {
     if (systemd_test_stop_failed())
-        return -1;
+        return LCS_BACKEND_RETRY;
     if (getenv("LCS_SYSTEMD_DRY_RUN"))
         return 0;
     lcs_log_warn("cannot stop service %s unit=%s: built without systemd D-Bus support",
                  res->name, res->systemd_unit);
-    return -1;
+    return LCS_BACKEND_PERMANENT;
 }
 
 static int systemd_service_is_active_sync(const lcs_resource_config_t *res)
@@ -257,7 +262,7 @@ static int systemd_service_is_active_sync(const lcs_resource_config_t *res)
         return 1;
     lcs_log_warn("cannot inspect service %s unit=%s: built without systemd D-Bus support",
                  res->name, res->systemd_unit);
-    return -1;
+    return LCS_BACKEND_PERMANENT;
 }
 
 #endif
@@ -299,9 +304,9 @@ static int systemd_service_spawn_worker(const lcs_resource_config_t *res, system
         systemd_worker_test_delay();
         int result = -1;
         if (action == SYSTEMD_WORKER_START)
-            result = systemd_service_start_sync(res) == 0 ? 0 : -1;
+            result = systemd_service_start_sync(res);
         else if (action == SYSTEMD_WORKER_STOP)
-            result = systemd_service_stop_sync(res) == 0 ? 0 : -1;
+            result = systemd_service_stop_sync(res);
         else
             result = systemd_service_is_active_sync(res);
 
@@ -309,7 +314,7 @@ static int systemd_service_spawn_worker(const lcs_resource_config_t *res, system
             _exit(1);
         if (result == 0)
             _exit(0);
-        _exit(2);
+        _exit(action == SYSTEMD_WORKER_CHECK ? 2 : (int)lcs_backend_exit(result) + 1);
     }
     (void)setpgid(child, child);
     *pid = child;
@@ -351,7 +356,7 @@ int lcs_systemd_service_collect(pid_t pid, int *result)
         return 1;
     }
     int code = WEXITSTATUS(status);
-    *result = code == 0 ? 0 : code == 1 ? 1 : -1;
+    *result = code == 0 ? 0 : code == 1 ? 1 : lcs_backend_from_exit((unsigned)code - 1u);
     return 1;
 }
 

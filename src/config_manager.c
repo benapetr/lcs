@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "config_manager.h"
+#include "backend_result.h"
+#include "resources.h"
 #include "config_recovery_live.h"
 #include "config_live.h"
 #include "config_peer.h"
@@ -22,7 +24,11 @@ static struct
     bool enabled, started, active, failed, stopping;
     lcs_config_recovery_phase_t logged_phase;
     lcs_config_reconcile_phase_t logged_application_phase;
-    uint64_t retry_ms, outcome_completion;
+    uint64_t retry_ms, outcome_completion, last_error_log_ms;
+    unsigned retries;
+    char stop_names[LCS_MAX_RESOURCES][LCS_NAME_MAX + 1];
+    size_t stop_count;
+    char last_error[256];
     char error[256];
 } manager;
 
@@ -177,7 +183,7 @@ static void process_application(uint64_t now)
         if (!config_manager_applying() || coordinator->phase != LCS_CONFIG_COORD_READY || coordinator->storage.pid > 0) return;
         if (!manager.application_initialized || lcs_config_reconcile_start(&manager.application))
         { fail("cannot start live configuration application"); return; }
-        manager.applying = true;
+        manager.applying = true; manager.retry_ms = 0; manager.retries = 0; manager.last_error[0] = 0;
         lcs_log_info("distributed resource application started applied=%llu committed=%llu",
             (unsigned long long)g_state.config_runtime.application.applied.revision,
             (unsigned long long)g_state.config_runtime.agreement.committed.revision);
@@ -187,13 +193,18 @@ static void process_application(uint64_t now)
     { fail(manager.application.error); return; }
     if (manager.application.phase != manager.logged_application_phase)
     {
-        if (manager.application.phase == LCS_CONFIG_RECONCILE_BLOCKED)
-            lcs_log_warn("distributed resource application blocked: %s; cleanup failures require repair and restart", manager.application.error);
+        if (manager.application.phase == LCS_CONFIG_RECONCILE_BLOCKED &&
+            (strcmp(manager.last_error, manager.application.error) || !manager.last_error_log_ms || now - manager.last_error_log_ms >= 60000))
+        {
+            lcs_log_warn("distributed resource application blocked: %s; inspect config status and repair cleanup", manager.application.error);
+            snprintf(manager.last_error, sizeof(manager.last_error), "%s", manager.application.error);
+            manager.last_error_log_ms = now;
+        }
         manager.logged_application_phase = manager.application.phase;
     }
     if (manager.application.phase == LCS_CONFIG_RECONCILE_BLOCKED && now >= manager.retry_ms)
     {
-        manager.retry_ms = now + 1000u;
+        manager.retry_ms = now + lcs_backend_backoff(&manager.retries);
         lcs_config_owner_network_t *network = &g_state.config_owners;
         /* A transport retry retains pinned local proof. Failed cleanup never
          * becomes success merely because its timer expired. */
@@ -230,6 +241,44 @@ static void attach_activation(int epoll_fd)
     lcs_log_info("chosen resource activation handed to recovery without restart; resource fences held");
 }
 
+bool config_manager_cleanup_diagnostic(lcs_diagnostic_t *diagnostic, bool *retryable)
+{
+    const lcs_config_startup_t *cleanup = manager.recovery.next_cleanup;
+    if (!manager.enabled || manager.active || manager.recovery.phase != LCS_CONFIG_RECOVERY_BLOCKED || !cleanup ||
+        cleanup->phase != LCS_CONFIG_STARTUP_BLOCKED) return false;
+    const lcs_config_t *config = cleanup->snapshot ? &cleanup->history_configs[cleanup->snapshot - 1] : cleanup->config;
+    if (!config || cleanup->index >= config->resource_count) return false;
+    lcs_diagnostic_set(diagnostic, LCS_DIAG_STOP_FAILED, config->resources[cleanup->index].name, "phase", "startup-cleanup");
+    *retryable = lcs_backend_retryable(cleanup->backend_result);
+    return true;
+}
+
+int config_manager_retry_cleanup(const char *name)
+{
+    lcs_config_startup_t *cleanup = manager.recovery.next_cleanup;
+    if (manager.enabled && manager.active && manager.applying && !manager.failed && !manager.stopping)
+    {
+        int index = lcs_config_resource_index(&g_state.cfg, name); char message[128];
+        if (index < 0 || g_state.resources[index].state != LCS_RES_STOP_FAILED ||
+            g_state.resources[index].owner_node != g_state.self_index ||
+            g_state.resources[index].owner_instance_id != g_state.instance_id) return -1;
+        return resources_set_disabled(index, true, manager.live.epoll_fd, message, sizeof(message));
+    }
+    if (!manager.enabled || manager.active || manager.failed || manager.stopping || !cleanup ||
+        manager.recovery.phase != LCS_CONFIG_RECOVERY_BLOCKED || cleanup->pid > 0) return -1;
+    const lcs_config_t *config = cleanup->snapshot ? &cleanup->history_configs[cleanup->snapshot - 1] : cleanup->config;
+    if (!config || cleanup->index >= config->resource_count || strcmp(config->resources[cleanup->index].name, name)) return -1;
+    /* The runtime table is not installed yet. Preserve administrative intent
+     * by name until admission, without contaminating its pristine-table checks. */
+    bool known = false;
+    for (size_t i = 0; i < manager.stop_count; i++)
+        if (!strcmp(manager.stop_names[i], name)) known = true;
+    if (!known && manager.stop_count < LCS_MAX_RESOURCES)
+        snprintf(manager.stop_names[manager.stop_count++], sizeof(manager.stop_names[0]), "%s", name);
+    manager.retry_ms = 0; manager.retries = 0;
+    return lcs_config_recovery_retry(&manager.recovery, lcs_now_ms());
+}
+
 void config_manager_process(int epoll_fd)
 {
     attach_activation(epoll_fd);
@@ -252,13 +301,19 @@ void config_manager_process(int epoll_fd)
     if (manager.recovery.phase == LCS_CONFIG_RECOVERY_FAILED) { fail(manager.recovery.error); return; }
     if (manager.recovery.phase != manager.logged_phase)
     {
-        if (manager.recovery.phase == LCS_CONFIG_RECOVERY_BLOCKED)
-            lcs_log_warn("distributed resource recovery blocked: %s; retrying with fresh evidence after repair", manager.recovery.error);
+        if (manager.recovery.phase == LCS_CONFIG_RECOVERY_BLOCKED &&
+            (strcmp(manager.last_error, manager.recovery.error) || !manager.last_error_log_ms || now - manager.last_error_log_ms >= 60000))
+        {
+            lcs_log_warn("distributed resource recovery blocked: %s; inspect config status; manual stop retries cleanup", manager.recovery.error);
+            snprintf(manager.last_error, sizeof(manager.last_error), "%s", manager.recovery.error);
+            manager.last_error_log_ms = now;
+        }
         manager.logged_phase = manager.recovery.phase;
     }
-    if (manager.recovery.phase == LCS_CONFIG_RECOVERY_BLOCKED && now >= manager.retry_ms)
+    if (manager.recovery.phase == LCS_CONFIG_RECOVERY_BLOCKED && now >= manager.retry_ms &&
+        (!manager.recovery.next_cleanup || lcs_backend_retryable(manager.recovery.next_cleanup->backend_result)))
     {
-        manager.retry_ms = now + 1000u;
+        manager.retry_ms = now + lcs_backend_backoff(&manager.retries);
         (void)lcs_config_recovery_retry(&manager.recovery, now);
     }
     else if (manager.recovery.phase == LCS_CONFIG_RECOVERY_READY)
@@ -276,6 +331,13 @@ void config_manager_process(int epoll_fd)
     {
         if (record_admission(false) != 1) return;
         manager.active = true;
+        for (size_t i = 0; i < manager.stop_count; i++)
+        {
+            int index = lcs_config_resource_index(&g_state.cfg, manager.stop_names[i]);
+            char message[128];
+            if (index >= 0) (void)resources_set_disabled(index, true, epoll_fd, message, sizeof(message));
+        }
+        manager.stop_count = 0;
         lcs_log_info("distributed resource recovery admitted revision=%llu; normal lease placement enabled",
             (unsigned long long)runtime->application.applied.revision);
         if (lcs_config_recovery_close(&manager.recovery)) { fail("cannot release completed recovery controller"); return; }

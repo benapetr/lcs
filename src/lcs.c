@@ -42,7 +42,7 @@ static const char *node_color(uint8_t state)
 
 static const char *resource_color(uint8_t state, bool disabled)
 {
-    if (state == LCS_RES_CONFLICT || state == LCS_RES_STOP_FAILED)
+    if (state == LCS_RES_CONFLICT || state == LCS_RES_STOP_FAILED || state == LCS_RES_START_FAILED)
         return color(COLOR_RED);
     if (disabled || state == LCS_RES_STARTING || state == LCS_RES_STOPPING)
         return color(COLOR_YELLOW);
@@ -66,6 +66,7 @@ static void usage(FILE *out)
     fprintf(out, "       lcs [-s SOCKET|--socket SOCKET] [--json] resource stop RESOURCE\n");
     fprintf(out, "       lcs [-s SOCKET|--socket SOCKET] [--json] resource clear-conflict RESOURCE\n");
     fprintf(out, "       lcs [--json] [--request-id ID] [--expected-revision N] [--expected-digest SHA256] resource create NAME vip|service key=value...\n");
+    fprintf(out, "       lcs [OPTIONS] resource enable|disable NAME (persistent dynamic policy)\n");
     fprintf(out, "       lcs [OPTIONS] resource update NAME key=value... | resource delete NAME\n");
     fprintf(out, "       lcs [OPTIONS] resource group create|update|add|remove|delete GROUP [options|resources]\n");
     fprintf(out, "\nColors are enabled on terminals. Use --no-colors to disable them.\n");
@@ -212,6 +213,8 @@ static const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_MOVE_COMPLETED: return "move completed";
         case LCS_DIAG_CONFLICT_CLEARED: return "conflict cleared";
         case LCS_DIAG_RESOURCE_CONFLICT: return "resource ownership or address conflict; inspect daemon logs before clearing it";
+        case LCS_DIAG_START_FAILED: return "resource start failed permanently on this node; repair the cause and run resource start to retry";
+        case LCS_DIAG_CONFIG_DISABLED: return "resource is persistently disabled; use resource enable before requesting start";
         case LCS_DIAG_STOP_FAILED: return "resource stop failed; retry stop or fence node before starting; inspect daemon logs";
         case LCS_DIAG_REQUEST_LIMIT: return "definition request exceeds the argument or message size limit; shorten option values or use config import for a full catalog";
         default: return "unrecognized server error code; inspect daemon logs";
@@ -222,6 +225,8 @@ static const char *diagnostic_example(const lcs_diagnostic_t *diagnostic)
     if (diagnostic->code == LCS_DIAG_INVALID_ARGUMENT_COUNT && !strcmp(diagnostic->field, "command"))
     {
         const char *command = diagnostic->value;
+        if (!strcmp(command, "resource enable")) return "lcs resource enable myvip";
+        if (!strcmp(command, "resource disable")) return "lcs resource disable myvip";
         if (!strcmp(command, "resource update")) return "lcs resource update myvip priority=10";
         if (!strcmp(command, "resource delete") || !strcmp(command, "resource remove")) return "lcs resource delete myvip";
         if (!strcmp(command, "resource group update")) return "lcs resource group update mygroup type=keep-together mode=best-effort";
@@ -233,6 +238,10 @@ static const char *diagnostic_example(const lcs_diagnostic_t *diagnostic)
     switch (diagnostic->code) {
         case LCS_DIAG_INTERFACE_NOT_FOUND:
             return "ip -br link";
+        case LCS_DIAG_CONFIG_DISABLED:
+            return "lcs resource enable myvip";
+        case LCS_DIAG_START_FAILED:
+            return "lcs resource start myvip";
         case LCS_DIAG_INVALID_ADDRESS:
         case LCS_DIAG_INVALID_INTERFACE:
         case LCS_DIAG_INVALID_RESOURCE_TYPE:
@@ -343,7 +352,7 @@ typedef struct
     uint16_t diagnostic_code;
     uint32_t priority;
     uint8_t home_blocked;
-    uint8_t disabled;
+    uint8_t disabled, runtime_stopped, configured_disabled, start_failed, cleanup_retryable;
 } status_resource_t;
 
 typedef struct
@@ -452,9 +461,11 @@ static void print_status_json(const status_snapshot_t *status)
             json_string(stdout, resource->home_node);
             printf(",\"home_blocked\":%s", resource->home_blocked ? "true" : "false");
         }
-        printf(",\"disabled\":%s", resource->disabled ? "true" : "false");
+        printf(",\"start_failed\":%s,\"cleanup_retryable\":%s", resource->start_failed ? "true" : "false", resource->cleanup_retryable ? "true" : "false");
+        printf(",\"disabled\":%s,\"enabled\":%s,\"runtime_stopped\":%s", resource->disabled ? "true" : "false",
+            resource->configured_disabled ? "false" : "true", resource->runtime_stopped ? "true" : "false");
         if ((resource->state == LCS_RES_CONFLICT ||
-             resource->state == LCS_RES_STOP_FAILED) && *resource->reason)
+             resource->state == LCS_RES_STOP_FAILED || resource->state == LCS_RES_START_FAILED) && *resource->reason)
         {
             printf(",\"reason\":");
             json_string(stdout, resource->reason);
@@ -551,7 +562,12 @@ static int fetch_status(const char *socket_path, status_snapshot_t *status)
     for (size_t i = 0; i < status->resource_count; i++)
     {
         status_resource_t *resource = &status->resources[i];
-        resource->diagnostic_code = !strcmp(resource->reason, "resource-conflict") ? LCS_DIAG_RESOURCE_CONFLICT :
+        resource->start_failed = (resource->disabled & 4u) != 0;
+        resource->cleanup_retryable = (resource->disabled & 8u) == 0;
+        resource->runtime_stopped = resource->disabled & 1u;
+        resource->configured_disabled = (resource->disabled & 2u) != 0;
+        resource->disabled = resource->runtime_stopped || resource->configured_disabled;
+        resource->diagnostic_code = resource->start_failed && resource->owner_node == UINT16_MAX ? LCS_DIAG_START_FAILED : !strcmp(resource->reason, "resource-conflict") ? LCS_DIAG_RESOURCE_CONFLICT :
             !strcmp(resource->reason, "stop-failed") ? LCS_DIAG_STOP_FAILED : LCS_DIAG_OK;
         if (resource->diagnostic_code)
             snprintf(resource->reason, sizeof(resource->reason), "%s", diagnostic_message(resource->diagnostic_code));
@@ -623,11 +639,15 @@ static int cmd_status(const char *socket_path, bool json_output)
             printf(" home=%s%s", resource->home_node, resource->home_blocked ? " blocked=yes" : "");
         if (resource->disabled)
             printf(" %sdisabled=yes%s", color(COLOR_YELLOW), color(COLOR_RESET));
+        if (resource->configured_disabled)
+            printf(" enabled=no");
+        if (resource->runtime_stopped)
+            printf(" runtime_stopped=yes");
         printf("\n");
 
-        if ((resource->state == LCS_RES_CONFLICT || resource->state == LCS_RES_STOP_FAILED) && *resource->reason)
+        if ((resource->state == LCS_RES_CONFLICT || resource->state == LCS_RES_STOP_FAILED || resource->state == LCS_RES_START_FAILED) && *resource->reason)
             printf("    %s%s: %s%s\n", color(COLOR_RED),
-                   resource->state == LCS_RES_CONFLICT ? "conflict" : "stop_failed",
+                   lcs_resource_state_name(resource->state),
                    resource->reason, color(COLOR_RESET));
     }
     return 0;
@@ -679,7 +699,9 @@ static int cmd_resource_list(const char *socket_path, bool json_output)
                 printf(",\"systemd_unit\":");
                 json_string(stdout, resource->systemd_unit);
             }
-            printf(",\"disabled\":%s", resource->disabled ? "true" : "false");
+            printf(",\"start_failed\":%s,\"cleanup_retryable\":%s", resource->start_failed ? "true" : "false", resource->cleanup_retryable ? "true" : "false");
+            printf(",\"disabled\":%s,\"enabled\":%s,\"runtime_stopped\":%s", resource->disabled ? "true" : "false",
+                resource->configured_disabled ? "false" : "true", resource->runtime_stopped ? "true" : "false");
             if (*resource->group)
             {
                 printf(",\"group\":");
@@ -693,7 +715,7 @@ static int cmd_resource_list(const char *socket_path, bool json_output)
                 printf(",\"home_blocked\":%s", resource->home_blocked ? "true" : "false");
             }
             if ((resource->state == LCS_RES_CONFLICT ||
-                 resource->state == LCS_RES_STOP_FAILED) && *resource->reason)
+                 resource->state == LCS_RES_STOP_FAILED || resource->state == LCS_RES_START_FAILED) && *resource->reason)
             {
                 printf(",\"reason\":");
                 json_string(stdout, resource->reason);
@@ -726,11 +748,15 @@ static int cmd_resource_list(const char *socket_path, bool json_output)
             printf(" unit=%s", resource->systemd_unit);
         if (resource->disabled)
             printf(" %sdisabled=yes%s", color(COLOR_YELLOW), color(COLOR_RESET));
+        if (resource->configured_disabled)
+            printf(" enabled=no");
+        if (resource->runtime_stopped)
+            printf(" runtime_stopped=yes");
         if (*resource->group)
             printf(" group=%s priority=%u", resource->group, resource->priority);
         if (*resource->home_node)
             printf(" home=%s%s", resource->home_node, resource->home_blocked ? " home_blocked=yes" : "");
-        if ((resource->state == LCS_RES_CONFLICT || resource->state == LCS_RES_STOP_FAILED) && *resource->reason)
+        if ((resource->state == LCS_RES_CONFLICT || resource->state == LCS_RES_STOP_FAILED || resource->state == LCS_RES_START_FAILED) && *resource->reason)
             printf(" reason=\"%s\"", resource->reason);
         printf("\n");
     }
@@ -1342,7 +1368,7 @@ static int cmd_definition_mutation(const char *socket_path, int argc, char **arg
         int minimum = 3, maximum = LCS_CONFIG_MUTATION_ARG_MAX;
         if (argc >= 2 && !strcmp(argv[1], "create")) minimum = 4;
         else if (argc >= 2 && !strcmp(argv[1], "update")) minimum = 4;
-        else if (argc >= 2 && (!strcmp(argv[1], "delete") || !strcmp(argv[1], "remove"))) maximum = 3;
+        else if (argc >= 2 && (!strcmp(argv[1], "delete") || !strcmp(argv[1], "remove") || !strcmp(argv[1], "enable") || !strcmp(argv[1], "disable"))) maximum = 3;
         else if (argc >= 2 && !strcmp(argv[1], "group"))
         {
             minimum = 4;
@@ -1614,7 +1640,7 @@ int main(int argc, char **argv)
     const char *cmd = argv[optind++];
     bool definition_mutation = !strcmp(cmd, "resource") && optind < argc &&
         (!strcmp(argv[optind], "create") || !strcmp(argv[optind], "update") || !strcmp(argv[optind], "delete") ||
-         !strcmp(argv[optind], "remove") || !strcmp(argv[optind], "group"));
+         !strcmp(argv[optind], "remove") || !strcmp(argv[optind], "enable") || !strcmp(argv[optind], "disable") || !strcmp(argv[optind], "group"));
     if (definition_mutation)
     {
         if (config_path) { fprintf(stderr, "lcs: --config is only supported for config validate\n"); return 2; }

@@ -146,7 +146,7 @@ int cluster_encode_state(unsigned char *payload, size_t cap, size_t *len)
         if (lcs_buf_put_u16(&w, (uint16_t)i) != 0 ||
             lcs_buf_put_u16(&w, owner) != 0 ||
             lcs_buf_put_u64(&w, res->owner_instance_id) != 0 ||
-            lcs_buf_put_u8(&w, (uint8_t)res->state) != 0 ||
+            lcs_buf_put_u8(&w, (uint8_t)(g_state.resource_generation_enabled && res->start_failed && res->owner_node < 0 ? LCS_RES_START_FAILED : res->state)) != 0 ||
             lcs_buf_put_u64(&w, res->epoch) != 0 ||
             lcs_buf_put_u64(&w, res->lease_id) != 0 ||
             lcs_buf_put_u64(&w, res->lease_deadline_ms > lcs_now_ms() ?
@@ -221,6 +221,9 @@ static const char *cluster_validate_state_entry(const cluster_state_entry_t *ent
             if (entry->lease_id == 0)
                 return "active or transitioning resource has no lease ID";
             break;
+        case LCS_RES_START_FAILED:
+            if (!g_state.resource_generation_enabled) return "start_failed requires dynamic wire-6 authority";
+            __attribute__((fallthrough));
         case LCS_RES_STOPPED:
         case LCS_RES_CONFLICT:
             if (has_owner || entry->owner_instance_id != 0 || entry->lease_id != 0 || entry->remaining_ms != 0)
@@ -292,7 +295,14 @@ int cluster_apply_state(const void *payload, size_t len, int source_node_idx)
 
     for (size_t id = 0; id < g_state.cfg.resource_count; id++)
     {
-        const cluster_state_entry_t *entry = &incoming[id];
+        cluster_state_entry_t *entry = &incoming[id];
+        if (source_node_idx >= 0)
+        {
+            uint32_t mask = UINT32_C(1) << id;
+            if (entry->state == LCS_RES_START_FAILED) g_state.peers[source_node_idx].start_failed_mask |= mask;
+            else g_state.peers[source_node_idx].start_failed_mask &= ~mask;
+        }
+        if (entry->state == LCS_RES_START_FAILED) entry->state = LCS_RES_STOPPED;
         resource_runtime_t *res = &g_state.resources[id];
         if (entry->home_generation > res->home_generation)
         {

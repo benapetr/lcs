@@ -25,7 +25,8 @@ bool lcs_config_backend_equal(const lcs_resource_config_t *a, const lcs_resource
 
 static bool resource_config_equal(const lcs_resource_config_t *a, const lcs_resource_config_t *b)
 {
-    if (a->type != b->type || !same_string(a->name, b->name) ||
+    if (a->type != b->type || a->configured_disabled != b->configured_disabled ||
+        a->policy_revision != b->policy_revision || !same_string(a->name, b->name) ||
         !same_string(a->group_name, b->group_name) ||
         !same_string(a->home_node_name, b->home_node_name) ||
         !same_string(a->systemd_unit, b->systemd_unit) ||

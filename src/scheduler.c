@@ -84,6 +84,7 @@ void scheduler_exec_subsystems(const scheduler_t *sched)
     }
     resources_process_vip_operations(sched->epoll_fd);
     resources_process_service_operations(sched->epoll_fd);
+    resources_retry_failed_stops(sched->epoll_fd);
     resources_progress_handoffs(sched->epoll_fd);
     resources_progress_startup_cleanup(sched->epoll_fd);
     handshake_expire(sched->epoll_fd);

@@ -9,7 +9,7 @@ python3 - "$LCS" "$TEST_TMP" <<'PY'
 import json,subprocess,sys
 cli,directory=sys.argv[1:]
 for args in (['create'], ['create','test'], ['update'], ['delete'],
-             ['delete','a','b'], ['group'], ['group','update','g'], ['group','add','g']):
+             ['delete','a','b'], ['enable'], ['disable'], ['enable','a','b'], ['group'], ['group','update','g'], ['group','add','g']):
     p=subprocess.run([cli,'-s',directory+'/absent.sock','--json','resource']+args,capture_output=True,text=True)
     assert p.returncode==2 and not p.stderr,(args,p)
     result=json.loads(p.stdout)

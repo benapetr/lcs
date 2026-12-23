@@ -11,6 +11,7 @@
 #include "config_request_status_protocol.h"
 #include "config_mutation_protocol.h"
 #include "config_mutation_diagnostic.h"
+#include "backend_result.h"
 #include "log.h"
 #include "move.h"
 #include "peer.h"
@@ -179,8 +180,11 @@ static void cli_server_queue_status(int epoll_fd, int slot_idx, uint32_t seq)
             return;
         }
     }
+    lcs_diagnostic_t cleanup_diagnostic = {0}; bool cleanup_retryable = false;
+    bool cleanup_blocked = config_manager_cleanup_diagnostic(&cleanup_diagnostic, &cleanup_retryable);
     for (size_t i = 0; i < g_state.cfg.resource_count; i++)
     {
+        bool startup_failed = cleanup_blocked && !strcmp(cleanup_diagnostic.subject, g_state.cfg.resources[i].name);
         uint16_t owner = g_state.resources[i].owner_node < 0 ?
                          UINT16_MAX : (uint16_t)g_state.resources[i].owner_node;
         const char *group = g_state.cfg.resources[i].group_idx >= 0 ?
@@ -191,7 +195,7 @@ static void cli_server_queue_status(int epoll_fd, int slot_idx, uint32_t seq)
         if (lcs_encode_status_resource(&w, (uint16_t)i, owner,
                                   g_state.resources[i].epoch,
                                   g_state.resources[i].lease_id,
-                                  (uint8_t)g_state.resources[i].state,
+                                  (uint8_t)(startup_failed ? LCS_RES_STOP_FAILED : g_state.resources[i].start_failed && g_state.resources[i].owner_node < 0 ? LCS_RES_START_FAILED : g_state.resources[i].state),
                                   g_state.cfg.resources[i].name,
                                   g_state.cfg.resources[i].address,
                                   g_state.cfg.resources[i].interface,
@@ -201,9 +205,10 @@ static void cli_server_queue_status(int epoll_fd, int slot_idx, uint32_t seq)
                                   type,
                                   g_state.cfg.resources[i].systemd_unit,
                                   g_state.resources[i].home_blocked ? 1 : 0,
-                                  g_state.resources[i].disabled ? 1 : 0,
+                                  (g_state.resources[i].disabled ? 1 : 0) | (g_state.cfg.resources[i].configured_disabled ? 2 : 0) |
+                                  (g_state.resources[i].start_failed ? 4 : 0) | (!lcs_backend_retryable(g_state.resources[i].cleanup_result) || (startup_failed && !cleanup_retryable) ? 8 : 0),
                                   g_state.resources[i].state == LCS_RES_CONFLICT ? "resource-conflict" :
-                                  g_state.resources[i].state == LCS_RES_STOP_FAILED ? "stop-failed" : "") != 0)
+                                  g_state.resources[i].state == LCS_RES_STOP_FAILED || startup_failed ? "stop-failed" : "") != 0)
         {
             cli_server_queue_error(epoll_fd, slot_idx, seq, LCS_DIAG_OPERATION_FAILED, "failed to encode status resource");
             return;
@@ -293,20 +298,25 @@ static void cli_server_queue_resource_control(int epoll_fd, int slot_idx, uint16
     int32_t status = -1;
     uint16_t code = LCS_DIAG_INVALID_REQUEST;
     char message[128] = "";
-    if (lcs_decode_resource_req(payload, len, resource_name, sizeof(resource_name)) != 0)
+    bool valid = lcs_decode_resource_req(payload, len, resource_name, sizeof(resource_name)) == 0;
+    int resource_idx = valid ? lcs_config_resource_index(&g_state.cfg, resource_name) : -1;
+    bool local_cleanup = disabled && resource_idx >= 0 &&
+        g_state.resources[resource_idx].state == LCS_RES_STOP_FAILED &&
+        g_state.resources[resource_idx].owner_node == g_state.self_index &&
+        g_state.resources[resource_idx].owner_instance_id == g_state.instance_id;
+    if (!valid)
     {
         snprintf(message, sizeof(message), "invalid resource request");
     } else if (!disabled && config_reload_in_progress())
     {
         code = LCS_DIAG_DEFINITIONS_FENCED;
         snprintf(message, sizeof(message), "cluster configuration reload is in progress");
-    } else if (!cluster_has_quorum())
+    } else if (!cluster_has_quorum() && !local_cleanup)
     {
         code = LCS_DIAG_NO_QUORUM;
         snprintf(message, sizeof(message), "majority quorum is not available");
     } else
     {
-        int resource_idx = lcs_config_resource_index(&g_state.cfg, resource_name);
         if (resource_idx < 0)
         {
             code = LCS_DIAG_UNKNOWN_RESOURCE;
@@ -315,7 +325,8 @@ static void cli_server_queue_resource_control(int epoll_fd, int slot_idx, uint16
         {
             status = 0;
             code = LCS_DIAG_OK;
-        } else code = g_state.config_application_fenced ? LCS_DIAG_DEFINITIONS_FENCED :
+        } else code = !disabled && g_state.cfg.resources[resource_idx].configured_disabled ? LCS_DIAG_CONFIG_DISABLED :
+            g_state.config_application_fenced ? LCS_DIAG_DEFINITIONS_FENCED :
             g_state.resources[resource_idx].state == LCS_RES_STOP_FAILED ? LCS_DIAG_STOP_FAILED : LCS_DIAG_OPERATION_FAILED;
     }
     cli_server_queue_simple_response(epoll_fd, slot_idx, resp_type, seq, status, code, message);
@@ -409,6 +420,8 @@ static void cli_server_queue_config_status(int epoll_fd, int slot_idx, uint32_t 
                 lcs_diagnostic_set(&view.diagnostic, LCS_DIAG_STOP_FAILED, g_state.cfg.resources[i].name, NULL, NULL);
                 break;
             }
+    bool retryable = false;
+    (void)config_manager_cleanup_diagnostic(&view.diagnostic, &retryable);
     view.dynamic_commands = view.admitted && cli_server_definitions_enabled();
     if (lcs_config_status_view_encode(&view, payload, sizeof(payload), &encoded))
     {
@@ -485,7 +498,7 @@ static int cli_server_validate_interfaces(const lcs_config_t *before, const lcs_
     for (size_t i = 0; i < candidate->resource_count; i++)
     {
         const lcs_resource_config_t *resource = &candidate->resources[i];
-        if (resource->type != LCS_RESOURCE_VIP) continue;
+        if (resource->type != LCS_RESOURCE_VIP || resource->configured_disabled) continue;
         int previous = lcs_config_resource_index(before, resource->name);
         if (previous >= 0 && before->resources[previous].type == LCS_RESOURCE_VIP &&
             !strcmp(before->resources[previous].interface, resource->interface) &&
@@ -668,6 +681,15 @@ static int cli_server_process_frame(int epoll_fd, int slot_idx, const lcs_frame_
     if (hdr->type == LCS_MSG_CONFIG_IMPORT_BEGIN || hdr->type == LCS_MSG_CONFIG_IMPORT_CHUNK)
         return cli_server_import(epoll_fd, slot_idx, hdr, payload);
     if (hdr->type == LCS_MSG_CONFIG_MUTATION_REQ) return cli_server_mutation(epoll_fd, slot_idx, hdr, payload, NULL, 0);
+    if (hdr->type == LCS_MSG_RESOURCE_STOP_REQ && (config_manager_recovering() || config_manager_applying()))
+    {
+        char name[LCS_NAME_MAX + 1];
+        int result = lcs_decode_resource_req(payload, hdr->length, name, sizeof(name)) || config_manager_retry_cleanup(name);
+        cli_server_queue_simple_response(epoll_fd, slot_idx, LCS_MSG_RESOURCE_STOP_RESP, hdr->seq,
+            result ? -1 : 0, result ? LCS_DIAG_DEFINITIONS_FENCED : LCS_DIAG_OK,
+            result ? "no matching retryable cleanup request" : "startup cleanup retry requested");
+        client->close_after_flush = true; return 0;
+    }
     if ((g_state.config_runtime.requires_recovery || config_manager_applying() ||
          (g_state.resource_generation_enabled && g_state.config_application_remapping)) &&
         hdr->type != LCS_MSG_STATUS_REQ && hdr->type != LCS_MSG_CONFIG_STATUS_REQ && hdr->type != LCS_MSG_CONFIG_EXPORT_REQ &&
