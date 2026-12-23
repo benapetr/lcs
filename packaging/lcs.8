@@ -142,8 +142,8 @@ and prepared/matching member counts, including quorum-only members. Wire-5 and
 offline peers have unknown metadata. These observations are diagnostic only;
 metadata can initiate durable locking, while explicit receipts and majority
 agreement still authorize activation. For JSON catalogs,
-also report local committed/applied/pending revisions and digests, recovery state,
-admission and blocked errors. Absent pending work and errors are JSON null.
+also report the cluster UUID, local committed/applied/pending revisions and digests,
+recovery state, admission and blocked errors. Absent pending work and errors are JSON null.
 Admission does not imply current quorum or resource ownership. Supports
 .BR \-\-json .
 A durable pre-initialization freeze reports application_state frozen, INI

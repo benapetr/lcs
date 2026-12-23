@@ -291,6 +291,11 @@ Use ordinary `lcs status` for current quorum/ownership. These diagnostics are
 in-memory observations of validated durable state, without reading or changing
 files. Definition submissions separately report their local client outcome.
 
+`cluster_uuid` is the converted cluster's identity, or `null` before this member
+installs dynamic definitions. Members exchange it in the same metadata after HELLO.
+A peer reporting a different UUID is refused even when cluster name, node names and
+secret match, and the daemon logs both values.
+
 `dynamic_commands` reports local full-member admission/history capability.
 `activation_ready` remains false: it does not expose activation authorization,
 and prepared-peer counts never prove it.
@@ -430,6 +435,14 @@ integer `birth_revision` on every resource. It ranges from zero to the snapshot
 revision. Schema-2 snapshots require a positive revision. Bootstrap incarnations
 have birth zero; activation changes only schema/authority metadata and must
 preserve the complete resource/group definitions, including explicit defaults.
+
+Schema 2 also requires `cluster_uuid`, a random version 4 UUID in canonical
+lowercase form. The member proposing conversion creates it, and the majority
+decision selects one value for every member. Later revisions and checkpoints must
+carry the same UUID; one naming another cluster is rejected. Schema 1 rejects the
+field. Import keeps the receiving cluster's UUID and ignores the source document's.
+Nodes still on INI authority, including every wire-5 release, have no UUID and are
+identified by cluster name and node list as before.
 
 Subsequent creation, or changing a resource type, VIP address/interface or service
 unit, assigns the new committed revision as birth. Edits to hooks, dependencies,

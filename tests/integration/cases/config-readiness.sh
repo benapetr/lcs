@@ -77,8 +77,8 @@ with socket.socket() as listener:
             sock, local_instance = establish(listener, 6)
             with sock:
                 status = receive_type(sock, 30)
-                assert len(status) == 141 and status[:2] == b"\0\1"
-                digests = status[11:]
+                assert len(status) == 178 and status[:2] == b"\0\1" and status[141:] == b"\0" * 37
+                digests = status[11:141]
                 def query(attempt, requester=INSTANCE, values=digests):
                     return struct.pack("!HBQQQB", 1, 1, requester, attempt, 0, 0) + values
                 for attempt in (1, 2):

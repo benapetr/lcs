@@ -16,7 +16,7 @@ import json,sys
 s=json.load(sys.stdin)
 assert s["matching_members"] == int(sys.argv[1])
 assert s["dynamic_commands"] is False and s["activation_ready"] is False
-assert s["authority"] == "ini" and s["configured_members"] == 3
+assert s["authority"] == "ini" and s["configured_members"] == 3 and s["cluster_uuid"] is None
 ' "$expected" 2>/dev/null || return 1
     "$LCS" -s "$(node_socket node1)" --json status | python3 -c '
 import json,sys
@@ -117,6 +117,10 @@ for node in node1 node2 node3; do
     wait_until 45 "$node automatic migration after final upgrade" activated_status "$node"
     wait_for_quorum "$node"
 done
+uuids="$(for node in node1 node2 node3; do
+    "$LCS" -s "$(node_socket "$node")" --json config status | python3 -c 'import json,sys,uuid; u=json.load(sys.stdin)["cluster_uuid"]; assert uuid.UUID(u).version==4; print(u)'
+done | sort -u)"
+[[ "$(wc -l <<<"$uuids")" == 1 ]] || die "members disagree about the cluster UUID: $uuids"
 wait_for_owner node1 node1
 assert_no_vip_ops_in_log node3
 if grep -Eq 'unsupported peer message|message requires a newer negotiated protocol|protocol error' "$TEST_TMP"/logs/*.log; then

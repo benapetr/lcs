@@ -20,6 +20,7 @@ base = {'schema_version': 1, 'revision': 0, 'cluster': 'integration',
             'app': {'type': 'service', 'systemd_unit': 'app.service', 'group': 'web', 'depends_on': ['public']}}}
 good = root/'resources.json'; good.write_text(json.dumps(base))
 dynamic = copy.deepcopy(base); dynamic['schema_version'] = 2; dynamic['revision'] = 7
+dynamic['cluster_uuid'] = '3f2b8c1e-5d47-4a90-9c6e-0b1d2e3f4a5b'
 for resource in dynamic['resources'].values(): resource['birth_revision'] = 3
 active = root/'dynamic.json'; active.write_text(json.dumps(dynamic))
 def run(path, valid, data=None, context=config):
@@ -47,6 +48,9 @@ candidate = copy.deepcopy(base); candidate['resources']['app']['depends_on'] = [
 candidate = copy.deepcopy(base); candidate['resources']['public']['depends_on'] = ['app']; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(base); candidate['groups'] = {}; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(dynamic); candidate['resources']['app']['birth_revision'] = 8; invalid.append(json.dumps(candidate).encode())
+candidate = copy.deepcopy(dynamic); del candidate['cluster_uuid']; invalid.append(json.dumps(candidate).encode())
+candidate = copy.deepcopy(dynamic); candidate['cluster_uuid'] = candidate['cluster_uuid'].upper(); invalid.append(json.dumps(candidate).encode())
+candidate = copy.deepcopy(base); candidate['cluster_uuid'] = dynamic['cluster_uuid']; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(base); candidate['resources']['public']['secret'] = 'unknown'; invalid.append(json.dumps(candidate).encode())
 invalid += [b'', b'{', good.read_bytes().replace(b'"revision": 0', b'"revision": 0, "revision": 1'),
             good.read_bytes()+b' trailing', good.read_bytes()+b'\0', b'\xff']

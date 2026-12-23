@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "resource_config.h"
+#include "util.h"
 
 #include <assert.h>
 #include <jansson.h>
@@ -173,6 +174,52 @@ static void test_incarnations(void)
     assert(lcs_resource_config_assign_identities(&active, LCS_RESOURCE_REVISION_MAX,
                                                  &active, &next, err, sizeof(err)) == -1);
     assert(memcmp(&active, &next, sizeof(active)) == 0);
+}
+
+static void test_cluster_uuid(void)
+{
+    static lcs_config_t active, other, next, proposed;
+    char err[256], uuid[LCS_UUID_SIZE], *document; size_t length; uint64_t revision;
+    load_base();
+    assert(!*base.cluster_uuid);
+    assert(!lcs_random_uuid(uuid, sizeof(uuid)) && lcs_valid_uuid(uuid) && lcs_random_uuid(uuid, sizeof(uuid) - 1) < 0);
+    const char *const invalid[] = {"", "3f2b8c1e-5d47-4a90-9c6e-0b1d2e3f4a5", "3f2b8c1e-5d47-4a90-9c6e-0b1d2e3f4a5b0",
+        "3F2b8c1e-5d47-4a90-9c6e-0b1d2e3f4a5b", "3f2b8c1e-5d47-1a90-9c6e-0b1d2e3f4a5b", "3f2b8c1e-5d47-4a90-7c6e-0b1d2e3f4a5b",
+        "3f2b8c1e05d47-4a90-9c6e-0b1d2e3f4a5b", "3f2b8c1e-5d47-4a90-9c6e-0b1d2e3f4a5g"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++) assert(!lcs_valid_uuid(invalid[i]));
+    assert(!lcs_valid_uuid(NULL));
+
+    /* Every conversion proposal creates its own identity; agreement picks one. */
+    assert(!lcs_resource_config_assign_identities(&base, 0, &base, &active, err, sizeof(err)));
+    assert(!lcs_resource_config_assign_identities(&base, 0, &base, &other, err, sizeof(err)));
+    assert(lcs_valid_uuid(active.cluster_uuid) && lcs_valid_uuid(other.cluster_uuid) && strcmp(active.cluster_uuid, other.cluster_uuid));
+    proposed = base; strcpy(proposed.cluster_uuid, uuid);
+    assert(!lcs_resource_config_assign_identities(&base, 0, &proposed, &next, err, sizeof(err)) && !strcmp(next.cluster_uuid, uuid));
+    strcpy(proposed.cluster_uuid, "invalid");
+    assert(lcs_resource_config_assign_identities(&base, 0, &proposed, &next, err, sizeof(err)) < 0);
+
+    /* It survives the document, edits and imports, and no successor may change it. */
+    assert(!lcs_resource_config_encode(&active, 1, &document, &length, err, sizeof(err)));
+    assert(!lcs_resource_config_decode(document, length, &base, &next, &revision, err, sizeof(err)));
+    assert(!strcmp(next.cluster_uuid, active.cluster_uuid)); free(document);
+    const char *edit[] = {"resource", "update", "public", "priority=77"};
+    assert(!lcs_resource_config_edit(&active, 1, 1, 4, edit, &next, err, sizeof(err)) && !strcmp(next.cluster_uuid, active.cluster_uuid));
+    assert(!lcs_resource_config_validate_successor(&active, 1, &next, 2, err, sizeof(err)));
+    strcpy(next.cluster_uuid, other.cluster_uuid);
+    assert(lcs_resource_config_validate_successor(&active, 1, &next, 2, err, sizeof(err)) < 0 && strstr(err, "UUID"));
+    next.cluster_uuid[0] = 0;
+    assert(lcs_resource_config_validate_successor(&active, 1, &next, 2, err, sizeof(err)) < 0);
+    assert(lcs_resource_config_encode(&next, 2, &document, &length, err, sizeof(err)) < 0);
+    assert(!lcs_resource_config_encode(&other, 1, &document, &length, err, sizeof(err)));
+    assert(!lcs_resource_config_import(&active, 1, 1, document, length, &next, err, sizeof(err)));
+    assert(!strcmp(next.cluster_uuid, active.cluster_uuid)); free(document);
+
+    /* Required in dynamic documents, forbidden in bootstrap ones. */
+    json_error_t parse; assert(!lcs_resource_config_encode(&active, 1, &document, &length, err, sizeof(err)));
+    json_t *root = json_loads(document, 0, &parse); free(document);
+    json_object_del(root, "cluster_uuid"); rejected(root);
+    root = snapshot(); assert(!json_object_get(root, "cluster_uuid"));
+    json_object_set_new(root, "cluster_uuid", json_string(uuid)); rejected(root);
 }
 
 static void test_import(void)
@@ -420,6 +467,7 @@ int main(void)
     test_enable_policy();
     test_typed_validation();
     test_incarnations();
+    test_cluster_uuid();
     test_import();
     puts("resource JSON unit tests passed");
     return 0;

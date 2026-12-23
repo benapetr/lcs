@@ -180,7 +180,7 @@ int lcs_resource_config_decode_diagnostic(const char *document, size_t length,
 {
     lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_DEFINITION, NULL, NULL, NULL);
     static const char *const keys[] = {
-        "schema_version", "cluster", "revision", "groups", "resources", NULL
+        "schema_version", "cluster", "cluster_uuid", "revision", "groups", "resources", NULL
     };
     if (!document || !length || length > LCS_RESOURCE_DOCUMENT_MAX)
         return fail_code(diagnostic, LCS_DIAG_DOCUMENT_LIMIT, NULL, NULL, NULL, err, err_len, "resource JSON document is empty or exceeds 512 KiB");
@@ -200,18 +200,22 @@ int lcs_resource_config_decode_diagnostic(const char *document, size_t length,
     json_t *rev = json_object_get(root, "revision");
     json_t *groups = json_object_get(root, "groups");
     json_t *resources = json_object_get(root, "resources");
-    char cluster[LCS_NAME_MAX + 1] = "";
+    char cluster[LCS_NAME_MAX + 1] = "", uuid[LCS_UUID_SIZE] = "";
+    /* Required exactly when the document carries dynamic authority. */
+    bool dynamic = json_is_integer(schema) && json_integer_value(schema) == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION;
     if (!keys_valid(root, keys) || !json_is_integer(schema) ||
         (json_integer_value(schema) != LCS_RESOURCE_SCHEMA_VERSION &&
          json_integer_value(schema) != LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION) ||
         !json_is_integer(rev) || json_integer_value(rev) < 0 ||
         (json_integer_value(schema) == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION && !json_integer_value(rev)) ||
         string_field(root, "cluster", cluster, sizeof(cluster), true) ||
-        strcmp(cluster, base->cluster_name) != 0 || !json_is_object(groups) ||
+        strcmp(cluster, base->cluster_name) != 0 ||
+        (dynamic ? string_field(root, "cluster_uuid", uuid, sizeof(uuid), true) || !lcs_valid_uuid(uuid) :
+                   json_object_get(root, "cluster_uuid") != NULL) || !json_is_object(groups) ||
         !json_is_object(resources) || json_object_size(groups) > LCS_MAX_GROUPS ||
         json_object_size(resources) > LCS_MAX_RESOURCES)
     {
-        fail_code(diagnostic, LCS_DIAG_INVALID_DOCUMENT, NULL, NULL, NULL, err, err_len, "invalid resource JSON envelope, schema version, cluster, or collection limits");
+        fail_code(diagnostic, LCS_DIAG_INVALID_DOCUMENT, NULL, NULL, NULL, err, err_len, "invalid resource JSON envelope, schema version, cluster identity, or collection limits");
         goto out;
     }
     next = malloc(sizeof(*next));
@@ -222,6 +226,7 @@ int lcs_resource_config_decode_diagnostic(const char *document, size_t length,
     }
     *next = *base;
     next->resource_schema_version = (uint32_t)json_integer_value(schema);
+    memcpy(next->cluster_uuid, uuid, sizeof(next->cluster_uuid));
     next->group_count = next->resource_count = 0;
     memset(next->groups, 0, sizeof(next->groups));
     memset(next->resources, 0, sizeof(next->resources));
@@ -314,6 +319,8 @@ int lcs_resource_config_encode(const lcs_config_t *cfg, uint64_t revision,
         return fail(err, err_len, "unsupported resource schema version");
     if (cfg->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION && !revision)
         return fail(err, err_len, "dynamic incarnation snapshots require an activation revision");
+    if (cfg->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION && !lcs_valid_uuid(cfg->cluster_uuid))
+        return fail(err, err_len, "dynamic snapshots require a cluster UUID");
     if (revision > LCS_RESOURCE_REVISION_MAX)
         return fail(err, err_len, "resource revision exceeds signed 64-bit range");
     lcs_config_t *ordered = malloc(sizeof(*ordered));
@@ -342,6 +349,8 @@ int lcs_resource_config_encode(const lcs_config_t *cfg, uint64_t revision,
         json_object_set_new(root, "schema_version", json_integer(ordered->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION ?
             LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION : LCS_RESOURCE_SCHEMA_VERSION)) ||
         put_string(root, "cluster", ordered->cluster_name) ||
+        (ordered->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION &&
+         put_string(root, "cluster_uuid", ordered->cluster_uuid)) ||
         json_object_set_new(root, "revision", json_integer((json_int_t)revision)))
         goto out;
     for (size_t i = 0; i < ordered->group_count; i++)
@@ -771,6 +780,12 @@ int lcs_resource_config_assign_identities(const lcs_config_t *base,
     bool active = base->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION;
     if (!result && !active)
         result = activation_definitions_equal(base, next, err, err_len);
+    /* The identity is born with dynamic authority and never changes afterwards.
+     * Imported documents do not carry it over from another cluster. */
+    if (!result && active)
+        memcpy(next->cluster_uuid, base->cluster_uuid, sizeof(next->cluster_uuid));
+    else if (!result && !*next->cluster_uuid && lcs_random_uuid(next->cluster_uuid, sizeof(next->cluster_uuid)))
+        result = fail(err, err_len, "cannot obtain random data for the cluster UUID");
     if (!result)
     {
         next->resource_schema_version = LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION;
@@ -809,6 +824,9 @@ int lcs_resource_config_validate_successor(const lcs_config_t *base,
     bool dynamic = candidate->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION;
     if (active && !dynamic)
         return fail(err, err_len, "dynamic resource schema cannot revert to legacy authority");
+    if (dynamic && (!lcs_valid_uuid(candidate->cluster_uuid) ||
+                    (active && strcmp(base->cluster_uuid, candidate->cluster_uuid))))
+        return fail(err, err_len, "cluster UUID is missing or differs from the committed cluster");
     for (size_t i = 0; i < base->resource_count; i++)
         if (base->resources[i].birth_revision > current_revision ||
             (!active && base->resources[i].birth_revision))

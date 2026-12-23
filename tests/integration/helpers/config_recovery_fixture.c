@@ -7,6 +7,8 @@
 #include <string.h>
 
 static char error[256];
+/* Fixtures run once per member and must describe one agreed cluster. */
+static const char cluster_uuid[] = "3f2b8c1e-5d47-4a90-9c6e-0b1d2e3f4a5b";
 #define CHECK(call) do { if ((call) != 0) { fprintf(stderr, "%s: %s\n", #call, error); return 1; } } while (0)
 
 int main(int argc, char **argv)
@@ -88,7 +90,8 @@ int main(int argc, char **argv)
     {
         lcs_config_requests_t requests = {0};
         CHECK(lcs_config_requests_recover(&requests, &agreement, false, error, sizeof(error)));
-        CHECK(lcs_resource_config_assign_identities(&cfg[1], 0, &cfg[1], &cfg[2], error, sizeof(error)));
+        cfg[3] = cfg[1]; strcpy(cfg[3].cluster_uuid, cluster_uuid);
+        CHECK(lcs_resource_config_assign_identities(&cfg[1], 0, &cfg[3], &cfg[2], error, sizeof(error)));
         char *document; size_t length; lcs_config_value_t value = {0};
         CHECK(lcs_resource_config_encode(&cfg[2], 1, &document, &length, error, sizeof(error)));
         CHECK(lcs_config_value_init(&value, &cfg[1], "interrupted-activation", document, length, error, sizeof(error)));
@@ -111,6 +114,7 @@ int main(int argc, char **argv)
         CHECK(lcs_resource_config_decode(agreement.committed.document, agreement.committed.length,
             &cfg[1], &cfg[2], &previous, error, sizeof(error)));
         cfg[3] = cfg[2];
+        if (revision == 1) strcpy(cfg[3].cluster_uuid, cluster_uuid);
         if (revision > 1 && revision <= 4) snprintf(cfg[3].resources[0].address, sizeof(cfg[3].resources[0].address),
             "127.0.0.%u/32", 199 + revision);
         if (revision == 5)

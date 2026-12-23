@@ -201,7 +201,9 @@ static lcs_config_value_t candidate(const char *request)
     lcs_config_t *next = malloc(sizeof(*next));
     assert(next);
     *next = config;
-    assert(!lcs_resource_config_assign_identities(&config, 0, &config, next, error, sizeof(error)));
+    /* An exact retry carries the identity of its original proposal. */
+    strcpy(next->cluster_uuid, "3f2b8c1e-5d47-4a90-9c6e-0b1d2e3f4a5b");
+    assert(!lcs_resource_config_assign_identities(&config, 0, next, next, error, sizeof(error)));
     char *document;
     size_t length;
     assert(!lcs_resource_config_encode(next, 1, &document, &length, error, sizeof(error)));

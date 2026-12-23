@@ -51,6 +51,7 @@ import json,sys
 export=json.load(open(sys.argv[1])); frozen=json.loads(json.load(open(sys.argv[2]))['baseline'])
 assert export['schema_version']==2 and export['revision']==1
 for r in export['resources'].values(): assert r.pop('birth_revision')==0
+assert len(export.pop('cluster_uuid'))==36
 export['schema_version']=1; export['revision']=0
 assert export==frozen
 PY

@@ -688,6 +688,8 @@ int lcs_config_agreement_check_checkpoint(const lcs_config_agreement_t *agreemen
         result = lcs_resource_config_decode(value->document, value->length, agreement->base, &configs[1], &after, err, err_len);
     if (!result && configs[1].resource_schema_version != LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION)
         result = fail(err, err_len, "checkpoint must use dynamic resource identities");
+    if (!result && *configs[0].cluster_uuid && strcmp(configs[0].cluster_uuid, configs[1].cluster_uuid))
+        result = fail(err, err_len, "checkpoint belongs to a different cluster UUID");
     for (size_t i = 0; !result && i < configs[1].resource_count; i++)
     {
         const lcs_resource_config_t *resource = &configs[1].resources[i];

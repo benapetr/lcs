@@ -1115,7 +1115,9 @@ static int cmd_config_status(const char *socket_path, bool json_output)
             if (*view.error) json_string(stdout, view.error); else printf("null");
             putchar(',');
         }
-        printf("\"membership\":"); json_string(stdout, local->membership);
+        printf("\"cluster_uuid\":");
+        if (*local->cluster_uuid) json_string(stdout, local->cluster_uuid); else printf("null");
+        printf(",\"membership\":"); json_string(stdout, local->membership);
         diagnostic_json_fields(&view.diagnostic);
         printf(",\"baseline_digest\":"); json_string(stdout, local->baseline);
         printf(",\"prepared_members\":%u,\"matching_members\":%u,\"configured_members\":%u,\"nodes\":[",
@@ -1140,6 +1142,8 @@ static int cmd_config_status(const char *socket_path, bool json_output)
     else
     {
         printf("Resource configuration: %s\n", view.authority == LCS_CONFIG_AUTHORITY_JSON ? "JSON" : "INI");
+        if (*local->cluster_uuid)
+            printf("Cluster UUID: %s\n", local->cluster_uuid);
         if (view.phase == LCS_CONFIG_DIAG_FROZEN)
             printf("Definition state: frozen; awaiting coordinated initialization\n");
         if (view.authority == LCS_CONFIG_AUTHORITY_JSON)

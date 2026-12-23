@@ -47,6 +47,7 @@ int lcs_config_live_freeze_drain(int epoll_fd, char *err, size_t err_len)
     g_state.config_freeze_drained = true; return 1; /* Backend drain is tested in config_reconcile. */
 }
 void lcs_log_debug(const char *fmt, ...) { (void)fmt; }
+void lcs_log_warn(const char *fmt, ...) { (void)fmt; }
 void lcs_log_error(const char *fmt, ...) { (void)fmt; }
 int peer_queue_config_status(int epoll_fd, int node, const void *payload, uint32_t length)
 {
@@ -172,6 +173,25 @@ static void test_metadata_and_reload(void)
     changed.membership[0] = changed.membership[0] == 'a' ? 'b' : 'a';
     assert(lcs_config_status_encode(&changed, payload, sizeof(payload), &length) == 0);
     assert(config_peer_receive(1, payload, length) == -1);
+    /* A UUID is advertised once known. Members without one yet are accepted;
+     * a same-named peer from another cluster is refused. */
+    const char ours[] = "3f2b8c1e-5d47-4a90-9c6e-0b1d2e3f4a5b", theirs[] = "a1b2c3d4-5d47-4a90-9c6e-0b1d2e3f4a5b";
+    uint64_t before = g_state.config_status.serial;
+    strcpy(g_state.cfg.cluster_uuid, ours);
+    assert(!config_peer_refresh() && !strcmp(g_state.config_status.cluster_uuid, ours) && g_state.config_status.serial == before + 1);
+    changed = g_state.config_status; changed.serial = 50; strcpy(changed.cluster_uuid, theirs);
+    assert(lcs_config_status_encode(&changed, payload, sizeof(payload), &length) == 0);
+    assert(config_peer_receive(1, payload, length) == -1 && g_state.peers[1].config_status.serial != 50);
+    changed.cluster_uuid[0] = 0;
+    assert(lcs_config_status_encode(&changed, payload, sizeof(payload), &length) == 0);
+    assert(config_peer_receive(1, payload, length) == 0);
+    changed.serial = 51; strcpy(changed.cluster_uuid, ours);
+    assert(lcs_config_status_encode(&changed, payload, sizeof(payload), &length) == 0);
+    assert(config_peer_receive(1, payload, length) == 0 && !strcmp(g_state.peers[1].config_status.cluster_uuid, ours));
+    strcpy(changed.cluster_uuid, "not-a-uuid");
+    assert(lcs_config_status_encode(&changed, payload, sizeof(payload), &length) == -1);
+    g_state.cfg.cluster_uuid[0] = 0; g_state.peers[1].config_status_known = false;
+    assert(!config_peer_refresh());
     reload_busy = true;
     assert(config_peer_refresh() == 0 && !g_state.config_status.prepared);
     g_state.config_bootstrap.prepared = false;

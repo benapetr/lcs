@@ -6,6 +6,8 @@
 - Classified backend failures: permanent start failures latch per node, temporary failures retry with capped backoff, and unsafe cleanup retains fences until verified or manually retried. Missing-interface VIP cleanup verifies actual address absence; runtime failures remain in RAM.
 - Extended unreleased local status to format 1005 with separate enabled, runtime-stop and failure facts. Peer protocol remains 6 with released wire-5 rolling-upgrade support.
 
+- Automatic conversion now gives the cluster a random UUID, agreed by all members and shown by `config status`. Members of different clusters are refused even when their names and secret match. Rolling upgrades from v1.1.x are unaffected: the UUID is created only after every member is upgraded.
+
 - Fixed automatic conversion and recovery repeatedly restarting owner-stop collection when members reconnect after installing definitions. A reconnecting daemon is asked again within the same round; a restarted daemon still invalidates it. Members replacing cleanup evidence report pending rather than failed, and keep sessions alive between installation and admission. A repeated freeze answer no longer drops the connection to a healthy peer.
 
 - New or changed VIP backends submitted through dynamic definition commands or import now require an existing interface on the submitting node. Missing links return `interface-not-found` with the resource/interface context and a CLI hint to list available links.

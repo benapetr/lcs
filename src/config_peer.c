@@ -667,8 +667,9 @@ int config_peer_refresh(void)
     }
     bool prepared = !g_state.resource_generation_enabled && g_state.config_bootstrap_initialized && g_state.config_bootstrap.prepared &&
         !config_reload_in_progress() && !g_state.config_runtime.requires_recovery;
-    changed = changed || next.prepared != prepared;
+    changed = changed || next.prepared != prepared || strcmp(next.cluster_uuid, g_state.cfg.cluster_uuid);
     next.prepared = prepared;
+    memcpy(next.cluster_uuid, g_state.cfg.cluster_uuid, sizeof(next.cluster_uuid));
     if (changed)
     {
         if (next.serial == UINT64_MAX)
@@ -819,6 +820,20 @@ int config_peer_receive(int node, const void *payload, size_t length)
         lcs_config_status_decode(payload, length, &next) ||
         strcmp(next.membership, g_state.config_status.membership))
         return -1;
+    if (*next.cluster_uuid && *g_state.cfg.cluster_uuid && strcmp(next.cluster_uuid, g_state.cfg.cluster_uuid))
+    {
+        /* Same names and node list, but another cluster. Its values could never
+         * pass agreement checks; refuse the session and say why, once a minute. */
+        static uint64_t next_log_ms[LCS_MAX_NODES];
+        uint64_t now = lcs_now_ms();
+        if (now >= next_log_ms[node])
+        {
+            next_log_ms[node] = now + 60000u;
+            lcs_log_warn("refusing peer %s: it belongs to a different cluster (local uuid=%s remote uuid=%s)",
+                g_state.cfg.nodes[node].name, g_state.cfg.cluster_uuid, next.cluster_uuid);
+        }
+        return -1;
+    }
     if (peer->config_status_known)
     {
         if (next.serial < peer->config_status.serial)

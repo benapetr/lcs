@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Petr Bena <petr@bena.rocks>
 
 #include "util.h"
+#include "common.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -10,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -83,6 +85,34 @@ uint64_t lcs_random_u64(void)
             return value;
     }
     return ((uint64_t)getpid() << 32) ^ (uint64_t)time(NULL);
+}
+
+int lcs_random_uuid(char *uuid, size_t len)
+{
+    unsigned char b[16];
+    ssize_t n;
+    do { n = getrandom(b, sizeof(b), GRND_NONBLOCK); } while (n < 0 && errno == EINTR);
+    if (len < LCS_UUID_SIZE || n != (ssize_t)sizeof(b))
+        return -1;
+    b[6] = (unsigned char)((b[6] & 0x0f) | 0x40);
+    b[8] = (unsigned char)((b[8] & 0x3f) | 0x80);
+    snprintf(uuid, len, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+             b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+    return 0;
+}
+
+bool lcs_valid_uuid(const char *uuid)
+{
+    if (!uuid || strnlen(uuid, LCS_UUID_SIZE) != LCS_UUID_SIZE - 1)
+        return false;
+    for (size_t i = 0; i < LCS_UUID_SIZE - 1; i++)
+    {
+        bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? uuid[i] != '-' : !((uuid[i] >= '0' && uuid[i] <= '9') || (uuid[i] >= 'a' && uuid[i] <= 'f')))
+            return false;
+    }
+    return uuid[14] == '4' && strchr("89ab", uuid[19]);
 }
 
 uint64_t lcs_jittered_delay_ms(uint32_t base_ms)

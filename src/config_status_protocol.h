@@ -30,6 +30,7 @@ typedef struct
     uint8_t prepared;
     char membership[LCS_CONFIG_STATUS_DIGEST_SIZE];
     char baseline[LCS_CONFIG_STATUS_DIGEST_SIZE];
+    char cluster_uuid[LCS_UUID_SIZE]; /* Empty until dynamic definitions are installed. */
 } lcs_config_status_t;
 
 typedef struct

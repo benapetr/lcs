@@ -23,6 +23,7 @@
 #define LCS_MAX_GROUPS 32
 #define LCS_MAX_RESOURCE_DEPS 8
 #define LCS_NAME_MAX 63
+#define LCS_UUID_SIZE 37 /* Lowercase RFC 9562 text including NUL. */
 #define LCS_ADDR_MAX 127
 #define LCS_PATH_MAX 255
 #define LCS_REASON_MAX 127

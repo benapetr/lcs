@@ -84,6 +84,7 @@ typedef struct
     size_t group_count;
     size_t resource_count;
     uint32_t resource_schema_version; /* 0/1: legacy shadow; 2: incarnation snapshot. */
+    char cluster_uuid[LCS_UUID_SIZE]; /* Agreed at conversion; empty for INI/bootstrap. */
     lcs_node_config_t nodes[LCS_MAX_NODES];
     lcs_group_config_t groups[LCS_MAX_GROUPS];
     lcs_resource_config_t resources[LCS_MAX_RESOURCES];

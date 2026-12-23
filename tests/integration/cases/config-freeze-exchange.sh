@@ -131,7 +131,7 @@ with socket.socket() as l2, socket.socket() as l3:
     with running(config1, 1):
         s2, local, template = accept(l2, 1, 6, 200)
         s3, _, _ = accept(l3, 2, 5, 300)
-        digests = receive(s2, 30)[11:]
+        digests = receive(s2, 30)[11:141]
         query(s2, 200, local, 1, digests)
         assert reply_for(s2, 200, local, 1)[27] == 2 # Old quorum-only peer prevents freeze.
         assert not Path(config1+'.state', 'activation.json').exists()

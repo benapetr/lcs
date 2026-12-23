@@ -42,6 +42,7 @@ state=Path(sys.argv[1]); intent=json.loads((state/'activation.json').read_text()
 export=json.load(open(sys.argv[3])); baseline=json.loads(intent['baseline'])
 assert export['schema_version']==2 and export['revision']==1
 for r in export['resources'].values(): assert r.pop('birth_revision')==0
+assert len(export.pop('cluster_uuid'))==36
 export['schema_version']=1; export['revision']=0
 assert export==baseline
 barrier=json.loads((state/'barrier.json').read_text())
