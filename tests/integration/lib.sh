@@ -261,3 +261,57 @@ assert_no_vip_ops_in_log()
         die "$node performed VIP manipulation"
     fi
 }
+
+# --- Hosts which learn their cluster from "cluster init" and "host add" ---
+
+write_bare_config()
+{
+    local self="$1"
+    sed '/^\[node /,$d' < <(write_config "$self"; cat "$(node_config "$self")") >"$TEST_TMP/$self.bare"
+    printf '%s\n' "${@:2}" >>"$TEST_TMP/$self.bare"
+    mv "$TEST_TMP/$self.bare" "$(node_config "$self")"
+}
+
+start_host()
+{
+    local node="$1"
+    env LCS_VIP_DRY_RUN=1 LCS_SYSTEMD_DRY_RUN=1 "$LCSD" -c "$(node_config "$node")" --no-syslog --no-timestamp -vv \
+        >>"$TEST_TMP/logs/$node.log" 2>&1 &
+    LCS_PIDS[${node#node}-1]="$!"
+}
+
+kill_host()
+{
+    local pid="${LCS_PIDS[${1#node}-1]}"
+    kill -9 "$pid"; wait "$pid" 2>/dev/null || true
+}
+
+on() { "$LCS" -s "$(node_socket "$1")" "${@:2}"; }
+add_host() { timeout 70 "$LCS" -s "$(node_socket "$1")" host add 127.0.0.1 port="$(node_port "$2")" "${@:3}"; }
+hosts() { on "$1" --json host list 2>/dev/null | python3 -c 'import json,sys; print(" ".join("%(id)s:%(name)s:%(state)s" % h for h in json.load(sys.stdin)))' 2>/dev/null; }
+hosts_are() { [[ "$(hosts "$1")" == "$2" ]]; }
+wait_for_hosts() { wait_until 20 "$1 to list hosts $2" hosts_are "$1" "$2"; }
+host_waits() { grep -Fq 'this host is not part of a cluster' <<<"$(on "$1" status 2>&1 || true)"; }
+wait_until_waiting() { wait_until 20 "$1 waiting for a cluster" host_waits "$1"; }
+
+# Usage: refused "message part" command...
+refused()
+{
+    local expected="$1" output
+    shift
+    if output="$("$@" 2>&1)"; then die "accepted although it must be refused: $*"; fi
+    grep -Fq -- "$expected" <<<"$output" || die "expected '$expected', got: $output"
+}
+
+start_waiting_hosts()
+{
+    local node
+    require_binaries
+    mkdir -p "$TEST_TMP/logs"
+    for node in "$@"; do write_bare_config "$node"; start_host "$node"; done
+    for node in "$@"; do wait_until_waiting "$node"; done
+}
+
+create_vip1() { on "$1" resource create vip1 vip address=127.0.0.200/32 interface=lo >/dev/null; wait_for_owner "$1" "$1"; }
+vip1_starts() { cat "$TEST_TMP"/logs/node*.log | grep -c 'VIP add 127.0.0.200/32' || true; }
+vip1_started_times() { [[ "$(vip1_starts)" == "$1" ]] || die "vip1 was started $(vip1_starts) times instead of $1"; }

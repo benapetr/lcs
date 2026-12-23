@@ -71,6 +71,12 @@ typedef enum
     LCS_MSG_CONFIG_FREEZE_QUERY = 47,
     LCS_MSG_CONFIG_FREEZE_REPLY = 48,
     LCS_MSG_HOST_REMOVED = 49,         /* Answer to the HELLO of a host which was removed. */
+    LCS_MSG_PAIR_QUERY = 50,           /* From "lcs host add"; see pairing.h. */
+    LCS_MSG_PAIR_INFO = 51,
+    LCS_MSG_JOIN_CHUNK = 52,           /* Waiting hosts only. */
+    LCS_MSG_JOIN_RESULT = 53,
+    LCS_MSG_CLUSTER_INIT_REQ = 54,     /* Local Unix socket only. */
+    LCS_MSG_CLUSTER_INIT_RESP = 55,
 } lcs_msg_type_t;
 
 typedef struct

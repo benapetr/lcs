@@ -22,6 +22,7 @@ static unsigned queued;
 static bool freeze_backpressure, stop_freeze_sync;
 static unsigned freezes_queued;
 static lcs_config_freeze_message_t last_freeze[LCS_MAX_NODES];
+int cluster_has_quorum(void) { return 1; }
 int __real_fsync(int fd);
 int __wrap_fsync(int fd)
 {

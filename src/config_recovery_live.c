@@ -114,7 +114,8 @@ int lcs_config_recovery_live_prepare(lcs_config_recovery_live_t *live,
     empty_tables(); g_state.cfg = *applied; free(applied);
     g_state.config_reload.active_generation++;
     g_state.quorum_needed = lcs_config_quorum(&g_state.cfg);
-    g_state.voting_not_before_ms = lcs_now_ms() + (uint64_t)g_state.cfg.lease_ms + g_state.cfg.peer_timeout_ms;
+    if (runtime->base->nodes[g_state.self_index].role != LCS_NODE_JOINING)
+        g_state.voting_not_before_ms = lcs_now_ms() + (uint64_t)g_state.cfg.lease_ms + g_state.cfg.peer_timeout_ms;
     *live = (lcs_config_recovery_live_t){.recovery = recovery, .epoll_fd = epoll_fd, .prepared = true};
     lcs_config_projection_init(&live->projection, &g_state.config_coordinator, &g_state.config_bootstrap);
     return 0;

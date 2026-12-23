@@ -9,6 +9,7 @@
 #include "config_mutation_protocol.h"
 #include "diagnostic_protocol.h"
 #include "util.h"
+#include "lcs_cli.h"
 
 #include <errno.h>
 #include <getopt.h>
@@ -23,6 +24,7 @@
 
 static bool colors_enabled;
 static bool verbose_output;
+bool cli_quiet;
 
 #define COLOR_RESET "\033[0m"
 #define COLOR_BOLD "\033[1m"
@@ -69,12 +71,16 @@ static void usage(FILE *out)
     fprintf(out, "       lcs [--json] [--request-id ID] [--expected-revision N] [--expected-digest SHA256] resource create NAME vip|service key=value...\n");
     fprintf(out, "       lcs [OPTIONS] resource enable|disable NAME (persistent dynamic policy)\n");
     fprintf(out, "       lcs [OPTIONS] resource update NAME key=value... | resource delete NAME\n");
+    fprintf(out, "       lcs [--json] cluster init [address=ADDRESS]\n");
+    fprintf(out, "       lcs [--json] host add ADDRESS [port=PORT] [role=full-member|quorum-only]\n");
+    fprintf(out, "       lcs [--json] host list\n");
+    fprintf(out, "       lcs [--json] host remove NAME [--force]\n");
     fprintf(out, "       lcs [OPTIONS] resource group create|update|add|remove|delete GROUP [options|resources]\n");
     fprintf(out, "\nUse -v or --verbose for request IDs, committed values and start-failure explanations.\n");
     fprintf(out, "\nColors are enabled on terminals. Use --no-colors to disable them.\n");
 }
 
-static int connect_socket(const char *path)
+int connect_socket(const char *path)
 {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0)
@@ -86,8 +92,9 @@ static int connect_socket(const char *path)
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0)
     {
+        int saved_errno = errno;
         close(fd);
-        fprintf(stderr, "lcs: failed to connect to %s: %s\n", path, strerror(errno));
+        if (!cli_quiet) fprintf(stderr, "lcs: failed to connect to %s: %s\n", path, strerror(saved_errno));
         return -1;
     }
     return fd;
@@ -111,7 +118,7 @@ static const char *node_state_name(uint8_t state)
     }
 }
 
-static void json_string(FILE *out, const char *value)
+void print_json_string(FILE *out, const char *value)
 {
     fputc('"', out);
     for (const unsigned char *p = (const unsigned char *)value; *p; p++)
@@ -152,7 +159,7 @@ static void json_string(FILE *out, const char *value)
 
 /* Local presentation catalog: daemon diagnostics carry only stable codes and
  * data. Keep translations, remediation and examples on this side of the socket. */
-static const char *diagnostic_message(uint16_t code)
+const char *diagnostic_message(uint16_t code)
 {
     switch (code) {
         case LCS_DIAG_OK: return "operation completed";
@@ -219,6 +226,16 @@ static const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_CONFIG_DISABLED: return "resource is persistently disabled; use resource enable before requesting start";
         case LCS_DIAG_STOP_FAILED: return "resource stop failed; retry stop or fence node before starting; inspect daemon logs";
         case LCS_DIAG_REQUEST_LIMIT: return "definition request exceeds the argument or message size limit; shorten option values or use config import for a full catalog";
+        case LCS_DIAG_HOST_EXISTS: return "a host with this name already exists";
+        case LCS_DIAG_HOST_LIMIT: return "the cluster already has 32 hosts";
+        case LCS_DIAG_LAST_HOST: return "the cluster needs at least one full member";
+        case LCS_DIAG_LOCAL_HOST: return "a host cannot remove itself; run this command on another member";
+        case LCS_DIAG_HOST_NOT_READY: return "the host is not connected and synchronized yet";
+        case LCS_DIAG_WAITING: return "this host is not part of a cluster; run lcs cluster init here, or lcs host add on a cluster member";
+        case LCS_DIAG_IN_CLUSTER: return "this host already belongs to a cluster";
+        case LCS_DIAG_CLUSTER_INIT_FAILED: return "the cluster could not be created";
+        case LCS_DIAG_JOIN_FAILED: return "the host could not join";
+        case LCS_DIAG_ONE_HOST: return "the cluster has quorum; remove one host at a time";
         default: return "unrecognized server error code; inspect daemon logs";
     }
 }
@@ -268,13 +285,13 @@ static const char *diagnostic_example(const lcs_diagnostic_t *diagnostic)
 }
 static void diagnostic_json_fields(const lcs_diagnostic_t *d)
 {
-    printf(",\"code\":"); json_string(stdout, lcs_diagnostic_name(d->code));
-    printf(",\"error_code\":%u,\"context\":{\"subject\":", d->code); json_string(stdout, d->subject);
-    printf(",\"field\":"); json_string(stdout, d->field);
-    printf(",\"value\":"); json_string(stdout, d->value);
+    printf(",\"code\":"); print_json_string(stdout, lcs_diagnostic_name(d->code));
+    printf(",\"error_code\":%u,\"context\":{\"subject\":", d->code); print_json_string(stdout, d->subject);
+    printf(",\"field\":"); print_json_string(stdout, d->field);
+    printf(",\"value\":"); print_json_string(stdout, d->value);
     printf(",\"line\":%u}", d->line);
     const char *example = diagnostic_example(d);
-    printf(",\"example\":"); if (example) json_string(stdout, example); else printf("null");
+    printf(",\"example\":"); if (example) print_json_string(stdout, example); else printf("null");
 }
 static void diagnostic_data(FILE *out, const char *value)
 {
@@ -282,11 +299,12 @@ static void diagnostic_data(FILE *out, const char *value)
         if (*p < 32 || *p == 127) fprintf(out, "\\x%02x", *p);
         else fputc(*p, out);
 }
-static void diagnostic_print(FILE *out, const lcs_diagnostic_t *d)
+void diagnostic_print(FILE *out, const lcs_diagnostic_t *d)
 {
     fprintf(out, "%s", diagnostic_message(d->code));
     if (!strcmp(lcs_diagnostic_name(d->code), "unknown-error")) fprintf(out, " (code %u)", d->code);
-    if (*d->subject) { fprintf(out, " [resource/group: "); diagnostic_data(out, d->subject); fputc(']', out); }
+    bool host = (d->code >= LCS_DIAG_HOST_EXISTS && d->code <= LCS_DIAG_ONE_HOST) || (d->code == LCS_DIAG_UNKNOWN_NODE && !*d->field);
+    if (*d->subject) { fprintf(out, host ? " [host: " : " [resource/group: "); diagnostic_data(out, d->subject); fputc(']', out); }
     if (*d->field) { fprintf(out, " [field: "); diagnostic_data(out, d->field); fputc(']', out); }
     if (*d->value) { fprintf(out, " [value: "); diagnostic_data(out, d->value); fputc(']', out); }
     if (d->line) fprintf(out, " [line: %u]", d->line);
@@ -299,13 +317,13 @@ static void diagnostic_print(FILE *out, const lcs_diagnostic_t *d)
 static void print_simple_response_json(bool ok, const char *message)
 {
     printf("{\"ok\":%s,\"message\":", ok ? "true" : "false");
-    json_string(stdout, message);
+    print_json_string(stdout, message);
     printf("}\n");
 }
 
 /* Only released ordinary responses have a text fallback. Dynamic responses
  * have one current codec and never decode the previous unreleased format. */
-static int decode_cli_simple(const void *payload, size_t length, int32_t *status,
+int decode_cli_simple(const void *payload, size_t length, int32_t *status,
                                char *message, size_t cap, lcs_diagnostic_t *diagnostic)
 {
     const unsigned char *bytes = payload;
@@ -321,9 +339,9 @@ static int decode_cli_simple(const void *payload, size_t length, int32_t *status
     if (!result) lcs_diagnostic_set(diagnostic, *status == 0 ? LCS_DIAG_OK : LCS_DIAG_OPERATION_FAILED, NULL, NULL, NULL);
     return result;
 }
-static void print_cli_response_json(bool ok, const char *message, const lcs_diagnostic_t *diagnostic)
+void print_cli_response_json(bool ok, const char *message, const lcs_diagnostic_t *diagnostic)
 {
-    printf("{\"ok\":%s,\"message\":", ok ? "true" : "false"); json_string(stdout, message);
+    printf("{\"ok\":%s,\"message\":", ok ? "true" : "false"); print_json_string(stdout, message);
     diagnostic_json_fields(diagnostic); puts("}");
 }
 
@@ -401,7 +419,7 @@ static void print_status_json(const status_snapshot_t *status)
     const char *protocol_release =
         lcs_peer_protocol_release(status->effective_protocol);
     if (protocol_release)
-        json_string(stdout, protocol_release);
+        print_json_string(stdout, protocol_release);
     else
         printf("null");
     printf("},");
@@ -413,11 +431,11 @@ static void print_status_json(const status_snapshot_t *status)
         if (i)
             printf(",");
         printf("{\"id\":%u,\"name\":", node->id);
-        json_string(stdout, node->name);
+        print_json_string(stdout, node->name);
         printf(",\"role\":");
-        json_string(stdout, role_name(node->role));
+        print_json_string(stdout, role_name(node->role));
         printf(",\"state\":");
-        json_string(stdout, node_state_name(node->state));
+        print_json_string(stdout, node_state_name(node->state));
         printf(",\"self\":%s}", node->self ? "true" : "false");
     }
     printf("],\"resources\":[");
@@ -428,39 +446,39 @@ static void print_status_json(const status_snapshot_t *status)
         if (i)
             printf(",");
         printf("{\"id\":%u,\"name\":", resource->id);
-        json_string(stdout, resource->name);
+        print_json_string(stdout, resource->name);
         printf(",\"type\":");
-        json_string(stdout, *resource->resource_type ? resource->resource_type : "vip");
+        print_json_string(stdout, *resource->resource_type ? resource->resource_type : "vip");
         printf(",\"state\":");
-        json_string(stdout, lcs_resource_state_name((lcs_resource_state_t)resource->state));
+        print_json_string(stdout, lcs_resource_state_name((lcs_resource_state_t)resource->state));
         printf(",\"owner\":");
         if (owner)
-            json_string(stdout, owner);
+            print_json_string(stdout, owner);
         else
             printf("null");
         printf(",\"epoch\":%llu,\"lease_id\":%llu", (unsigned long long)resource->epoch, (unsigned long long)resource->lease_id);
         if (*resource->address)
         {
             printf(",\"address\":");
-            json_string(stdout, resource->address);
+            print_json_string(stdout, resource->address);
             printf(",\"interface\":");
-            json_string(stdout, resource->interface);
+            print_json_string(stdout, resource->interface);
         }
         if (*resource->systemd_unit)
         {
             printf(",\"systemd_unit\":");
-            json_string(stdout, resource->systemd_unit);
+            print_json_string(stdout, resource->systemd_unit);
         }
         if (*resource->group)
         {
             printf(",\"group\":");
-            json_string(stdout, resource->group);
+            print_json_string(stdout, resource->group);
             printf(",\"priority\":%u", resource->priority);
         }
         if (*resource->home_node)
         {
             printf(",\"home_node\":");
-            json_string(stdout, resource->home_node);
+            print_json_string(stdout, resource->home_node);
             printf(",\"home_blocked\":%s", resource->home_blocked ? "true" : "false");
         }
         printf(",\"start_failed\":%s,\"cleanup_retryable\":%s", resource->start_failed ? "true" : "false", resource->cleanup_retryable ? "true" : "false");
@@ -470,10 +488,10 @@ static void print_status_json(const status_snapshot_t *status)
              resource->state == LCS_RES_STOP_FAILED || resource->state == LCS_RES_START_FAILED) && *resource->reason)
         {
             printf(",\"reason\":");
-            json_string(stdout, resource->reason);
+            print_json_string(stdout, resource->reason);
             if (resource->diagnostic_code)
             {
-                printf(",\"code\":"); json_string(stdout, lcs_diagnostic_name(resource->diagnostic_code));
+                printf(",\"code\":"); print_json_string(stdout, lcs_diagnostic_name(resource->diagnostic_code));
                 printf(",\"error_code\":%u", resource->diagnostic_code);
             }
         }
@@ -502,6 +520,14 @@ static int fetch_status(const char *socket_path, status_snapshot_t *status)
     {
         fprintf(stderr, "lcs: invalid status response: %s\n", lcs_protocol_error());
         close(fd);
+        return 1;
+    }
+    if (hdr.type == LCS_MSG_ERROR)
+    {
+        int32_t result; char message[256]; lcs_diagnostic_t diagnostic = {0};
+        close(fd);
+        if (decode_cli_simple(payload, hdr.length, &result, message, sizeof(message), &diagnostic)) fprintf(stderr, "lcs: invalid status response\n");
+        else fprintf(stderr, "lcs: %s\n", diagnostic_message(diagnostic.code));
         return 1;
     }
     if (hdr.type != LCS_MSG_STATUS_RESP)
@@ -575,6 +601,22 @@ static int fetch_status(const char *socket_path, status_snapshot_t *status)
             snprintf(resource->reason, sizeof(resource->reason), "%s", diagnostic_message(resource->diagnostic_code));
     }
     return 0;
+}
+
+int cli_host_states(const char *socket_path, cli_host_states_t *states)
+{
+    status_snapshot_t *status = malloc(sizeof(*status));
+    int result = status ? fetch_status(socket_path, status) : 1;
+    memset(states, 0, sizeof(*states));
+    for (uint16_t i = 0; !result && i < status->node_count; i++)
+    {
+        snprintf(states->hosts[i].name, sizeof(states->hosts[i].name), "%s", status->nodes[i].name);
+        states->hosts[i].state = status->nodes[i].state;
+        states->count++;
+    }
+    if (!result) states->quorum = status->has_quorum;
+    free(status);
+    return result;
 }
 
 static int cmd_status(const char *socket_path, bool json_output)
@@ -680,27 +722,27 @@ static int cmd_resource_list(const char *socket_path, bool json_output)
             if (i)
                 printf(",");
             printf("{\"name\":");
-            json_string(stdout, resource->name);
+            print_json_string(stdout, resource->name);
             printf(",\"type\":");
-            json_string(stdout, *resource->resource_type ? resource->resource_type : "vip");
+            print_json_string(stdout, *resource->resource_type ? resource->resource_type : "vip");
             printf(",\"state\":");
-            json_string(stdout, lcs_resource_state_name((lcs_resource_state_t)resource->state));
+            print_json_string(stdout, lcs_resource_state_name((lcs_resource_state_t)resource->state));
             printf(",\"owner\":");
             if (owner)
-                json_string(stdout, owner);
+                print_json_string(stdout, owner);
             else
                 printf("null");
             if (*resource->address)
             {
                 printf(",\"address\":");
-                json_string(stdout, resource->address);
+                print_json_string(stdout, resource->address);
                 printf(",\"interface\":");
-                json_string(stdout, resource->interface);
+                print_json_string(stdout, resource->interface);
             }
             if (*resource->systemd_unit)
             {
                 printf(",\"systemd_unit\":");
-                json_string(stdout, resource->systemd_unit);
+                print_json_string(stdout, resource->systemd_unit);
             }
             printf(",\"start_failed\":%s,\"cleanup_retryable\":%s", resource->start_failed ? "true" : "false", resource->cleanup_retryable ? "true" : "false");
             printf(",\"disabled\":%s,\"enabled\":%s,\"runtime_stopped\":%s", resource->disabled ? "true" : "false",
@@ -708,23 +750,23 @@ static int cmd_resource_list(const char *socket_path, bool json_output)
             if (*resource->group)
             {
                 printf(",\"group\":");
-                json_string(stdout, resource->group);
+                print_json_string(stdout, resource->group);
                 printf(",\"priority\":%u", resource->priority);
             }
             if (*resource->home_node)
             {
                 printf(",\"home_node\":");
-                json_string(stdout, resource->home_node);
+                print_json_string(stdout, resource->home_node);
                 printf(",\"home_blocked\":%s", resource->home_blocked ? "true" : "false");
             }
             if ((resource->state == LCS_RES_CONFLICT ||
                  resource->state == LCS_RES_STOP_FAILED || resource->state == LCS_RES_START_FAILED) && *resource->reason)
             {
                 printf(",\"reason\":");
-                json_string(stdout, resource->reason);
+                print_json_string(stdout, resource->reason);
                 if (resource->diagnostic_code)
                 {
-                    printf(",\"code\":"); json_string(stdout, lcs_diagnostic_name(resource->diagnostic_code));
+                    printf(",\"code\":"); print_json_string(stdout, lcs_diagnostic_name(resource->diagnostic_code));
                     printf(",\"error_code\":%u", resource->diagnostic_code);
                 }
             }
@@ -829,7 +871,7 @@ static int cmd_nrpe(const char *socket_path, bool json_output)
     if (json_output)
     {
         printf("{\"state\":");
-        json_string(stdout, state);
+        print_json_string(stdout, state);
         printf(",\"exit_code\":%d,\"quorum\":%s,\"votes_seen\":%u,\"node_count\":%u,\"quorum_needed\":%u,\"membership_seconds\":%llu,\"online_nodes\":%u,\"active_resources\":%u,\"resource_count\":%u,\"disabled_resources\":%u,\"down_resources\":%u",
                rc, status.has_quorum ? "true" : "false", status.votes_seen,
                status.node_count, status.quorum_needed,
@@ -839,7 +881,7 @@ static int cmd_nrpe(const char *socket_path, bool json_output)
         if (down_resources > 0)
         {
             printf(",\"down_detail\":");
-            json_string(stdout, down_detail);
+            print_json_string(stdout, down_detail);
         }
         printf("}\n");
         return rc;
@@ -947,7 +989,7 @@ result:
         if (valid)
             printf(",\"schema_version\":%u,\"revision\":%llu,\"resource_count\":%zu,\"group_count\":%zu",
                 configs[1].resource_schema_version, (unsigned long long)revision, configs[1].resource_count, configs[1].group_count);
-        else { printf(",\"error\":"); json_string(stdout, diagnostic.code ? diagnostic_message(diagnostic.code) : error);
+        else { printf(",\"error\":"); print_json_string(stdout, diagnostic.code ? diagnostic_message(diagnostic.code) : error);
             if (diagnostic.code) diagnostic_json_fields(&diagnostic); }
         printf("}\n");
     }
@@ -961,10 +1003,11 @@ result:
     return valid ? 0 : 1;
 }
 
-static int cmd_config_export(const char *socket_path, uint8_t selection)
+char *cli_export(const char *socket_path, uint8_t selection, uint32_t *total, char message[256], lcs_diagnostic_t *diagnostic)
 {
+    memset(diagnostic, 0, sizeof(*diagnostic));
     int fd = connect_socket(socket_path);
-    if (fd < 0) return 1;
+    if (fd < 0) { diagnostic->code = LCS_DIAG_TRANSPORT_UNKNOWN; return NULL; }
     unsigned char payload[LCS_MAX_FRAME]; size_t length;
     uint32_t seq = lcs_next_seq(), received = 0;
     char *document = NULL;
@@ -977,9 +1020,9 @@ static int cmd_config_export(const char *socket_path, uint8_t selection)
         if (lcs_read_frame(fd, &header, payload, sizeof(payload)) <= 0 || header.seq != seq) goto invalid;
         if (header.type == LCS_MSG_ERROR)
         {
-            int32_t status; char message[256]; lcs_diagnostic_t diagnostic = {0};
-            if (decode_cli_simple(payload, header.length, &status, message, sizeof(message), &diagnostic)) goto invalid;
-            fprintf(stderr, "lcs: %s\n", message); free(document); close(fd); return 1;
+            int32_t status;
+            if (decode_cli_simple(payload, header.length, &status, message, 256, diagnostic)) goto invalid;
+            free(document); close(fd); return NULL;
         }
         lcs_config_export_chunk_t chunk; const void *data; size_t size;
         if (header.type != LCS_MSG_CONFIG_EXPORT_CHUNK ||
@@ -987,18 +1030,32 @@ static int cmd_config_export(const char *socket_path, uint8_t selection)
             chunk.selection != selection || chunk.offset != received) goto invalid;
         if (!document)
         {
-            first = chunk; document = malloc(first.total);
+            first = chunk; document = malloc((size_t)first.total + 1u);
             if (!document) goto invalid;
         }
         if (chunk.total != first.total || chunk.revision != first.revision || chunk.authority != first.authority) goto invalid;
         memcpy(document + received, data, size); received += (uint32_t)size;
     } while (received < first.total);
     close(fd);
-    int failed = fwrite(document, 1, first.total, stdout) != first.total || fflush(stdout) != 0;
-    free(document); return failed ? 1 : 0;
+    document[received] = 0; *total = received;
+    return document;
 invalid:
-    fprintf(stderr, "lcs: invalid or incomplete configuration export response\n");
-    free(document); close(fd); return 1;
+    diagnostic->code = LCS_DIAG_INVALID_RESPONSE;
+    free(document); close(fd); return NULL;
+}
+
+static int cmd_config_export(const char *socket_path, uint8_t selection)
+{
+    uint32_t total; char message[256]; lcs_diagnostic_t diagnostic;
+    char *document = cli_export(socket_path, selection, &total, message, &diagnostic);
+    if (!document)
+    {
+        if (diagnostic.code == LCS_DIAG_INVALID_RESPONSE) fprintf(stderr, "lcs: invalid or incomplete configuration export response\n");
+        else if (diagnostic.code != LCS_DIAG_TRANSPORT_UNKNOWN) fprintf(stderr, "lcs: %s\n", message);
+        return 1;
+    }
+    int failed = fwrite(document, 1, total, stdout) != total || fflush(stdout) != 0;
+    free(document); return failed ? 1 : 0;
 }
 
 static int cmd_config_request_status(const char *socket_path, const char *id, bool json_output)
@@ -1030,7 +1087,7 @@ static int cmd_config_request_status(const char *socket_path, const char *id, bo
         view.history == LCS_CONFIG_HISTORY_RECOVERY ? "recovery-required" : "unavailable";
     if (json_output)
     {
-        printf("{\"scope\":\"local\",\"request_id\":"); json_string(stdout, view.id);
+        printf("{\"scope\":\"local\",\"request_id\":"); print_json_string(stdout, view.id);
         printf(",\"history\":\"%s\",\"state\":\"%s\",\"base_revision\":", history, state);
         if (view.state) printf("%llu,\"value_revision\":%llu,\"base_digest\":\"%s\",\"value_digest\":\"%s\"",
             (unsigned long long)view.base_revision, (unsigned long long)(view.base_revision + 1), view.base_digest, view.value_digest);
@@ -1096,45 +1153,45 @@ static int cmd_config_status(const char *socket_path, bool json_output)
         if (view.phase == LCS_CONFIG_DIAG_FROZEN)
         {
             printf("\"application_state\":\"frozen\",\"admitted\":false,\"error\":");
-            if (*view.error) json_string(stdout, view.error); else printf("null");
+            if (*view.error) print_json_string(stdout, view.error); else printf("null");
             putchar(',');
         }
         if (view.authority == LCS_CONFIG_AUTHORITY_JSON)
         {
-            printf("\"application_state\":"); json_string(stdout, lcs_config_status_phase_name(view.phase));
+            printf("\"application_state\":"); print_json_string(stdout, lcs_config_status_phase_name(view.phase));
             printf(",\"admitted\":%s,\"committed_revision\":%llu,\"committed_digest\":",
                 view.admitted ? "true" : "false", (unsigned long long)view.committed_revision);
-            json_string(stdout, view.committed_digest);
+            print_json_string(stdout, view.committed_digest);
             printf(",\"applied_revision\":%llu,\"applied_digest\":", (unsigned long long)view.applied_revision);
-            json_string(stdout, view.applied_digest);
+            print_json_string(stdout, view.applied_digest);
             printf(",\"pending_revision\":");
             if (view.pending_revision) printf("%llu", (unsigned long long)view.pending_revision); else printf("null");
             printf(",\"pending_digest\":");
-            if (view.pending_revision) json_string(stdout, view.pending_digest); else printf("null");
+            if (view.pending_revision) print_json_string(stdout, view.pending_digest); else printf("null");
             printf(",\"error\":");
-            if (*view.error) json_string(stdout, view.error); else printf("null");
+            if (*view.error) print_json_string(stdout, view.error); else printf("null");
             putchar(',');
         }
         printf("\"cluster_uuid\":");
-        if (*local->cluster_uuid) json_string(stdout, local->cluster_uuid); else printf("null");
-        printf(",\"membership\":"); json_string(stdout, local->membership);
+        if (*local->cluster_uuid) print_json_string(stdout, local->cluster_uuid); else printf("null");
+        printf(",\"membership\":"); print_json_string(stdout, local->membership);
         diagnostic_json_fields(&view.diagnostic);
-        printf(",\"baseline_digest\":"); json_string(stdout, local->baseline);
+        printf(",\"baseline_digest\":"); print_json_string(stdout, local->baseline);
         printf(",\"prepared_members\":%u,\"matching_members\":%u,\"configured_members\":%u,\"nodes\":[",
                prepared, matching, view.count);
         for (size_t i = 0; i < view.count; i++)
         {
             const lcs_config_status_node_t *node = &view.nodes[i];
             if (i) putchar(',');
-            printf("{\"name\":"); json_string(stdout, node->name);
-            printf(",\"role\":"); json_string(stdout, role_name(node->role));
+            printf("{\"name\":"); print_json_string(stdout, node->name);
+            printf(",\"role\":"); print_json_string(stdout, role_name(node->role));
             printf(",\"self\":%s,\"connected\":%s,\"protocol\":%u,\"metadata_known\":%s,\"prepared\":",
                    i == view.self ? "true" : "false", node->connected ? "true" : "false",
                    node->protocol, node->known ? "true" : "false");
             printf("%s,\"matches\":%s,\"baseline_digest\":",
                    node->known ? (node->status.prepared ? "true" : "false") : "null",
                    lcs_config_status_node_matches(&view, i) ? "true" : "false");
-            if (node->known) json_string(stdout, node->status.baseline); else printf("null");
+            if (node->known) print_json_string(stdout, node->status.baseline); else printf("null");
             putchar('}');
         }
         printf("]}\n");
@@ -1348,14 +1405,14 @@ static int print_mutation_result(const lcs_config_mutation_result_t *response, b
     const lcs_config_request_view_t *view = &response->request;
     if (json_output)
     {
-        printf("{\"scope\":\"local\",\"request_id\":"); json_string(stdout, view->id);
+        printf("{\"scope\":\"local\",\"request_id\":"); print_json_string(stdout, view->id);
         printf(",\"result\":\"%s\",\"committed_revision\":", names[response->result]);
         if (view->state >= LCS_CONFIG_REQUEST_COMMITTED)
-        { printf("%llu,\"committed_digest\":", (unsigned long long)(view->base_revision + 1)); json_string(stdout, view->value_digest); }
+        { printf("%llu,\"committed_digest\":", (unsigned long long)(view->base_revision + 1)); print_json_string(stdout, view->value_digest); }
         else printf("null,\"committed_digest\":null");
         printf(",\"applied_revision\":");
         if (view->state == LCS_CONFIG_REQUEST_APPLIED) printf("%llu", (unsigned long long)(view->base_revision + 1)); else printf("null");
-        printf(",\"reason\":"); json_string(stdout, diagnostic_message(response->diagnostic.code));
+        printf(",\"reason\":"); print_json_string(stdout, diagnostic_message(response->diagnostic.code));
         diagnostic_json_fields(&response->diagnostic); puts("}");
     }
     else
@@ -1379,6 +1436,70 @@ static int print_mutation_result(const lcs_config_mutation_result_t *response, b
     }
     return response->result;
 }
+static int submit_once(const char *socket_path, const lcs_config_mutation_t *request, const char *import_document,
+               size_t import_length, lcs_config_mutation_result_t *response)
+{
+    unsigned char payload[LCS_MAX_FRAME]; size_t length;
+    memset(response, 0, sizeof(*response));
+    response->result = LCS_CONFIG_MUTATION_UNKNOWN;
+    strcpy(response->request.id, request->id);
+    if (import_document ? lcs_config_import_begin_encode(request, (uint32_t)import_length, payload, sizeof(payload), &length) :
+        lcs_config_mutation_encode(request, payload, sizeof(payload), &length))
+    { lcs_diagnostic_set(&response->diagnostic, LCS_DIAG_REQUEST_LIMIT, NULL, NULL, NULL); return -1; }
+    if (verbose_output) fprintf(stderr, "lcs: request_id=%s\n", response->request.id);
+    lcs_diagnostic_set(&response->diagnostic, LCS_DIAG_TRANSPORT_UNKNOWN, NULL, NULL, NULL);
+    int fd = connect_socket(socket_path);
+    if (fd < 0) return 0;
+    struct timeval timeout = {.tv_sec = 35};
+    /* A peer may reject BEGIN or disconnect while a bulk body is still being
+     * written. Preserve the request ID/unknown outcome rather than dying on EPIPE. */
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) || signal(SIGPIPE, SIG_IGN) == SIG_ERR)
+    { close(fd); return 0; }
+    uint32_t seq = lcs_next_seq(); lcs_frame_header_t header;
+    int failed = lcs_write_frame(fd, import_document ? LCS_MSG_CONFIG_IMPORT_BEGIN : LCS_MSG_CONFIG_MUTATION_REQ,
+        seq, payload, (uint32_t)length);
+    for (size_t offset = 0; import_document && !failed && offset < import_length; )
+    {
+        size_t count = import_length - offset;
+        if (count > LCS_MAX_FRAME - LCS_CONFIG_IMPORT_CHUNK_HEADER) count = LCS_MAX_FRAME - LCS_CONFIG_IMPORT_CHUNK_HEADER;
+        failed = lcs_config_import_chunk_encode((uint32_t)offset, import_document + offset, count, payload, sizeof(payload), &length) ||
+            lcs_write_frame(fd, LCS_MSG_CONFIG_IMPORT_CHUNK, seq, payload, (uint32_t)length);
+        offset += count;
+    }
+    if (!failed) failed = lcs_read_frame(fd, &header, payload, sizeof(payload)) <= 0;
+    close(fd);
+    if (failed) return 0;
+    lcs_config_mutation_result_t decoded; int32_t status; char message[256]; lcs_diagnostic_t diagnostic = {0};
+    if (header.seq == seq && header.type == LCS_MSG_ERROR &&
+        !decode_cli_simple(payload, header.length, &status, message, sizeof(message), &diagnostic) && diagnostic.code == LCS_DIAG_WAITING)
+    { response->result = LCS_CONFIG_MUTATION_REJECTED; response->diagnostic = diagnostic; }
+    else if (header.seq != seq || header.type != LCS_MSG_CONFIG_MUTATION_RESP ||
+        lcs_config_mutation_result_decode(payload, header.length, &decoded) || strcmp(decoded.request.id, response->request.id))
+        lcs_diagnostic_set(&response->diagnostic, LCS_DIAG_INVALID_RESPONSE, NULL, NULL, NULL);
+    else *response = decoded;
+    return 0;
+}
+
+/* Returns -1 when the request does not fit. Otherwise response holds the
+ * outcome, which stays unknown when the connection breaks. Members exchange
+ * their state regularly; a request which arrives then is refused without any
+ * effect, so repeat it for a moment. */
+int cli_submit(const char *socket_path, const lcs_config_mutation_t *request, const char *import_document,
+               size_t import_length, lcs_config_mutation_result_t *response)
+{
+    for (uint64_t deadline = lcs_now_ms() + 2000u;; usleep(100000))
+    {
+        int result = submit_once(socket_path, request, import_document, import_length, response);
+        if (result || response->result != LCS_CONFIG_MUTATION_REJECTED || lcs_now_ms() >= deadline ||
+            (response->diagnostic.code != LCS_DIAG_COORDINATOR_BUSY && response->diagnostic.code != LCS_DIAG_PROPOSAL_NOT_ADMITTED))
+            return result;
+    }
+}
+
+void cli_new_request_id(char id[LCS_CONFIG_REQUEST_MAX + 1])
+{ snprintf(id, LCS_CONFIG_REQUEST_MAX + 1, "cli-%016llx-%016llx", (unsigned long long)lcs_random_u64(), (unsigned long long)lcs_random_u64()); }
+
 static int cmd_definition_mutation(const char *socket_path, int argc, char **argv, const char *id,
                                      bool revision_set, uint64_t revision, const char *digest, bool json_output,
                                      const char *import_document, size_t import_length)
@@ -1411,7 +1532,7 @@ static int cmd_definition_mutation(const char *socket_path, int argc, char **arg
     if (id && (strlen(id) > LCS_CONFIG_REQUEST_MAX || !lcs_valid_name(id)))
     { free(request); fprintf(stderr, "lcs: invalid request ID\n"); return 2; }
     if (id) strcpy(request->id, id);
-    else snprintf(request->id, sizeof(request->id), "cli-%016llx-%016llx", (unsigned long long)lcs_random_u64(), (unsigned long long)lcs_random_u64());
+    else cli_new_request_id(request->id);
     request->revision_set = revision_set; request->revision = revision;
     if (digest)
     {
@@ -1428,51 +1549,16 @@ static int cmd_definition_mutation(const char *socket_path, int argc, char **arg
     request->argc = argc;
     if (argc > LCS_CONFIG_MUTATION_ARG_MAX) { free(request); fprintf(stderr, "lcs: too many definition arguments\n"); return 2; }
     for (int i = 0; i < argc; i++) request->argv[i] = argv[i];
-    unsigned char payload[LCS_MAX_FRAME]; size_t length;
-    if (import_document ? lcs_config_import_begin_encode(request, (uint32_t)import_length, payload, sizeof(payload), &length) :
-        lcs_config_mutation_encode(request, payload, sizeof(payload), &length))
+    lcs_config_mutation_result_t response;
+    if (cli_submit(socket_path, request, import_document, import_length, &response))
     {
-        free(request); lcs_diagnostic_t diagnostic = {.code = LCS_DIAG_REQUEST_LIMIT};
-        if (json_output) print_cli_response_json(false, diagnostic_message(diagnostic.code), &diagnostic);
-        else { fprintf(stderr, "lcs: "); diagnostic_print(stderr, &diagnostic); }
+        free(request);
+        if (json_output) print_cli_response_json(false, diagnostic_message(response.diagnostic.code), &response.diagnostic);
+        else { fprintf(stderr, "lcs: "); diagnostic_print(stderr, &response.diagnostic); }
         return 2;
     }
-    lcs_config_mutation_result_t response = {.result = LCS_CONFIG_MUTATION_UNKNOWN};
-    strcpy(response.request.id, request->id); free(request);
-    if (verbose_output) fprintf(stderr, "lcs: request_id=%s\n", response.request.id);
-    lcs_diagnostic_set(&response.diagnostic, LCS_DIAG_TRANSPORT_UNKNOWN, NULL, NULL, NULL);
-    int fd = connect_socket(socket_path);
-    if (fd < 0) return print_mutation_result(&response, json_output);
-    struct timeval timeout = {.tv_sec = 35};
-    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)))
-    { close(fd); return print_mutation_result(&response, json_output); }
-    /* A peer may reject BEGIN or disconnect while a bulk body is still being
-     * written. Preserve the request ID/unknown outcome rather than dying on EPIPE. */
-    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
-    { close(fd); return print_mutation_result(&response, json_output); }
-    uint32_t seq = lcs_next_seq(); lcs_frame_header_t header;
-    int failed = lcs_write_frame(fd, import_document ? LCS_MSG_CONFIG_IMPORT_BEGIN : LCS_MSG_CONFIG_MUTATION_REQ,
-        seq, payload, (uint32_t)length);
-    for (size_t offset = 0; import_document && !failed && offset < import_length; )
-    {
-        size_t count = import_length - offset;
-        if (count > LCS_MAX_FRAME - LCS_CONFIG_IMPORT_CHUNK_HEADER) count = LCS_MAX_FRAME - LCS_CONFIG_IMPORT_CHUNK_HEADER;
-        failed = lcs_config_import_chunk_encode((uint32_t)offset, import_document + offset, count, payload, sizeof(payload), &length) ||
-            lcs_write_frame(fd, LCS_MSG_CONFIG_IMPORT_CHUNK, seq, payload, (uint32_t)length);
-        offset += count;
-    }
-    if (!failed) failed = lcs_read_frame(fd, &header, payload, sizeof(payload)) <= 0;
-    close(fd);
-    if (failed) return print_mutation_result(&response, json_output);
-    lcs_config_mutation_result_t decoded;
-    if (header.seq != seq || header.type != LCS_MSG_CONFIG_MUTATION_RESP ||
-        lcs_config_mutation_result_decode(payload, header.length, &decoded) || strcmp(decoded.request.id, response.request.id))
-    {
-        lcs_diagnostic_set(&response.diagnostic, LCS_DIAG_INVALID_RESPONSE, NULL, NULL, NULL);
-        return print_mutation_result(&response, json_output);
-    }
-    return print_mutation_result(&decoded, json_output);
+    free(request);
+    return print_mutation_result(&response, json_output);
 }
 
 static int cmd_config_import(const char *socket_path, const char *path, const char *id,
@@ -1578,7 +1664,7 @@ int main(int argc, char **argv)
     bool socket_selected = false;
     bool json_output = false;
     bool show_version = false;
-    bool no_colors = false;
+    bool no_colors = false, force = false;
     int opt;
     static const struct option long_opts[] = {
         { "socket", required_argument, NULL, 's' },
@@ -1588,6 +1674,7 @@ int main(int argc, char **argv)
         { "request-id", required_argument, NULL, 1001 },
         { "expected-revision", required_argument, NULL, 1002 },
         { "expected-digest", required_argument, NULL, 1003 },
+        { "force", no_argument, NULL, 1004 },
         { "verbose", no_argument, NULL, 'v' },
         { "version", no_argument, NULL, 'V' },
         { "help", no_argument, NULL, 'h' },
@@ -1625,6 +1712,8 @@ int main(int argc, char **argv)
             case 1003:
                 if (expected_digest) return 2;
                 expected_digest = optarg; break;
+            case 1004:
+                force = true; break;
             case 'v':
                 verbose_output = true;
                 break;
@@ -1648,7 +1737,7 @@ int main(int argc, char **argv)
         if (json_output)
         {
             printf("{\"version\":");
-            json_string(stdout, LCS_VERSION);
+            print_json_string(stdout, LCS_VERSION);
             printf(",\"build_flags\":{\"WITH_SYSTEMD\":%s}}\n", LCS_SYSTEMD_SUPPORT ? "true" : "false");
         } else
         {
@@ -1662,6 +1751,15 @@ int main(int argc, char **argv)
         return 2;
     }
     const char *cmd = argv[optind++];
+    if (!strcmp(cmd, "host") || !strcmp(cmd, "cluster"))
+    {
+        if (config_path || request_id || expected_revision_set || expected_digest) { usage(stderr); return 2; }
+        int result = !strcmp(cmd, "host") ? cmd_host(socket_path, argc - optind, argv + optind, force, json_output) :
+            force ? 2 : cmd_cluster(socket_path, argc - optind, argv + optind, json_output);
+        if (result == 2) usage(stderr);
+        return result;
+    }
+    if (force) { usage(stderr); return 2; }
     bool definition_mutation = !strcmp(cmd, "resource") && optind < argc &&
         (!strcmp(argv[optind], "create") || !strcmp(argv[optind], "update") || !strcmp(argv[optind], "delete") ||
          !strcmp(argv[optind], "remove") || !strcmp(argv[optind], "enable") || !strcmp(argv[optind], "disable") || !strcmp(argv[optind], "group"));

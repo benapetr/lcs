@@ -739,11 +739,12 @@ static int edit_host(json_t *root, const lcs_config_t *base, int argc, const cha
             return fail_code(diagnostic, LCS_DIAG_HOST_EXISTS, name, NULL, NULL, err, err_len, "host already is a member");
         return 0;
     }
-    if (strcmp(action, "remove"))
+    if (strcmp(action, "remove") && strcmp(action, "force-remove"))
         return fail_code(diagnostic, LCS_DIAG_INVALID_REQUEST, name, NULL, action, err, err_len, "unknown host action");
+    if (argc > 3 && strcmp(action, "force-remove"))
+        return fail_code(diagnostic, LCS_DIAG_ONE_HOST, NULL, NULL, NULL, err, err_len, "ordinary removal takes one host");
     for (int i = 2; i < argc; i++)
     {
-        /* Only a forced removal names more than one. */
         if (json_object_del(hosts, argv[i]))
             return fail_code(diagnostic, LCS_DIAG_UNKNOWN_NODE, argv[i], NULL, NULL, err, err_len, "host does not exist");
         const char *resource_name; json_t *resource;

@@ -230,8 +230,10 @@ static int install(void *context, const lcs_config_reconcile_view_t *view, char 
     else if (live->stops)
     {
         /* Stay in the old generation, and in its majority, until a full member
-         * is ready. A waiting change must not stop unrelated resources. */
-        if (!lcs_config_stops_check(live->stops, &g_state.cfg, (size_t)g_state.self_index,
+         * is ready. A waiting change must not stop unrelated resources. Nothing
+         * runs here, and full members wait for a host which becomes a member. */
+        lcs_config_stops_claim(live->stops, view->value->revision);
+        if (!lcs_config_stops_check(live->stops, &g_state.cfg, view->target, (size_t)g_state.self_index,
             view->value->revision, lcs_now_ms(), &live->verified, err, length)) return 0;
     }
     if (live->stops)
@@ -402,7 +404,7 @@ static int stops_barrier(void *context, const lcs_config_reconcile_view_t *view,
 {
     lcs_config_live_t *live = context;
     lcs_config_stops_claim(live->stops, view->value->revision);
-    return lcs_config_stops_check(live->stops, &g_state.cfg, (size_t)g_state.self_index, view->value->revision,
+    return lcs_config_stops_check(live->stops, &g_state.cfg, view->target, (size_t)g_state.self_index, view->value->revision,
         lcs_now_ms(), &live->verified, err, length);
 }
 

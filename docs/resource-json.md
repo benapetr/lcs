@@ -442,6 +442,30 @@ field. Import keeps the receiving cluster's UUID and ignores the source document
 Nodes still on INI authority, including every wire-5 release, have no UUID and are
 identified by cluster name and node list as before.
 
+Two more required fields describe the hosts:
+
+```json
+"hosts": {
+  "server1": {"id": 1, "slot": 0, "role": "full-member", "port": 3322, "address": "192.0.2.11"},
+  "server4": {"id": 4, "slot": 3, "role": "full-member", "port": 3322, "address": "192.0.2.14",
+              "pair_key": "0b1d2e3f-5d47-4a90-9c6e-3f2b8c1e4a5b", "joining": true}
+},
+"next_host_id": 5
+```
+
+`id` is permanent and never reused; conversion numbers the INI nodes in alphabetical
+order. `slot` (0-31) is the position used in votes and messages. `pair_key` identifies
+the installation which was added. A host with `joining` receives everything, but does
+not vote or host resources. Only `lcs host` commands change these fields: import keeps
+the receiving cluster's hosts and ignores those in the document. One decision may add
+or remove one voting host, so that majorities before and after it always overlap.
+
+The member list which existed when a cluster was created or converted is kept in
+`cluster.json` in the state directory together with this host's name, number and the
+cluster's timing. It identifies the cluster in journals and connections while the host
+list changes. `waiting.json` marks a host without a cluster; other state next to it is
+unfinished or obsolete.
+
 Subsequent creation, or changing a resource type, VIP address/interface or service
 unit, assigns the new committed revision as birth. Edits to hooks, dependencies,
 priorities and groups preserve birth. Deletion followed by recreation always

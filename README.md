@@ -34,7 +34,30 @@ Systemd service resources use D-Bus through sd-bus and are enabled by default on
 
 Copy resulting lcs and lcsd to /usr/local/bin or install precompiled package
 
-lcsd looks for config by default in /etc/lcs/lcs.conf, simple config looks like this (see examples/ for more complex setups)
+lcsd looks for config by default in /etc/lcs/lcs.conf. The same three lines are enough on every host:
+
+```
+[cluster]
+name = demo
+secret = something        # optional, must be the same everywhere
+```
+
+Start lcsd on all hosts. They wait until they are told which cluster they belong to. On one of them run
+
+```
+lcs cluster init
+lcs host add server2
+lcs host add server3 role=quorum-only
+lcs resource create vip1 vip address=192.168.10.50/24 interface=eth0
+lcs status
+```
+
+See [the manual](docs/manual.md#hosts) for removing and replacing hosts.
+
+## Listing hosts in the configuration file
+
+Clusters can also be described completely in the file, as in versions before 1.2. LCS imports such
+a file once and manages hosts and resources with the commands above afterwards. Simple config looks like this (see examples/ for more complex setups)
 
 ```
 # Comments starting with # or ; are supported on whole lines and after values

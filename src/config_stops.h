@@ -49,7 +49,10 @@ void lcs_config_stops_forget(lcs_config_stops_t *stops, size_t node);
 void lcs_config_stops_process(lcs_config_stops_t *stops, const lcs_config_t *cfg, uint32_t online, uint64_t now_ms);
 /* May this member install? See verified. A reachable member is never excused:
  * it may still be stopping. err names one whose cleanup needs repair, and is
- * otherwise empty; keep asking, since the repair needs no action here. */
-bool lcs_config_stops_check(const lcs_config_stops_t *stops, const lcs_config_t *cfg, size_t self,
+ * otherwise empty; keep asking, since the repair needs no action here.
+ * target, when known, is the configuration being installed. A connected host
+ * which becomes a member with it must have stored it first: leases depend on its
+ * vote from then on. */
+bool lcs_config_stops_check(const lcs_config_stops_t *stops, const lcs_config_t *cfg, const lcs_config_t *target, size_t self,
                            uint64_t revision, uint64_t now_ms, bool *verified, char *err, size_t err_len);
 #endif

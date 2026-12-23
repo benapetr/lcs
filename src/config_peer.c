@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "config_peer.h"
+#include "cluster.h"
 #include "config_reload.h"
 #include "config_candidate.h"
 #include "config_live.h"
@@ -55,6 +56,22 @@ int config_peer_propose_client(uint64_t id, const lcs_config_value_t *requested,
             instances[i] = peer->instance_id;
     }
     return lcs_config_transactions_propose_client(&g_state.config_transactions, instances, id, requested, client_digest, lcs_now_ms());
+}
+
+int config_peer_force(const lcs_config_t *next, const lcs_config_value_t *value)
+{
+    if (config_reload_in_progress() || !config_peer_configuration_vote_ready() || cluster_has_quorum()) return -1;
+    const lcs_config_agreement_t *agreement = &g_state.config_runtime.agreement;
+    lcs_config_agreement_job_t job = {.action = LCS_CONFIG_CHECKPOINT, .revision = value->revision, .value = value,
+        .ballot = lcs_config_agreement_next_ballot(agreement, g_state.config_transactions.proposer.observed_ballot)};
+    for (size_t i = 0; i < next->node_count; i++)
+        if (lcs_config_host_votes(next, i)) job.voters |= UINT32_C(1) << i;
+    memcpy(job.parent_digest, agreement->committed.digest, sizeof(job.parent_digest));
+    char error[256] = "";
+    int result = !job.ballot ? -1 : lcs_config_coordinator_start_checkpoint(&g_state.config_coordinator, &job, error, sizeof(error));
+    if (result) lcs_log_error("forced host removal was not stored: %s", *error ? error : "configuration writer is busy");
+    else lcs_log_warn("host list changed without quorum at the request of an administrator, revision=%llu", (unsigned long long)value->revision);
+    return result;
 }
 
 int config_peer_propose(uint64_t id, const lcs_config_value_t *requested)
@@ -657,10 +674,23 @@ static void process_checkpoint_sync(void)
         lcs_config_transactions_init(&g_state.config_transactions, coordinator, g_state.instance_id);
     lcs_config_sync_t *sync = &g_state.config_transactions.sync;
     uint64_t now = lcs_now_ms();
-    if ((sync->phase >= LCS_CONFIG_SYNC_QUERYING && sync->phase <= LCS_CONFIG_SYNC_PERSISTING) ||
-        now < sync->next_ms || sync->serial == UINT64_MAX)
+    if ((sync->phase >= LCS_CONFIG_SYNC_QUERYING && sync->phase <= LCS_CONFIG_SYNC_PERSISTING) || sync->serial == UINT64_MAX)
         return;
+    /* A joining host gets no votes to cast, so nobody sends it a decision. When
+     * it becomes a member, running leases already depend on it: follow a peer
+     * which announces a newer revision without waiting for the next round. */
+    bool behind = false;
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+    {
+        const peer_runtime_t *peer = &g_state.peers[i];
+        if ((int)i == g_state.self_index || peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED || !peer->config_status_known ||
+            peer->config_status.claims.stopped <= runtime->agreement.committed.revision) continue;
+        behind = true; sync->cursor = i;
+        break;
+    }
+    if (now < sync->next_ms && (!behind || now < sync->hurry_ms)) return;
     sync->next_ms = now + 1000u;
+    sync->hurry_ms = now + 100u;
     for (size_t scanned = 0; scanned < g_state.cfg.node_count; scanned++)
     {
         size_t node = sync->cursor++ % g_state.cfg.node_count;

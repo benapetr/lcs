@@ -8,6 +8,7 @@
 #include "config_peer.h"
 #include "config_manager.h"
 #include "config_export_protocol.h"
+#include "membership.h"
 #include "config_request_status_protocol.h"
 #include "config_mutation_protocol.h"
 #include "config_mutation_diagnostic.h"
@@ -382,6 +383,8 @@ static int cli_server_queue_export_chunk(int epoll_fd, int slot_idx)
     client->export_offset += size; return 1;
 }
 
+static bool cli_server_definitions_enabled(void);
+
 static int cli_server_queue_export(int epoll_fd, int slot_idx, const lcs_frame_header_t *header, const void *payload)
 {
     uint8_t selection; char error[256];
@@ -389,7 +392,21 @@ static int cli_server_queue_export(int epoll_fd, int slot_idx, const lcs_frame_h
     if (lcs_config_export_request_decode(payload, header->length, &selection))
     { cli_server_queue_error(epoll_fd, slot_idx, header->seq, LCS_DIAG_INVALID_REQUEST, "invalid configuration export request"); return 0; }
     client->export_selection = selection; client->export_seq = header->seq;
-    if (g_state.resource_generation_enabled)
+    if (selection == LCS_CONFIG_EXPORT_JOIN)
+    {
+        const lcs_config_runtime_t *runtime = &g_state.config_runtime;
+        if (!cli_server_definitions_enabled() || config_manager_applying())
+        {
+            uint16_t code = !g_state.resource_generation_enabled ? LCS_DIAG_NOT_ACTIVATED :
+                g_state.self_index >= 0 && g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_FULL ?
+                LCS_DIAG_FULL_MEMBER_REQUIRED : LCS_DIAG_DEFINITIONS_FENCED;
+            cli_server_queue_error(epoll_fd, slot_idx, header->seq, code, "join data is not available"); return 0;
+        }
+        client->export_document = lcs_membership_package(runtime, &g_state.cfg);
+        client->export_length = client->export_document ? strlen(client->export_document) : 0;
+        client->export_revision = runtime->agreement.committed.revision; client->export_authority = 1;
+    }
+    else if (g_state.resource_generation_enabled)
     {
         const lcs_config_value_t *value = selection == LCS_CONFIG_EXPORT_APPLIED ?
             &g_state.config_runtime.application.applied : &g_state.config_runtime.agreement.committed;
@@ -528,12 +545,16 @@ static int cli_server_validate_interfaces(const lcs_config_t *before, const lcs_
     return 0;
 }
 
-static bool cli_server_host_change_allowed(const char *action, const char *name, lcs_diagnostic_t *diagnostic,
+static bool cli_server_host_change_allowed(const lcs_config_mutation_t *request, lcs_diagnostic_t *diagnostic,
                                            char *error, size_t error_len)
 {
+    const char *action = request->argv[1], *name = request->argv[2];
     int slot = lcs_config_node_index(&g_state.cfg, name);
-    if (!strcmp(action, "remove") && slot == g_state.self_index)
-        lcs_diagnostic_set(diagnostic, LCS_DIAG_LOCAL_HOST, name, NULL, NULL);
+    bool forced = !strcmp(action, "force-remove"), local = false;
+    for (int i = 2; (forced || !strcmp(action, "remove")) && i < request->argc; i++)
+        local = local || lcs_config_node_index(&g_state.cfg, request->argv[i]) == g_state.self_index;
+    if (local) lcs_diagnostic_set(diagnostic, LCS_DIAG_LOCAL_HOST, g_state.cfg.self_name, NULL, NULL);
+    else if (forced && request->argc > 3 && cluster_has_quorum()) lcs_diagnostic_set(diagnostic, LCS_DIAG_ONE_HOST, NULL, NULL, NULL);
     /* From this change on the host counts for quorum, so it must be able to vote. */
     else if (!strcmp(action, "ready") && slot >= 0 && cluster_node_state((size_t)slot) != LCS_NODE_ONLINE)
         lcs_diagnostic_set(diagnostic, LCS_DIAG_HOST_NOT_READY, name, NULL, NULL);
@@ -614,8 +635,9 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
             else cli_server_reason(&diagnostic, LCS_DIAG_DEFINITIONS_FENCED, error, sizeof(error), "definition edits are fenced during recovery, application or reload; inspect config status before retrying");
         }
         else if (!import_document && !strcmp(request->argv[0], "host") && request->argc >= 3 &&
-            !cli_server_host_change_allowed(request->argv[1], request->argv[2], &diagnostic, error, sizeof(error))) { /* Explained. */ }
-        else if (!cluster_has_quorum()) cli_server_reason(&diagnostic, LCS_DIAG_NO_QUORUM, error, sizeof(error), "no quorum; restore peer connectivity before submitting definitions");
+            !cli_server_host_change_allowed(request, &diagnostic, error, sizeof(error))) { /* Explained. */ }
+        else if (!cluster_has_quorum() && (import_document || request->argc < 3 || strcmp(request->argv[0], "host") ||
+            strcmp(request->argv[1], "force-remove"))) cli_server_reason(&diagnostic, LCS_DIAG_NO_QUORUM, error, sizeof(error), "no quorum; restore peer connectivity before submitting definitions");
         else if (!config_peer_configuration_vote_ready())
             cli_server_reason(&diagnostic, LCS_DIAG_COORDINATOR_BUSY, error, sizeof(error), "configuration coordinator is busy or not admitted; refresh status and retry");
         else
@@ -632,7 +654,8 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
                 lcs_resource_config_encode(&configs[1], revision + 1, &document, &length, error, sizeof(error)) ||
                 lcs_config_value_init(&value, runtime->base, request->id, document, length, error, sizeof(error))) { /* No submission. */ }
             else if (g_state.config_transactions.proposer.id == UINT64_MAX ||
-                config_peer_propose_client(g_state.config_transactions.proposer.id + 1, &value, descriptor))
+                (cluster_has_quorum() ? config_peer_propose_client(g_state.config_transactions.proposer.id + 1, &value, descriptor) :
+                 config_peer_force(&configs[1], &value)))
                 cli_server_reason(&diagnostic, LCS_DIAG_PROPOSAL_NOT_ADMITTED, error, sizeof(error), "proposal not admitted: coordinator busy, history full or wire-6 quorum unavailable; inspect config status and restore compatible peers before retrying");
             else
             {
@@ -719,7 +742,7 @@ static int cli_server_process_frame(int epoll_fd, int slot_idx, const lcs_frame_
     if ((g_state.config_runtime.requires_recovery || config_manager_applying() ||
          (g_state.resource_generation_enabled && g_state.config_application_remapping)) &&
         hdr->type != LCS_MSG_STATUS_REQ && hdr->type != LCS_MSG_CONFIG_STATUS_REQ && hdr->type != LCS_MSG_CONFIG_EXPORT_REQ &&
-        hdr->type != LCS_MSG_CONFIG_REQUEST_STATUS_REQ)
+        hdr->type != LCS_MSG_CONFIG_REQUEST_STATUS_REQ && hdr->type != LCS_MSG_CLUSTER_INIT_REQ)
     {
         cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, LCS_DIAG_DEFINITIONS_FENCED, config_manager_applying() ?
             "resource configuration application is active; local mutations are fenced" :
@@ -751,6 +774,9 @@ static int cli_server_process_frame(int epoll_fd, int slot_idx, const lcs_frame_
             break;
         case LCS_MSG_RESOURCE_STOP_REQ:
             cli_server_queue_resource_control(epoll_fd, slot_idx, LCS_MSG_RESOURCE_STOP_RESP, hdr->seq, payload, hdr->length, true);
+            break;
+        case LCS_MSG_CLUSTER_INIT_REQ:
+            cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, LCS_DIAG_IN_CLUSTER, "this node already belongs to a cluster");
             break;
         case LCS_MSG_RELOAD_REQ:
             cli_server_queue_reload(epoll_fd, slot_idx, hdr->seq, hdr->length);

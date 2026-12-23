@@ -225,6 +225,11 @@ bool lcs_config_agreement_ballot_valid(const lcs_config_agreement_t *agreement,
     return ballot >> 5 && (agreement->base->dynamic_hosts || (ballot & 31) < agreement->base->node_count);
 }
 
+bool lcs_config_agreement_decided(const lcs_config_agreement_t *agreement)
+{
+    return agreement->base->dynamic_hosts ? agreement->committed_voters != 0 : quorum(agreement, agreement->committed_voters);
+}
+
 bool lcs_config_agreement_has_quorum(const lcs_config_agreement_t *agreement, uint32_t voters)
 {
     return quorum(agreement, voters);
@@ -397,9 +402,7 @@ static int load(lcs_config_agreement_t *agreement, const char *document, size_t 
             goto invalid;
     }
     else if (!digest_valid(parent) || !lcs_config_agreement_ballot_valid(agreement, agreement->committed_ballot) ||
-             /* The hosts voting on a snapshot are those of its predecessor. */
-             (agreement->base->dynamic_hosts ? !agreement->committed_voters :
-              !quorum(agreement, agreement->committed_voters)) || agreement->promised < agreement->committed_ballot)
+             !lcs_config_agreement_decided(agreement) || agreement->promised < agreement->committed_ballot)
         goto invalid;
     if (agreement->promised && !lcs_config_agreement_ballot_valid(agreement, agreement->promised))
         goto invalid;

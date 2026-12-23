@@ -77,6 +77,10 @@ enum {
     LCS_DIAG_LOCAL_HOST = 67,
     LCS_DIAG_HOST_NOT_READY = 68,
     LCS_DIAG_WAITING = 69,
+    LCS_DIAG_IN_CLUSTER = 70,
+    LCS_DIAG_CLUSTER_INIT_FAILED = 71,
+    LCS_DIAG_JOIN_FAILED = 72,
+    LCS_DIAG_ONE_HOST = 73,
 };
 typedef struct {
     uint16_t code;
@@ -165,6 +169,10 @@ static inline const char *lcs_diagnostic_name(uint16_t code)
         case LCS_DIAG_LOCAL_HOST: return "local-host";
         case LCS_DIAG_HOST_NOT_READY: return "host-not-ready";
         case LCS_DIAG_WAITING: return "not-in-cluster";
+        case LCS_DIAG_IN_CLUSTER: return "already-in-cluster";
+        case LCS_DIAG_CLUSTER_INIT_FAILED: return "cluster-init-failed";
+        case LCS_DIAG_JOIN_FAILED: return "join-failed";
+        case LCS_DIAG_ONE_HOST: return "one-host-at-a-time";
         default: return "unknown-error";
     }
 }

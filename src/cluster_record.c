@@ -144,5 +144,5 @@ int lcs_cluster_record_load(lcs_config_store_t *store, lcs_config_t *cfg, bool e
         return -1;
     }
     snprintf(cfg->self_name, sizeof(cfg->self_name), "%s", member);
-    return 0;
+    return lcs_config_finalize(cfg, err, err_len);
 }

@@ -2,6 +2,9 @@
 
 ## v1.2.0
 
+- Clusters no longer have to be described in the configuration file. With only `name` and optionally `secret` configured, `lcs cluster init` creates a cluster and `lcs host add/list/remove` manage its hosts at runtime, without interrupting running resources. Existing `[node]` sections are imported once after an upgrade.
+- Hosts have permanent numbers and quorum follows the agreed list. A new host counts only once it is synchronized. Dead hosts can be removed, also without a majority (`--force`), and learn about it when they return.
+
 - Added persistent dynamic `resource enable/disable`, separate from runtime start/stop, with enable initiating placement and disable draining resources.
 - Classified backend failures: permanent start failures latch per node, temporary failures retry with capped backoff, and unsafe cleanup retains fences until verified or manually retried. Missing-interface VIP cleanup verifies actual address absence; runtime failures remain in RAM.
 - Extended unreleased local status to format 1005 with separate enabled, runtime-stop and failure facts. Peer protocol remains 6 with released wire-5 rolling-upgrade support.

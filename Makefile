@@ -26,9 +26,9 @@ COMMON_OBJS = src/config.o src/log.o src/protocol.o src/util.o src/source_allowl
 LCSD_OBJS = src/lcsd.o src/vip.o src/cluster.o src/peer.o src/lease.o \
             src/resources.o src/group.o src/cli_server.o src/move.o src/metrics.o src/epoll_util.o src/config_reload.o \
             src/scheduler.o src/systemd_service.o src/config_candidate.o src/resource_config.o src/config_store.o src/config_bootstrap.o \
-            src/config_agreement.o src/config_requests.o src/config_agreement_worker.o src/config_application.o src/config_transfer.o src/config_runtime.o src/config_peer.o src/config_activation.o src/cluster_record.o src/membership.o src/config_initialization.o src/config_freeze_protocol.o src/config_barrier.o src/config_readiness.o src/config_coordinator.o src/config_transaction.o src/config_reconcile.o src/resource_frame.o src/resource_generation.o src/config_live.o src/config_projection.o src/config_startup.o src/config_recovery.o src/config_recovery_live.o src/config_manager.o src/config_mutation_diagnostic.o \
+            src/config_agreement.o src/config_requests.o src/config_agreement_worker.o src/config_application.o src/config_transfer.o src/config_runtime.o src/config_peer.o src/config_activation.o src/cluster_record.o src/membership.o src/pairing.o src/waiting.o src/config_initialization.o src/config_freeze_protocol.o src/config_barrier.o src/config_readiness.o src/config_coordinator.o src/config_transaction.o src/config_reconcile.o src/resource_frame.o src/resource_generation.o src/config_live.o src/config_projection.o src/config_startup.o src/config_recovery.o src/config_recovery_live.o src/config_manager.o src/config_mutation_diagnostic.o \
             $(COMMON_OBJS)
-LCS_OBJS = src/lcs.o src/config_candidate.o src/resource_config.o $(COMMON_OBJS)
+LCS_OBJS = src/lcs.o src/lcs_host.o src/pairing.o src/config_candidate.o src/resource_config.o $(COMMON_OBJS)
 
 .PHONY: all clean install check-json-deps
 
@@ -49,7 +49,7 @@ src/config_application.o: CPPFLAGS += $(JANSSON_CFLAGS) $(CRYPTO_CFLAGS)
 src/config_application.o: | check-json-deps
 src/cluster_record.o: CPPFLAGS += $(JANSSON_CFLAGS) $(CRYPTO_CFLAGS)
 src/cluster_record.o: | check-json-deps
-src/membership.o: CPPFLAGS += $(JANSSON_CFLAGS)
+src/membership.o src/pairing.o src/lcs_host.o: CPPFLAGS += $(JANSSON_CFLAGS)
 src/config_runtime.o: CPPFLAGS += $(JANSSON_CFLAGS)
 src/config_activation.o: CPPFLAGS += $(JANSSON_CFLAGS) $(CRYPTO_CFLAGS)
 src/config_activation.o: | check-json-deps

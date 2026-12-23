@@ -3,7 +3,7 @@
 #include <string.h>
 
 static bool selection_valid(uint8_t selection)
-{ return selection == LCS_CONFIG_EXPORT_COMMITTED || selection == LCS_CONFIG_EXPORT_APPLIED; }
+{ return selection >= LCS_CONFIG_EXPORT_COMMITTED && selection <= LCS_CONFIG_EXPORT_JOIN; }
 
 int lcs_config_export_request_encode(uint8_t selection, void *payload, size_t cap, size_t *length)
 {
@@ -25,7 +25,7 @@ static bool chunk_valid(const lcs_config_export_chunk_t *chunk, size_t size)
     return chunk->authority <= 1 && selection_valid(chunk->selection) &&
         ((chunk->authority == 0 && chunk->revision == 0) ||
          (chunk->authority == 1 && chunk->revision && chunk->revision <= INT64_MAX)) &&
-        chunk->total && chunk->total <= LCS_RESOURCE_DOCUMENT_MAX && chunk->offset < chunk->total &&
+        chunk->total && chunk->total <= (chunk->selection == LCS_CONFIG_EXPORT_JOIN ? LCS_CONFIG_EXPORT_MAX : LCS_RESOURCE_DOCUMENT_MAX) && chunk->offset < chunk->total &&
         size && size <= LCS_MAX_FRAME - LCS_CONFIG_EXPORT_HEADER_SIZE && size <= chunk->total - chunk->offset;
 }
 int lcs_config_export_chunk_encode(const lcs_config_export_chunk_t *chunk, const void *data, size_t size,

@@ -93,6 +93,10 @@ bool config_manager_placement_paused(void)
         phase < LCS_CONFIG_RECONCILE_DRAIN || phase > LCS_CONFIG_RECONCILE_INSTALL);
 }
 bool config_manager_failed(void) { return manager.failed; }
+bool config_manager_may_leave(void)
+{
+    return manager.enabled && (manager.active || (manager.recovery.cleanup && !manager.recovery.next_cleanup));
+}
 
 /* Blocked locally, or waiting for another member whose cleanup needs repair. */
 static bool application_obstructed(void)

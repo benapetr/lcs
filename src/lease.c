@@ -799,6 +799,28 @@ int lease_complete_owner_release(int resource_idx, int owner_idx, uint64_t epoch
     return 1;
 }
 
+static void clear_remote_owner(resource_runtime_t *res)
+{
+    res->owner_node = -1;
+    res->owner_instance_id = 0;
+    res->state = LCS_RES_STOPPED;
+    res->lease_id = 0;
+    res->lease_deadline_ms = 0;
+    res->renew_after_ms = 0;
+    res->failover_pending = true;
+    res->conflict_reason[0] = '\0';
+}
+
+void lease_forget_host(int node_idx)
+{
+    for (size_t i = 0; i < g_state.cfg.resource_count; i++)
+        if (g_state.resources[i].owner_node == node_idx)
+        {
+            lcs_log_info("resource %s was last owned by a removed host", g_state.cfg.resources[i].name);
+            clear_remote_owner(&g_state.resources[i]);
+        }
+}
+
 void lease_expire_remote(void)
 {
     uint64_t now = lcs_now_ms();
@@ -822,13 +844,6 @@ void lease_expire_remote(void)
                      (unsigned long long)res->epoch,
                      res->lease_deadline_ms && now > res->lease_deadline_ms ?
                      (unsigned long long)(now - res->lease_deadline_ms) : 0ull);
-        res->owner_node = -1;
-        res->owner_instance_id = 0;
-        res->state = LCS_RES_STOPPED;
-        res->lease_id = 0;
-        res->lease_deadline_ms = 0;
-        res->renew_after_ms = 0;
-        res->failover_pending = true;
-        res->conflict_reason[0] = '\0';
+        clear_remote_owner(res);
     }
 }

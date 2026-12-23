@@ -68,9 +68,11 @@ bool lcs_config_runtime_activation_chosen(const lcs_config_runtime_t *runtime)
     return runtime && runtime->requires_recovery && runtime->base &&
         runtime->activation.base == runtime->base && runtime->activation.requests_required &&
         lcs_config_barrier_valid(&runtime->barrier, &runtime->activation, &runtime->agreement, &runtime->application) &&
-        runtime->agreement.committed.revision == 1 && runtime->agreement.committed_ballot &&
+        runtime->agreement.committed.revision && runtime->agreement.committed_ballot &&
         runtime->agreement.committed_voters &&
-        !strcmp(runtime->agreement.parent_digest, runtime->activation.baseline.digest) &&
+        /* A joining host, or one which missed the activation, starts later. */
+        (runtime->agreement.committed.revision > 1 ||
+         !strcmp(runtime->agreement.parent_digest, runtime->activation.baseline.digest)) &&
         lcs_config_value_equal(&runtime->application.applied, &runtime->activation.baseline) &&
         (!runtime->application.pending.document ||
          lcs_config_value_equal(&runtime->application.pending, &runtime->agreement.committed)) &&

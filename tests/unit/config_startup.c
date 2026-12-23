@@ -610,7 +610,8 @@ static void test_quorum_recovery_manager_and_cancellation(void)
     for (unsigned i = 0; manager.phase != LCS_CONFIG_RECOVERY_READY && i < 5000; i++)
     { assert(lcs_config_recovery_process(&manager, lcs_now_ms()) >= 0); usleep(1000); }
     assert(manager.phase == LCS_CONFIG_RECOVERY_READY && installed.count == 1 && installed.revisions[0] == 2);
-    assert(access(trace, F_OK) < 0 && errno == ENOENT && !stops.stopped && !lcs_config_coordinator_can_vote(&coordinator));
+    assert(access(trace, F_OK) < 0 && errno == ENOENT && !lcs_config_coordinator_can_vote(&coordinator));
+    assert(stops.stopped == coordinator.runtime->agreement.committed.revision); /* Nothing ever runs here. */
     /* A learned checkpoint wakes a READY controller without granting a vote. */
     lcs_config_t *cfg = malloc(sizeof(*cfg)); assert(cfg); uint64_t revision;
     assert(!lcs_resource_config_decode(runtime.application.applied.document, runtime.application.applied.length,

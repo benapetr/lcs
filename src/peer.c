@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Petr Bena <petr@bena.rocks>
 
 #include "peer.h"
+#include "pairing.h"
 
 #include "cluster.h"
 #include "config_reload.h"
@@ -433,14 +434,20 @@ static int peer_update_epoll(int epoll_fd, int node_idx)
     return epoll_ctl(epoll_fd, EPOLL_CTL_MOD, peer->fd, &ev);
 }
 
+/* Dynamic members identify the cluster by its original members and their
+ * definitions, which a member still finishing conversion also has. */
+static const lcs_genesis_t *cluster_identity(void)
+{
+    const lcs_config_t *base = g_state.config_runtime.base;
+    return base && (g_state.resource_generation_enabled || base->dynamic_hosts) ? &base->genesis : NULL;
+}
+
 static int peer_encode_hello(unsigned char *payload, size_t cap, size_t *len, uint8_t mode)
 {
-    /* Dynamic members identify the cluster by its original members and their
-     * definitions, which a member still finishing conversion also has. */
     const lcs_config_t *cfg = &g_state.cfg;
     lcs_genesis_t g = {.node_count = (uint16_t)cfg->node_count, .group_count = (uint16_t)cfg->group_count,
         .resource_count = (uint16_t)cfg->resource_count};
-    if (g_state.resource_generation_enabled && g_state.config_runtime.base) g = g_state.config_runtime.base->genesis;
+    if (cluster_identity()) g = *cluster_identity();
     else
     {
         g.voting_fingerprint = lcs_config_voting_fingerprint(cfg);
@@ -478,6 +485,28 @@ static int peer_encode_hello(unsigned char *payload, size_t cap, size_t *len, ui
 }
 
 static bool g_hello_from_removed_host;
+
+/* Agreed hosts may be known by name; use the addresses it resolved to. */
+static bool source_is_host(size_t node_idx, const struct sockaddr *source)
+{
+    const peer_runtime_t *peer = &g_state.peers[node_idx];
+    if (!lcs_config_host_present(&g_state.cfg, node_idx) || (int)node_idx == g_state.self_index)
+        return false;
+    if (lcs_source_same_ip(source, (const struct sockaddr *)&g_state.cfg.nodes[node_idx].numeric_address))
+        return true;
+    for (size_t i = 0; g_state.cfg.dynamic_hosts && i < peer->resolved_addr_count; i++)
+        if (lcs_source_same_ip(source, (const struct sockaddr *)&peer->resolved_addrs[i]))
+            return true;
+    return false;
+}
+
+static bool source_is_any_host(const struct sockaddr *source)
+{
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+        if (source_is_host(i, source))
+            return true;
+    return false;
+}
 
 static int peer_decode_hello(const void *payload, size_t len, const struct sockaddr *source, int *node_idx,
                              uint64_t *instance_id, uint8_t *mode,
@@ -539,6 +568,7 @@ static int peer_decode_hello(const void *payload, size_t len, const struct socka
     }
     int idx = lcs_config_node_index(&g_state.cfg, name);
     g_hello_from_removed_host = g_state.resource_generation_enabled && g_state.cfg.dynamic_hosts &&
+        *protocol_version >= LCS_PROTO_FEATURE_RESOURCE_GENERATION &&
         (idx < 0 || idx != (int)remote_idx) && !strcmp(cluster_name, g_state.cfg.cluster_name) &&
         !strcmp(secret, g_state.cfg.secret);
     if (idx < 0)
@@ -546,8 +576,7 @@ static int peer_decode_hello(const void *payload, size_t len, const struct socka
         snprintf(error, error_len, "configuration mismatch: node '%s' is not in the local cluster membership", name);
         return -1;
     }
-    const lcs_genesis_t *genesis = g_state.resource_generation_enabled && g_state.config_runtime.base ?
-        &g_state.config_runtime.base->genesis : NULL;
+    const lcs_genesis_t *genesis = cluster_identity();
     if (idx != (int)remote_idx || node_count != (genesis ? genesis->node_count : g_state.cfg.node_count) ||
         role != (uint16_t)lcs_config_member_role(&g_state.cfg.nodes[idx]))
     {
@@ -573,7 +602,7 @@ static int peer_decode_hello(const void *payload, size_t len, const struct socka
      * since processing those proofs can change local reload state. Outbound
      * connections already target the configured numeric peer IP. */
     if (g_state.cfg.peers_only && source &&
-        !lcs_source_same_ip(source, (const struct sockaddr *)&g_state.cfg.nodes[idx].numeric_address))
+        !source_is_host((size_t)idx, source))
     {
         snprintf(error, error_len, "peer source IP does not match the claimed node's configured address");
         return -1;
@@ -993,6 +1022,17 @@ static void peer_receive_removed(int node_idx, const void *payload, size_t lengt
 static int handshake_process_frame(int epoll_fd, int slot_idx, const lcs_frame_header_t *hdr, const unsigned char *payload)
 {
     inbound_handshake_t *hs = &g_state.handshakes[slot_idx];
+    if (hdr->type == LCS_MSG_PAIR_QUERY && g_state.self_index >= 0)
+    {
+        const lcs_node_config_t *self = &g_state.cfg.nodes[g_state.self_index];
+        char *answer = lcs_pairing_answer(&g_state.cfg, self->name, self->pair_key, g_state.cfg.cluster_uuid, NULL,
+                                          payload, hdr->length);
+        int queued = !answer ? -1 : peer_queue_raw_frame(hs->outbuf, LCS_PEER_INBUF_SIZE, &hs->out_off, &hs->out_len,
+                                                        LCS_MSG_PAIR_INFO, hdr->seq, answer, (uint32_t)strlen(answer));
+        free(answer);
+        hs->reject_after_flush = true;
+        return queued ? -1 : handshake_flush_output(epoll_fd, slot_idx);
+    }
     if (hdr->type != LCS_MSG_HELLO)
     {
         lcs_log_warn("peer client sent message type %u before HELLO", hdr->type);
@@ -1870,7 +1910,7 @@ void peer_pump_epoll_event(int epoll_fd, const struct epoll_event *ev)
             if (!lcs_source_allowlist_contains(&g_state.cfg.source_allowlist,
                                                (const struct sockaddr *)&source) ||
                 (g_state.cfg.peers_only &&
-                 !lcs_config_source_is_peer(&g_state.cfg, (const struct sockaddr *)&source)))
+                 !source_is_any_host((const struct sockaddr *)&source)))
             {
                 char address[NI_MAXHOST] = "unknown";
                 (void)getnameinfo((const struct sockaddr *)&source, source_len,
@@ -2102,6 +2142,7 @@ void peer_adopt_hosts(int epoll_fd, const lcs_config_t *previous)
         peer->fd = -1;
         lcs_config_transactions_disconnect(&g_state.config_transactions, i);
         lcs_config_stops_forget(&g_state.config_stops, i);
+        lease_forget_host((int)i);
         if (!after)
             continue;
         const lcs_node_config_t *node = &g_state.cfg.nodes[i];

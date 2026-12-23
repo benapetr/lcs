@@ -129,16 +129,65 @@ Quorum is calculated as `floor(voting_members / 2) + 1`. In a 3-node cluster any
 
 ---
 
+# Hosts
+
+A host with neither `[node]` sections nor saved cluster state is *waiting*: it does not vote or run anything, and answers only requests to create or join a cluster.
+
+| Command | Effect |
+|---------|--------|
+| `lcs cluster init [address=ADDRESS]` | Create a cluster with this host as its only member. `address` is needed only when other hosts use `peers_only`. |
+| `lcs host add ADDRESS [port=PORT] [role=full-member\|quorum-only]` | Add the waiting host at `ADDRESS`, a name or IP which all other members can reach. Run it on a full member. |
+| `lcs host list` | Show all hosts with their permanent number, role, state and address. |
+| `lcs host remove NAME` | Remove a host. Run it on another full member. |
+
+The cluster `name` and `secret` must be the same on both sides when a host is added. Afterwards a random cluster UUID identifies the cluster. A new host takes its lease timing from the cluster, not from its file. Its name is `node` from its file, or else its fully qualified host name.
+
+A new host first copies the configuration and counts for quorum only once it is connected and up to date. If `lcs host add` is interrupted, run it again. Running resources are not interrupted by adding hosts, nor by removing hosts which do not run them.
+
+Hosts are changed one at a time and need quorum. Mind how it changes with the size of the cluster:
+
+| Voting hosts | Votes needed | Hosts that may fail |
+|--------------|--------------|---------------------|
+| 1 | 1 | 0 |
+| 2 | 2 | 0 |
+| 3 | 2 | 1 |
+| 4 | 3 | 1 |
+| 5 | 3 | 2 |
+
+Two hosts are therefore less available than one. Add a third one, `quorum-only` if it should not run resources.
+
+## Removing a dead host
+
+`lcs host remove NAME` also works when the host is down. Resources it ran start elsewhere after its last lease expired. If it comes back later, the other hosts tell it that it was removed: it stops everything and waits. It keeps its old state in the `removed` subdirectory of the state directory. Add it again with `lcs host add`; it gets a new number.
+
+A reinstalled host, or one whose state directory was lost, is a new host. Remove the old entry first, then add it.
+
+## Lost majority
+
+If so many hosts are permanently lost that no quorum is left, name all of them on one remaining host:
+
+```
+lcs host remove server1 server2 --force
+```
+
+Run this on one host only, and only if the removed hosts are really down: hosts which still run and see each other would continue as a second cluster and could activate the same addresses.
+
+## Clusters upgraded from 1.1
+
+Hosts from `[node]` sections are imported in alphabetical order and get the numbers 1, 2, 3 and so on. All commands above work once every node was upgraded. The `[node]` sections may then be deleted; as long as they exist, their `address` and `port` are still used by that node to reach the original hosts.
+
+---
+
 # Configuration
 
-Configuration uses an INI-style file. The same format is used on every node; only the `node` key in the `[cluster]` section differs per host. Comments starting with `#` or `;` may be whole-line comments or inline comments after values.
+Configuration uses an INI-style file. New clusters need only `name` and optionally `secret` in the `[cluster]` section, the same on every host; see [Hosts](#hosts). `[node]`, `[group]`, `[vip]` and `[service]` sections describe a whole cluster in the file. They are imported once, when all listed nodes run version 1.2 or newer, and ignored afterwards. Comments starting with `#` or `;` may be whole-line comments or inline comments after values.
 
 ## `[cluster]`
 
 | Key | Required | Default | Description |
 |-----|----------|---------|-------------|
 | `name` | yes | — | Cluster name. Must be identical on all nodes. |
-| `node` | yes | — | Local node name. Must match one `[node NAME]` section. |
+| `node` | with `[node]` sections | fully qualified host name | Local node name, at most 63 characters. Must match one `[node NAME]` section if there are any. |
 | `bind` | no | *(all addresses)* | Local bind address for daemon-to-daemon TCP. |
 | `allow_from` | no | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Comma-separated source CIDRs accepted on the peer TCP listener. `0.0.0.0/0` disables filtering for both IPv4 and IPv6. Changes require restart. |
 | `peers_only` | no | `false` | Additionally require an incoming source to match a configured remote node IP, and HELLO's claimed node to match that source. Requires an explicit numeric `address` for every node. Changes require restart. |
@@ -317,7 +366,7 @@ Set `pidfile` in the configuration if you want `lcsd` to write a pidfile in this
 
 # Local CLI
 
-`lcs` communicates with the local `lcsd` through the configured Unix domain socket (default `/run/lcs/lcsd.sock`). All `lcs` commands target the local daemon and do not connect directly to cluster TCP ports on other nodes.
+`lcs` communicates with the local `lcsd` through the configured Unix domain socket (default `/run/lcs/lcsd.sock`). Only `lcs host add` also connects to another host, to the TCP port of the host being added.
 
 ## `lcs` command line
 
@@ -328,6 +377,10 @@ lcs [--version]
 lcs [-s SOCKET|--socket SOCKET] status
 lcs [-s SOCKET|--socket SOCKET] nrpe
 lcs [-s SOCKET|--socket SOCKET] reload
+lcs [-s SOCKET|--socket SOCKET] cluster init [address=ADDRESS]
+lcs [-s SOCKET|--socket SOCKET] host add ADDRESS [port=PORT] [role=full-member|quorum-only]
+lcs [-s SOCKET|--socket SOCKET] host list
+lcs [-s SOCKET|--socket SOCKET] host remove NAME [--force]
 lcs [-s SOCKET|--socket SOCKET] resource list
 lcs [-s SOCKET|--socket SOCKET] resource move RESOURCE NODE
 lcs [-s SOCKET|--socket SOCKET] resource start RESOURCE
@@ -354,6 +407,7 @@ Commands:
 | `status` | Print cluster quorum, node status, VIP state, ownership, epochs, group metadata, and conflict details as seen by the local daemon. |
 | `nrpe` | Print one monitoring-plugin style line and exit with Nagios-compatible status codes. |
 | `reload` | Refresh cached peer DNS addresses and ask the local daemon to begin the same coordinated resource-configuration reload as `SIGHUP`. DNS failures retain the previous cache. |
+| `cluster init`, `host add`, `host list`, `host remove` | Create a cluster and manage its hosts, see [Hosts](#hosts). |
 | `resource list` | Print a compact resource-only view. |
 | `resource move RESOURCE NODE` | Request a controlled cluster-level handoff of `RESOURCE` to `NODE`. The target must be an online `full-member`. |
 | `resource start RESOURCE` | Clear a runtime administrative stop and retry a local permanent start failure. Persistent policy must be enabled. |
@@ -469,6 +523,8 @@ hostnames prevent startup. A source must match another configured node's IP
 before HELLO is processed, and HELLO's claimed identity must match that same IP.
 IPv4-mapped IPv6 addresses match their IPv4 equivalents. Ports do not identify
 peers for this check, and multiple nodes may share an IP.
+
+Hosts added with `lcs host add` are checked against the address given there, also when it is a name. The first host is known to the others only if it was created with `lcs cluster init address=ADDRESS`.
 
 This is an additional check: `allow_from` must also permit the source. Setting
 `allow_from = 0.0.0.0/0` does not disable `peers_only`. Configure the source IP

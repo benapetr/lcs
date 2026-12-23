@@ -17,6 +17,9 @@ bool config_manager_recovering(void);
 /* Live transitions keep backend progress running while placement/CLI edits pause. */
 bool config_manager_applying(void);
 bool config_manager_failed(void);
+/* The resource table shows everything which may run here. After a restart it does
+ * so only once the previous daemon's resources are verified to be stopped. */
+bool config_manager_may_leave(void);
 bool config_manager_placement_paused(void);
 /* Fill local diagnostics only; no disk I/O, state advance or peer evidence. */
 void config_manager_diagnostics(lcs_config_status_view_t *view);

@@ -162,6 +162,16 @@ presentation independently. The mnemonic is stable machine-facing output.
 | 61 | `interface-not-found` |
 | 62 | `start-failed` |
 | 63 | `resource-disabled` |
+| 64 | `host-exists` |
+| 65 | `host-limit` |
+| 66 | `last-host` |
+| 67 | `local-host` |
+| 68 | `host-not-ready` |
+| 69 | `not-in-cluster` |
+| 70 | `already-in-cluster` |
+| 71 | `cluster-init-failed` |
+| 72 | `join-failed` |
+| 73 | `one-host-at-a-time` |
 
 Ordinary local status format **1005** keeps the resource layout and uses its
 former disabled byte as flags: bit 0 runtime stop, bit 1 persistent disable,

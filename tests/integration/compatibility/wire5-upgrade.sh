@@ -122,8 +122,16 @@ uuids="$(for node in node1 node2 node3; do
 done | sort -u)"
 [[ "$(wc -l <<<"$uuids")" == 1 ]] || die "members disagree about the cluster UUID: $uuids"
 wait_for_owner node1 node1
+for node in node1 node2 node3; do wait_for_hosts "$node" '1:node1:online 2:node2:online 3:node3:online'; done
 assert_no_vip_ops_in_log node3
 if grep -Eq 'unsupported peer message|message requires a newer negotiated protocol|protocol error' "$TEST_TMP"/logs/*.log; then
     die "a new message escaped onto a legacy session or a legacy HELLO was broken"
 fi
+log "changing the hosts of the upgraded cluster"
+write_bare_config node4; start_host node4; wait_until_waiting node4
+starts="$(vip1_starts)"
+add_host node1 node4 >/dev/null
+on node1 host remove node3 >/dev/null
+for node in node1 node2 node4; do wait_for_hosts "$node" '1:node1:online 2:node2:online 4:node4:online'; done
+vip1_started_times "$starts"
 log "wire-5 to wire-6 rolling compatibility regression passed"

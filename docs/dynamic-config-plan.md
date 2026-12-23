@@ -31,10 +31,10 @@ installations must remain usable throughout the upgrade and migration.
 
 ## Boundaries and storage
 
-The human-maintained `/etc/lcs/lcs.conf` continues to define cluster identity,
-members, roles, networking, security, timing, and other daemon settings. Dynamic
-management initially covers resource and group definitions only. Membership
-changes and persistent lease/epoch storage are outside this refactor.
+The human-maintained `/etc/lcs/lcs.conf` continues to define the cluster name,
+networking, security and other daemon settings. Members, roles and timing are taken
+from it once, at conversion; afterwards hosts are managed by `lcs host` commands, see
+[Hosts](manual.md#hosts). Persistent lease/epoch storage is outside this refactor.
 
 Implemented default paths:
 
@@ -805,11 +805,11 @@ supported automatic activation or recovery. Existing
   Startup still parses/validates INI before JSON recovery, and reload rejection
   does not yet give explicit resource/group command guidance. Decide how stale,
   removed or invalid inactive sections and static daemon edits should behave.
-- [ ] Define and implement safe provisioning/rejoin of a node without the required
-  local dynamic history into an already activated cluster. Distinguish a new
-  member from a previously voting node with lost/rolled-back promises; stale INI
-  and an empty journal must not authorize participation. Membership changes remain
-  outside this refactor.
+- [x] Define and implement safe provisioning/rejoin of a node without the required
+  local dynamic history into an already activated cluster. A host without its state
+  is always a new one: it is removed and added again under a new number, so promises
+  of the lost installation are never confused with its own. Stale INI does not
+  authorize participation.
 - [ ] Document rollback before activation and a deliberate export/conversion path
   after activation. Downgrading binaries alone must not silently discard state.
 - [x] Exercise retained frozen/initializing/prepared/accepted/chosen activation,

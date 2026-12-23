@@ -358,7 +358,7 @@ int lcs_config_requests_observe(lcs_config_requests_t *history, const lcs_config
     if (!bound(history, agreement) || !agreement->committed.document || !agreement->committed.revision ||
         !digest_valid(agreement->parent_digest) || !digest_valid(agreement->committed.digest) ||
         !lcs_config_agreement_ballot_valid(agreement, agreement->committed_ballot) ||
-        !lcs_config_agreement_has_quorum(agreement, agreement->committed_voters))
+        !lcs_config_agreement_decided(agreement))
         return fail(err, err_len, "an exact learned majority decision is required");
     lcs_config_value_t checked = {0};
     if (lcs_config_value_init(&checked, agreement->base, agreement->committed.request_id,
@@ -399,7 +399,7 @@ int lcs_config_requests_apply(lcs_config_requests_t *history, const lcs_config_a
         !memchr(receipt->digest, 0, sizeof(receipt->digest)) || application->pending.document ||
         !lcs_config_value_equal(&application->applied, &agreement->committed) ||
         receipt->revision != agreement->committed.revision || strcmp(receipt->digest, agreement->committed.digest) ||
-        !lcs_config_agreement_has_quorum(agreement, agreement->committed_voters) ||
+        !lcs_config_agreement_decided(agreement) ||
         !lcs_config_agreement_ballot_valid(agreement, agreement->committed_ballot))
         return fail(err, err_len, "exact completed admission receipt and healthy caught-up catalog required");
     lcs_config_request_record_t request = {.base_revision = receipt->revision - 1, .committed = true, .applied = true};

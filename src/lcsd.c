@@ -6,6 +6,8 @@
 #include "config_peer.h"
 #include "config_manager.h"
 #include "cluster_record.h"
+#include "membership.h"
+#include "waiting.h"
 #include "config.h"
 #include "daemon_state.h"
 #include "epoll_util.h"
@@ -383,6 +385,8 @@ static bool open_daemon_log(const daemon_options_t *opts)
     return syslog_enabled;
 }
 
+static bool g_first_start;
+
 static void initialize_daemon_state(void)
 {
     g_state.config_initialization_auto_resume = true;
@@ -391,7 +395,11 @@ static void initialize_daemon_state(void)
     g_state.self_index = lcs_config_self_index(&g_state.cfg);
     g_state.instance_id = lcs_random_u64();
     g_state.voting_ready = false;
-    g_state.voting_not_before_ms = lcs_now_ms() + (uint64_t)g_state.cfg.lease_ms + (uint64_t)g_state.cfg.peer_timeout_ms;
+    g_state.voting_not_before_ms = lcs_now_ms();
+    /* The host of a new cluster, or one which has not finished joining, never
+     * granted a lease before. */
+    if (!g_first_start && g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_JOINING)
+        g_state.voting_not_before_ms += (uint64_t)g_state.cfg.lease_ms + (uint64_t)g_state.cfg.peer_timeout_ms;
     g_state.quorum_needed = lcs_config_quorum(&g_state.cfg);
     g_state.votes_seen = 0;
     g_state.started_ms = lcs_now_ms();
@@ -464,7 +472,7 @@ static int setup_runtime(int *epoll_fd)
     }
 
     bool manages_vips = false;
-    if (g_state.cfg.nodes[g_state.self_index].role == LCS_NODE_FULL)
+    if (lcs_config_member_role(&g_state.cfg.nodes[g_state.self_index]) == LCS_NODE_FULL)
     {
         for (size_t i = 0; i < g_state.cfg.resource_count; i++)
         {
@@ -564,7 +572,7 @@ static void run_daemon_loop(int epoll_fd)
     };
 
     // Main loop
-    while (!g_stop)
+    while (!g_stop && !(g_state.config_runtime.removed_revision && config_manager_may_leave()))
     {
         if (g_reload)
         {
@@ -575,6 +583,49 @@ static void run_daemon_loop(int epoll_fd)
         if (scheduler_run_once(&sched) != 0 || config_manager_failed())
             break;
     }
+}
+
+/* Replace this process by a fresh one, which keeps its PID and terminal. The
+ * state directory now describes another role for this host. */
+static int restart_daemon(const daemon_options_t *opts)
+{
+    char *argv[16]; int argc = 0;
+    argv[argc++] = "lcsd"; argv[argc++] = "--config"; argv[argc++] = (char *)opts->config_path;
+    if (opts->no_syslog) argv[argc++] = "--no-syslog";
+    if (opts->no_timestamp) argv[argc++] = "--no-timestamp";
+    for (int i = 0; i < opts->verbosity && i < 4; i++) argv[argc++] = "--verbose";
+    argv[argc] = NULL;
+    execv("/proc/self/exe", argv);
+    fprintf(stderr, "lcsd: cannot restart: %s\n", strerror(errno));
+    return 1;
+}
+
+static int wait_for_cluster(const daemon_options_t *opts)
+{
+    int result = -1;
+    if (install_signal_handlers() == 0 && lcs_init_open_sockets() == 0)
+    {
+        if (write_pidfile(g_state.cfg.pidfile_path) == 0)
+            result = lcs_waiting_run(&g_state.config_bootstrap, &g_state.cfg, g_cli_server_fd, g_tcp_fd, &g_stop);
+        close_listener_fds();
+        unlink(g_state.cfg.socket_path);
+        if (*g_state.cfg.pidfile_path)
+            unlink(g_state.cfg.pidfile_path);
+    }
+    lcs_config_bootstrap_close(&g_state.config_bootstrap);
+    lcs_log_close();
+    return result > 0 ? restart_daemon(opts) : result < 0;
+}
+
+/* Returns false while old state must be kept, because something still runs or
+ * the storage writer has not finished. */
+static bool leave_cluster(bool drained)
+{
+    char error[256] = "local resources did not stop";
+    if (drained && lcs_membership_discard(&g_state.config_bootstrap, error, sizeof(error)) == 0)
+        return true;
+    fprintf(stderr, "lcsd: cannot leave the cluster yet: %s\n", error);
+    return false;
 }
 
 static bool shutdown_daemon(int epoll_fd)
@@ -593,6 +644,15 @@ static bool shutdown_daemon(int epoll_fd)
     {
         if (scheduler_run_shutdown_once(&sched) != 0)
             break;
+    }
+    if (g_state.config_runtime.removed_revision && resources_graceful_shutdown_complete())
+    {
+        lcs_log_warn("this host was removed from cluster %s; it stopped its resources and waits to be added again",
+                     g_state.cfg.cluster_name);
+        uint64_t announce_until_ms = lcs_now_ms() + 2000u;
+        while (!config_peer_announce_leave(epoll_fd) && lcs_now_ms() < announce_until_ms)
+            if (scheduler_run_shutdown_once(&sched) != 0)
+                break;
     }
     if (!resources_graceful_shutdown_complete())
         lcs_log_warn("graceful shutdown drain timed out; local resources are stopped where possible but release quorum was not confirmed");
@@ -644,6 +704,10 @@ int main(int argc, char **argv)
     if (opts.exit_now)
         return opts.exit_code;
 
+    /* Restarting in place must find the same file after changing directory. */
+    char *config_path = realpath(opts.config_path, NULL);
+    if (config_path)
+        opts.config_path = config_path;
     if (load_daemon_config(&opts) != 0)
         return 1;
 
@@ -662,17 +726,23 @@ int main(int argc, char **argv)
     /* Conversion writes the record first. Until its frozen definitions follow,
      * an INI file which lists the members still describes the cluster. */
     struct stat frozen;
-    bool listed = g_state.cfg.node_count && fstatat(g_state.config_bootstrap.state.directory_fd, "activation.json",
+    int waiting = lcs_membership_waiting(&g_state.config_bootstrap.state, bootstrap_error, sizeof(bootstrap_error));
+    bool listed = !waiting && g_state.cfg.node_count && fstatat(g_state.config_bootstrap.state.directory_fd, "activation.json",
         &frozen, AT_SYMLINK_NOFOLLOW) && errno == ENOENT;
-    int identity = listed ? 1 : lcs_cluster_record_load(&g_state.config_bootstrap.state, &g_state.cfg, g_state.cfg.self_named,
+    int identity = waiting < 0 ? -1 : listed || waiting ? 1 : lcs_cluster_record_load(&g_state.config_bootstrap.state, &g_state.cfg, g_state.cfg.self_named,
                                            bootstrap_error, sizeof(bootstrap_error));
-    if (identity < 0 || (identity > 0 && !g_state.cfg.node_count))
+    if (waiting > 0 || (identity > 0 && !g_state.cfg.node_count))
+        return wait_for_cluster(&opts);
+    if (identity < 0)
     {
-        lcs_log_error("%s", identity < 0 ? bootstrap_error : "this node is not part of a cluster");
+        lcs_log_error("%s", bootstrap_error);
         lcs_config_bootstrap_close(&g_state.config_bootstrap);
         lcs_log_close();
         return 1;
     }
+    /* "cluster init" leaves only an identity behind. */
+    g_first_start = identity == 0 && fstatat(g_state.config_bootstrap.state.directory_fd, "activation.json",
+        &frozen, AT_SYMLINK_NOFOLLOW) && errno == ENOENT;
     if (lcs_config_runtime_open(&g_state.config_runtime, &g_state.config_bootstrap.state,
                                 &g_state.cfg, bootstrap_error, sizeof(bootstrap_error)))
     {
@@ -735,14 +805,20 @@ int main(int argc, char **argv)
     log_daemon_started();
     run_daemon_loop(epoll_fd);
     bool manager_failed = config_manager_failed();
+    bool leaving = g_state.config_runtime.removed_revision && !g_stop;
     bool storage_stopped = shutdown_daemon(epoll_fd);
+    bool drained = resources_graceful_shutdown_complete();
     /* A not-yet-reaped child still owns inherited storage/lock descriptors.
      * Leave the matching parent handles intact until process exit as well. */
     if (storage_stopped)
     {
         (void)config_manager_close();
         lcs_config_runtime_close(&g_state.config_runtime);
+        if (leaving)
+            (void)leave_cluster(drained);
         lcs_config_bootstrap_close(&g_state.config_bootstrap);
+        if (leaving) /* Otherwise clean up again; former peers repeat the notice. */
+            return restart_daemon(&opts);
     }
     return storage_stopped && !manager_failed ? 0 : 1;
 }

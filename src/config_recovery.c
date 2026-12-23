@@ -220,11 +220,14 @@ int lcs_config_recovery_process(lcs_config_recovery_t *recovery, uint64_t now_ms
     if (!lcs_config_startup_verified(recovery->cleanup, runtime, recovery->instance))
         return failure(recovery, "catalog changed outside the recovery sequencer", true);
     /* Nothing runs here, and nothing can be admitted before this revision. */
-    if (!recovery->quorum_only) lcs_config_stops_claim(recovery->stops, runtime->agreement.committed.revision);
+    lcs_config_stops_claim(recovery->stops, runtime->agreement.committed.revision);
     if (recovery->phase == LCS_CONFIG_RECOVERY_ADMITTING) return progress_admission(recovery);
     if (recovery->phase == LCS_CONFIG_RECOVERY_OWNERS)
     {
-        if (!lcs_config_stops_check(recovery->stops, runtime->base, (size_t)lcs_config_self_index(runtime->base),
+        /* Old backends belong to the hosts of the last applied definitions, one
+         * of which the committed list may no longer contain. */
+        if (!lcs_config_stops_check(recovery->stops, recovery->cleanup->config, runtime->base,
+            (size_t)lcs_config_self_index(runtime->base),
             runtime->application.pending.revision, now_ms, &recovery->verified, recovery->error, sizeof(recovery->error))) return 0;
         return capture(recovery, false);
     }

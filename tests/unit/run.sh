@@ -6,6 +6,7 @@ GRANT_BIN="$(mktemp "${TMPDIR:-/tmp}/lcs-quorum-grants.XXXXXX")"
 OPERATIONS_BIN="$(mktemp "${TMPDIR:-/tmp}/lcs-lease-operations.XXXXXX")"
 RECOVERY_BIN="$(mktemp "${TMPDIR:-/tmp}/lcs-recovery.XXXXXX")"
 SYNC_BIN="$(mktemp "${TMPDIR:-/tmp}/lcs-state-sync.XXXXXX")"
+HOSTS_BIN="$(mktemp "${TMPDIR:-/tmp}/lcs-hosts.XXXXXX")"
 CONFIG_BIN="$(mktemp "${TMPDIR:-/tmp}/lcs-config-fingerprint.XXXXXX")"
 PROTOCOL_BIN="$(mktemp "${TMPDIR:-/tmp}/lcs-protocol-negotiation.XXXXXX")"
 PEER_BIN="$(mktemp "${TMPDIR:-/tmp}/lcs-peer-broadcasts.XXXXXX")"
@@ -26,7 +27,7 @@ CANDIDATE_BIN="$(mktemp "${TMPDIR:-/tmp}/lcs-config-candidate.XXXXXX")"
 REQUESTS_BIN="$(mktemp "${TMPDIR:-/tmp}/lcs-config-requests.XXXXXX")"
 EXPORT_BIN="$(mktemp "${TMPDIR:-/tmp}/lcs-config-export.XXXXXX")"
 REQUEST_STATUS_BIN="$(mktemp "${TMPDIR:-/tmp}/lcs-request-status.XXXXXX")"
-trap 'rm -f "$REQUEST_STATUS_BIN" "$GRANT_BIN" "$OPERATIONS_BIN" "$RECOVERY_BIN" "$SYNC_BIN" "$CONFIG_BIN" "$PROTOCOL_BIN" "$PEER_BIN" "$ALLOWLIST_BIN" "$RESOURCE_CONFIG_BIN" "$STORE_BIN" "$BOOTSTRAP_BIN" "$AGREEMENT_BIN" "$CANDIDATE_BIN" "$CONFIG_PEER_BIN" "$ACTIVATION_BIN" "$FREEZE_BIN" "$COORDINATOR_BIN" "$TRANSACTION_BIN" "$RECONCILE_BIN" "$RESOURCE_FRAME_BIN" "$STARTUP_BIN" "$EXPORT_BIN" "$REQUESTS_BIN"' EXIT
+trap 'rm -f "$REQUEST_STATUS_BIN" "$GRANT_BIN" "$OPERATIONS_BIN" "$RECOVERY_BIN" "$SYNC_BIN" "$CONFIG_BIN" "$PROTOCOL_BIN" "$PEER_BIN" "$ALLOWLIST_BIN" "$RESOURCE_CONFIG_BIN" "$STORE_BIN" "$BOOTSTRAP_BIN" "$AGREEMENT_BIN" "$CANDIDATE_BIN" "$CONFIG_PEER_BIN" "$ACTIVATION_BIN" "$FREEZE_BIN" "$COORDINATOR_BIN" "$TRANSACTION_BIN" "$RECONCILE_BIN" "$RESOURCE_FRAME_BIN" "$STARTUP_BIN" "$EXPORT_BIN" "$REQUESTS_BIN" "$HOSTS_BIN"' EXIT
 
 "${CC:-cc}" -D_GNU_SOURCE -I"$ROOT_DIR/src" -std=c11 -Wall -Wextra -Wpedantic \
     -ffunction-sections -fdata-sections "$ROOT_DIR/tests/unit/backend_results.c" \
@@ -253,3 +254,12 @@ echo "restart recovery unit tests passed"
     -Wl,--gc-sections -o "$SYNC_BIN"
 "$SYNC_BIN"
 echo "state synchronization unit tests passed"
+
+"${CC:-cc}" -D_GNU_SOURCE -I"$ROOT_DIR/src" -std=c11 \
+    -Wall -Wextra -Wpedantic "${JSON_CFLAGS[@]}" "${CRYPTO_CFLAGS[@]}" \
+    "$ROOT_DIR/tests/unit/hosts.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/config_agreement.c" \
+    "$ROOT_DIR/src/config_stops.c" "$ROOT_DIR/src/config_store.c" "$ROOT_DIR/src/config_candidate.c" \
+    "$ROOT_DIR/src/resource_config.c" "$ROOT_DIR/src/config.c" "$ROOT_DIR/src/util.c" "$ROOT_DIR/src/source_allowlist.c" \
+    "${JSON_LIBS[@]}" "${CRYPTO_LIBS[@]}" -o "$HOSTS_BIN"
+"$HOSTS_BIN"
+echo "host list unit tests passed"

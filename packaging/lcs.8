@@ -24,6 +24,36 @@ lcs \- command line client for the Lightweight Cluster Service daemon
 .RB [ \-s
 .IR SOCKET | \-\-socket
 .IR SOCKET ]
+.B cluster init
+.RI [address= ADDRESS ]
+.br
+.B lcs
+.RB [ \-s
+.IR SOCKET | \-\-socket
+.IR SOCKET ]
+.B host add
+.I ADDRESS
+.RI [port= PORT ]
+.RB [role= full-member | quorum-only ]
+.br
+.B lcs
+.RB [ \-s
+.IR SOCKET | \-\-socket
+.IR SOCKET ]
+.B host list
+.br
+.B lcs
+.RB [ \-s
+.IR SOCKET | \-\-socket
+.IR SOCKET ]
+.B host remove
+.I NAME
+.RB [ \-\-force ]
+.br
+.B lcs
+.RB [ \-s
+.IR SOCKET | \-\-socket
+.IR SOCKET ]
 .B resource
 .B list
 .br
@@ -95,8 +125,9 @@ lcs \- command line client for the Lightweight Cluster Service daemon
 .B lcs
 talks to the local
 .BR lcsd (8)
-daemon over its Unix domain socket. It does not connect directly to remote
-cluster nodes.
+daemon over its Unix domain socket. Only
+.B host add
+also connects to another host, the one being added.
 .PP
 The tool is intended for querying cluster state, performing controlled VIP
 handoffs, clearing inspected conflict states, and producing simple monitoring
@@ -126,6 +157,29 @@ Print the program version and exit.
 .BR \-h ", " \-\-help
 Print usage information and exit.
 .SH COMMANDS
+.TP
+.B cluster init
+Create a cluster with this host as its only member. The host must be waiting:
+neither its configuration nor its state directory may name other members.
+.TP
+.BI "host add " ADDRESS
+Add the waiting host at
+.I ADDRESS
+to this cluster. Cluster name and secret must match on both sides. The host copies
+the configuration first and counts for quorum once it is synchronized. Run the
+same command again to complete an interrupted attempt. Requires quorum.
+.TP
+.B host list
+Show all hosts with their permanent number, role, state and address.
+.TP
+.BI "host remove " NAME
+Remove a host, which may be down. Resources it ran start elsewhere after its last
+lease expired. When it is running or returns, it stops everything and waits to be
+added again. A reinstalled host must be removed before it can be added.
+With
+.BR \-\-force ,
+one or more hosts are removed although the cluster has no quorum. Use this on one
+host only, and only when the removed hosts are really down.
 .TP
 .B status
 Print cluster quorum, node, and VIP state as seen by the local daemon. The

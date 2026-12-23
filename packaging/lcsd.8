@@ -63,7 +63,21 @@ Print the daemon version and exit.
 .BR \-h ", " \-\-help
 Print usage information and exit.
 .SH CONFIGURATION
-The configuration file uses an INI-style format. The same cluster definition
+The configuration file uses an INI-style format. New clusters need only
+.B name
+and optionally
+.B secret
+in the
+.B [cluster]
+section. Such a host waits until it creates a cluster with
+.B lcs cluster init
+or is added with
+.BR "lcs host add" ,
+see
+.BR lcs (8).
+.PP
+Node, group, VIP and service sections describe a whole cluster in the file. They
+are imported once and ignored afterwards. This cluster definition
 should be present on all nodes; only the local
 .B node
 key in the
@@ -75,9 +89,10 @@ section changes per host.
 Cluster name. Must match on all nodes.
 .TP
 .B node
-Local node name. Must match one configured
+Local node name, at most 63 characters. Must match one configured
 .B [node NAME]
-section.
+section if there are any. The default without node sections is the fully
+qualified host name.
 .TP
 .B bind
 Local address for daemon-to-daemon TCP. If omitted, the daemon binds all

@@ -59,7 +59,13 @@ void lcs_config_stops_process(lcs_config_stops_t *stops, const lcs_config_t *cfg
         else if (!stops->absent_since[i]) stops->absent_since[i] = now_ms ? now_ms : 1;
 }
 
-bool lcs_config_stops_check(const lcs_config_stops_t *stops, const lcs_config_t *cfg, size_t self,
+static bool promoted(const lcs_config_t *cfg, const lcs_config_t *target, size_t node)
+{
+    int slot = target && cfg->nodes[node].role == LCS_NODE_JOINING ? lcs_config_host_by_id(target, cfg->nodes[node].id) : -1;
+    return slot >= 0 && lcs_config_host_votes(target, (size_t)slot);
+}
+
+bool lcs_config_stops_check(const lcs_config_stops_t *stops, const lcs_config_t *cfg, const lcs_config_t *target, size_t self,
                            uint64_t revision, uint64_t now_ms, bool *verified, char *err, size_t err_len)
 {
     bool followed = false;
@@ -79,6 +85,7 @@ bool lcs_config_stops_check(const lcs_config_stops_t *stops, const lcs_config_t 
     for (size_t i = 0; i < cfg->node_count; i++)
     {
         uint32_t bit = UINT32_C(1) << i;
+        if (i != self && promoted(cfg, target, i) && (stops->online & bit) && stops->peer_stopped[i] < revision) return false;
         if (i == self || cfg->nodes[i].role != LCS_NODE_FULL || stops->peer_stopped[i] >= revision) continue;
         if (stops->online & bit)
         {

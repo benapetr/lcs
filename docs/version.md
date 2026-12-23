@@ -102,6 +102,10 @@ wire-5 requests are rejected before storage. Full and quorum-only members may
 collect confirmations for their local initialization. Both must participate;
 quorum-only nodes still cannot initiate resource definition mutations.
 
+Frame types 49-53 (`HOST_REMOVED`, `PAIR_QUERY`, `PAIR_INFO`, `JOIN_CHUNK`, `JOIN_RESULT`)
+serve host commands. Only a former member receives 49, and only `lcs host add` sends 50 and
+52. They are never sent to a wire-5 release. Types 54/55 are local.
+
 An INI responder starts the shared freeze writer only after every configured
 member has an established upgrade-capable session and local reload/refresh work
 is excluded. FROZEN requires successful durable worker publication, not file

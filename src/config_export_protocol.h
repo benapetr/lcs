@@ -6,7 +6,9 @@
 
 #define LCS_CONFIG_EXPORT_FORMAT 1
 #define LCS_CONFIG_EXPORT_HEADER_SIZE 20u
-enum { LCS_CONFIG_EXPORT_COMMITTED = 1, LCS_CONFIG_EXPORT_APPLIED = 2 };
+#define LCS_CONFIG_EXPORT_MAX (3u * LCS_RESOURCE_DOCUMENT_MAX)
+enum { LCS_CONFIG_EXPORT_COMMITTED = 1, LCS_CONFIG_EXPORT_APPLIED = 2,
+       LCS_CONFIG_EXPORT_JOIN = 3 /* Data for a new host, see membership.h. */ };
 typedef struct
 {
     uint8_t authority, selection; /* authority: 0 INI, 1 JSON */

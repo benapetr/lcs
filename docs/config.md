@@ -1,8 +1,11 @@
 # Configuration Reference
 
-This is an annotated full configuration template. The same cluster definition
-should be used on every node, with only the local `[cluster]` `node` value
-changed per host. Lines starting with `#` or `;` are comments; inline comments
+New clusters need only `[cluster]` with `name` and optionally `secret`; hosts and
+resources are then managed by commands, see [Hosts](manual.md#hosts).
+
+This is an annotated full configuration template for describing a whole cluster in
+the file. The same definition should be used on every node, with only the local
+`[cluster]` `node` value changed per host. Lines starting with `#` or `;` are comments; inline comments
 after values are also supported.
 
 ## Prepared resource JSON

@@ -98,7 +98,7 @@ typedef enum
 typedef struct
 {
     lcs_config_tx_control_t query, status;
-    uint64_t deadline_ms, completion, next_ms, serial;
+    uint64_t deadline_ms, completion, next_ms, hurry_ms, serial;
     size_t node, cursor;
     lcs_config_sync_phase_t phase;
     bool sent;

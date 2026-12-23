@@ -2,6 +2,7 @@
 #ifndef LCS_MEMBERSHIP_H
 #define LCS_MEMBERSHIP_H
 #include "config_bootstrap.h"
+#include "config_export_protocol.h"
 #include "config_runtime.h"
 
 /* Creating, joining and leaving a cluster on disk. All functions are
@@ -9,7 +10,7 @@
  *
  * A marker file is written before and removed after every such change. While it
  * exists, all other state is unfinished or obsolete and the host is waiting. */
-#define LCS_JOIN_PACKAGE_MAX (3u * LCS_RESOURCE_DOCUMENT_MAX)
+#define LCS_JOIN_PACKAGE_MAX LCS_CONFIG_EXPORT_MAX
 
 /* 1 waiting because of the marker, 0 no marker, -1 storage error. */
 int lcs_membership_waiting(lcs_config_store_t *store, char *err, size_t err_len);

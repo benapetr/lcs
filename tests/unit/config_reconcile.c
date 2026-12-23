@@ -832,7 +832,7 @@ static void test_stop_claims(void)
     const lcs_node_role_t roles[] = {LCS_NODE_FULL, LCS_NODE_FULL, LCS_NODE_QUORUM_ONLY, LCS_NODE_FULL};
     for (size_t i = 0; i < 4; i++) { cfg.nodes[i].role = roles[i]; snprintf(cfg.nodes[i].name, sizeof(cfg.nodes[i].name), "n%zu", i); }
     lcs_config_stops_t s = {0}; bool verified = true;
-#define CHECK(self, revision, now) lcs_config_stops_check(&s, &cfg, self, revision, now, &verified, error, sizeof(error))
+#define CHECK(self, revision, now) lcs_config_stops_check(&s, &cfg, NULL, self, revision, now, &verified, error, sizeof(error))
     lcs_config_stops_process(&s, &cfg, 14, 1000);
     assert(!CHECK(0, 5, 1000) && !verified); /* No local claim. */
     lcs_config_stops_claim(&s, 5);

@@ -83,6 +83,9 @@ uint64_t lcs_config_agreement_next_ballot(const lcs_config_agreement_t *agreemen
                                          uint64_t observed);
 bool lcs_config_agreement_ballot_valid(const lcs_config_agreement_t *agreement,
                                       uint64_t ballot);
+/* The committed value has voters. They were verified when it was learned, against
+ * the hosts of its predecessor, which the current list may no longer contain. */
+bool lcs_config_agreement_decided(const lcs_config_agreement_t *agreement);
 bool lcs_config_agreement_has_quorum(const lcs_config_agreement_t *agreement, uint32_t voters);
 int lcs_config_agreement_prepare(lcs_config_agreement_t *agreement,
                                  uint64_t revision, const char *parent_digest,

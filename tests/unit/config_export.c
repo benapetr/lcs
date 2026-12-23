@@ -15,7 +15,7 @@ int main(void)
     payload[3] = 0; assert(lcs_config_export_request_decode(payload, 4, &selection) < 0);
     payload[1] = 2; assert(lcs_config_export_request_decode(payload, 3, &selection) < 0);
     payload[1] = 1; payload[2] = 0; assert(lcs_config_export_request_decode(payload, 3, &selection) < 0);
-    assert(lcs_config_export_request_encode(3, payload, sizeof(payload), &length) < 0);
+    assert(lcs_config_export_request_encode(4, payload, sizeof(payload), &length) < 0);
     assert(lcs_config_export_request_encode(1, payload, 2, &length) < 0);
 
     char *document = malloc(LCS_RESOURCE_DOCUMENT_MAX), *copy = malloc(LCS_RESOURCE_DOCUMENT_MAX);
