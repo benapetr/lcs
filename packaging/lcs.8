@@ -115,6 +115,11 @@ The nrpe command always produces output without colors.
 Connect to the given local daemon socket instead of the default
 .IR /run/lcs/lcsd.sock .
 .TP
+.BR \-v ", " \-\-verbose
+Show permanent start-failure explanations in text status and resource list output.
+The start_failed state remains visible without verbosity. JSON diagnostics remain
+complete. Repeated flags such as -vv are accepted.
+.TP
 .B \-\-version
 Print the program version and exit.
 .TP

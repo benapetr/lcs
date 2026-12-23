@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 static bool colors_enabled;
+static bool verbose_output;
 
 #define COLOR_RESET "\033[0m"
 #define COLOR_BOLD "\033[1m"
@@ -69,6 +70,7 @@ static void usage(FILE *out)
     fprintf(out, "       lcs [OPTIONS] resource enable|disable NAME (persistent dynamic policy)\n");
     fprintf(out, "       lcs [OPTIONS] resource update NAME key=value... | resource delete NAME\n");
     fprintf(out, "       lcs [OPTIONS] resource group create|update|add|remove|delete GROUP [options|resources]\n");
+    fprintf(out, "\nUse -v or --verbose to show permanent start-failure explanations.\n");
     fprintf(out, "\nColors are enabled on terminals. Use --no-colors to disable them.\n");
 }
 
@@ -645,7 +647,8 @@ static int cmd_status(const char *socket_path, bool json_output)
             printf(" runtime_stopped=yes");
         printf("\n");
 
-        if ((resource->state == LCS_RES_CONFLICT || resource->state == LCS_RES_STOP_FAILED || resource->state == LCS_RES_START_FAILED) && *resource->reason)
+        if ((resource->state == LCS_RES_CONFLICT || resource->state == LCS_RES_STOP_FAILED || resource->state == LCS_RES_START_FAILED) &&
+            *resource->reason && (resource->state != LCS_RES_START_FAILED || verbose_output))
             printf("    %s%s: %s%s\n", color(COLOR_RED),
                    lcs_resource_state_name(resource->state),
                    resource->reason, color(COLOR_RESET));
@@ -756,7 +759,8 @@ static int cmd_resource_list(const char *socket_path, bool json_output)
             printf(" group=%s priority=%u", resource->group, resource->priority);
         if (*resource->home_node)
             printf(" home=%s%s", resource->home_node, resource->home_blocked ? " home_blocked=yes" : "");
-        if ((resource->state == LCS_RES_CONFLICT || resource->state == LCS_RES_STOP_FAILED || resource->state == LCS_RES_START_FAILED) && *resource->reason)
+        if ((resource->state == LCS_RES_CONFLICT || resource->state == LCS_RES_STOP_FAILED || resource->state == LCS_RES_START_FAILED) &&
+            *resource->reason && (resource->state != LCS_RES_START_FAILED || verbose_output))
             printf(" reason=\"%s\"", resource->reason);
         printf("\n");
     }
@@ -1568,11 +1572,12 @@ int main(int argc, char **argv)
         { "request-id", required_argument, NULL, 1001 },
         { "expected-revision", required_argument, NULL, 1002 },
         { "expected-digest", required_argument, NULL, 1003 },
+        { "verbose", no_argument, NULL, 'v' },
         { "version", no_argument, NULL, 'V' },
         { "help", no_argument, NULL, 'h' },
         { NULL, 0, NULL, 0 },
     };
-    while ((opt = getopt_long(argc, argv, "s:c:jhV", long_opts, NULL)) != -1)
+    while ((opt = getopt_long(argc, argv, "s:c:jvhV", long_opts, NULL)) != -1)
     {
         switch (opt)
         {
@@ -1604,6 +1609,9 @@ int main(int argc, char **argv)
             case 1003:
                 if (expected_digest) return 2;
                 expected_digest = optarg; break;
+            case 'v':
+                verbose_output = true;
+                break;
             case 'V':
                 show_version = true;
                 break;
