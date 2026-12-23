@@ -53,6 +53,7 @@ typedef struct
     int verbosity;
     bool exit_now;
     int exit_code;
+    const char *program;
 } daemon_options_t;
 
 static void close_listener_fds(void)
@@ -590,7 +591,7 @@ static void run_daemon_loop(int epoll_fd)
 static int restart_daemon(const daemon_options_t *opts)
 {
     char *argv[16]; int argc = 0;
-    argv[argc++] = "lcsd"; argv[argc++] = "--config"; argv[argc++] = (char *)opts->config_path;
+    argv[argc++] = (char *)opts->program; argv[argc++] = "--config"; argv[argc++] = (char *)opts->config_path;
     if (opts->no_syslog) argv[argc++] = "--no-syslog";
     if (opts->no_timestamp) argv[argc++] = "--no-timestamp";
     for (int i = 0; i < opts->verbosity && i < 4; i++) argv[argc++] = "--verbose";
@@ -704,6 +705,7 @@ int main(int argc, char **argv)
     if (opts.exit_now)
         return opts.exit_code;
 
+    opts.program = argv[0];
     /* Restarting in place must find the same file after changing directory. */
     char *config_path = realpath(opts.config_path, NULL);
     if (config_path)

@@ -128,7 +128,7 @@ if grep -Eq 'unsupported peer message|message requires a newer negotiated protoc
     die "a new message escaped onto a legacy session or a legacy HELLO was broken"
 fi
 log "changing the hosts of the upgraded cluster"
-write_bare_config node4; start_host node4; wait_until_waiting node4
+write_bare_config node4; start_node node4; wait_until_waiting node4
 starts="$(vip1_starts)"
 add_host node1 node4 >/dev/null
 on node1 host remove node3 >/dev/null
