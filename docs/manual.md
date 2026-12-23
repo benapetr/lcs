@@ -174,7 +174,61 @@ Run this on one host only, and only if the removed hosts are really down: hosts 
 
 ## Clusters upgraded from 1.1
 
-Hosts from `[node]` sections are imported in alphabetical order and get the numbers 1, 2, 3 and so on. All commands above work once every node was upgraded. The `[node]` sections may then be deleted; as long as they exist, their `address` and `port` are still used by that node to reach the original hosts.
+Hosts from `[node]` sections are imported in alphabetical order and get the numbers 1, 2, 3 and so on. All commands above work once every node was upgraded. From then on only the `[cluster]` section of `lcs.conf` counts. All other sections may be deleted; leftovers are ignored, even invalid ones. Only `address` and `port` in the `[node]` section of an original host are still used, by the node whose file contains them. Lease timing also belongs to the cluster now; different values in a file are ignored and mentioned in the log.
+
+---
+
+# Recovery
+
+With the packaged configuration file, a host keeps its cluster state in `/var/lib/lcs` and a readable copy of the resources in `/etc/lcs/resources.json`. With another file `/path/x.conf` these are `/path/x.conf.state` and `/path/x.conf.resources.json`.
+
+**Do not restore `/var/lib/lcs` from a backup or snapshot, and do not copy it to another host.** It contains what this host has promised to the others. Clear it instead and add the host again, as described below. What is worth backing up is the exported configuration:
+
+```
+lcs config export > lcs-backup.json
+```
+
+To *clear the state* of a host means, while `lcsd` is stopped there:
+
+```
+rm -rf /var/lib/lcs/* /etc/lcs/resources.json
+```
+
+## One host does not start, or lost its state
+
+`lcsd` refuses to start with missing or damaged state instead of guessing. The other hosts keep running. Replace the host:
+
+1. On another host: `lcs host remove NAME`. Use `--force` if there is no quorum, for example in a cluster of two.
+2. On the affected host: stop `lcsd` and clear its state. Delete all sections except `[cluster]` from `lcs.conf`.
+3. Make sure that it does not run anything of the cluster any more, since `lcsd` no longer knows what it ran: no virtual IP in `ip addr`, no managed service. Rebooting is the simplest way.
+4. Start `lcsd`, then run `lcs host add ADDRESS` on another host.
+
+## All hosts lost their state
+
+1. On every host: stop `lcsd`, clear the state, delete all sections except `[cluster]`, check that nothing of the cluster is still running, and start `lcsd`.
+2. On one host: `lcs cluster init`, then `lcs host add` for each other host. Use the same host names as before if resources have a `home_node`.
+3. On the same host: `lcs config import lcs-backup.json`.
+
+## A host is lost during the upgrade from 1.1
+
+The conversion after the last node was upgraded needs every node listed in the files. If one is lost at that moment, the others wait for it: `lcs config status` keeps showing `Resource configuration: INI`, and resources may be stopped or run without failover. Normally bring that node back; the conversion then continues by itself. If it is lost for good:
+
+1. Stop `lcsd` on all remaining nodes.
+2. On each of them clear the state and delete the `[node]` section of the lost node, and references to it, from `lcs.conf`.
+3. Start `lcsd` on all of them. They convert without the lost node, which can be added later with `lcs host add`.
+
+## Going back to 1.1
+
+Before the last node is upgraded, simply install the old version again on the upgraded nodes. Nothing was converted yet.
+
+Afterwards all nodes have to go back together, because the versions no longer work with each other:
+
+1. Save the configuration with `lcs config export`.
+2. Stop `lcsd` on all nodes.
+3. Check `lcs.conf` on every node. Version 1.1 knows only what is in this file, and upgrading does not change it. Add the hosts and resources which were created or changed with commands, and remove settings which 1.1 does not know, such as `allow_from` and `peers_only`.
+4. Install the old version on all nodes and start it.
+
+Before upgrading again, clear the state on every node. Otherwise the hosts continue with the configuration from before the downgrade.
 
 ---
 

@@ -52,7 +52,7 @@ lcs resource create vip1 vip address=192.168.10.50/24 interface=eth0
 lcs status
 ```
 
-See [the manual](docs/manual.md#hosts) for removing and replacing hosts.
+See the manual for [removing and replacing hosts](docs/manual.md#hosts) and for [recovery](docs/manual.md#recovery).
 
 ## Listing hosts in the configuration file
 

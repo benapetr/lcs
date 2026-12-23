@@ -134,4 +134,26 @@ add_host node1 node4 >/dev/null
 on node1 host remove node3 >/dev/null
 for node in node1 node2 node4; do wait_for_hosts "$node" '1:node1:online 2:node2:online 4:node4:online'; done
 vip1_started_times "$starts"
+
+log "going back to the previous release, as described in docs/manual.md"
+new_daemon="$LCSD"
+for pid in "${LCS_PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
+for pid in "${LCS_PIDS[@]}"; do wait "$pid" 2>/dev/null || true; done
+LCS_PIDS=()
+runs_ini() { "$LCS" -s "$(node_socket "$1")" status 2>/dev/null | grep -Fq 'vip1 127.0.0.200/32 dev=lo state=active owner=node1'; }
+LCSD="$LCS_WIRE5_DAEMON"
+if [[ "$LCS_WIRE5_HAS_ALLOW_FROM" == 0 ]]; then
+    for node in node1 node2 node3; do sed -i '/^allow_from = /d' "$(node_config "$node")"; done
+fi
+for node in node1 node2 node3; do start_node "$node"; done
+for node in node1 node2 node3; do wait_until 25 "the previous release on $node" runs_ini "$node"; done
+log "and upgrading once more"
+for pid in "${LCS_PIDS[@]}"; do kill "$pid"; wait "$pid" 2>/dev/null || true; done
+LCS_PIDS=(); LCSD="$new_daemon"
+for node in node1 node2 node3; do
+    rm -rf "$(node_config "$node").state" "$(node_config "$node").resources.json"
+    grep -q '^allow_from' "$(node_config "$node")" || sed -i '/^\[cluster\]$/a allow_from = 127.0.0.0/8' "$(node_config "$node")"
+    start_node "$node"
+done
+for node in node1 node2 node3; do wait_until 45 "$node after the second upgrade" activated_status "$node"; done
 log "wire-5 to wire-6 rolling compatibility regression passed"

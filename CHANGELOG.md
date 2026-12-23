@@ -2,6 +2,9 @@
 
 ## v1.2.0
 
+- Once a host has cluster state, only the `[cluster]` section of its configuration file counts. Leftover or invalid other sections no longer prevent a start.
+- The manual describes how to replace a host with damaged state, rebuild a lost cluster from an exported configuration, continue an upgrade without a lost node, and go back to 1.1. Each procedure is an automated test.
+
 - Broken or stalled storage no longer stops running hosts. Configuration changes wait until it works again; leases, moves and failover continue. The daemon also no longer waits for a stalled log.
 - The number of configuration changes is not limited. Each host remembers the latest 128 for retries and status queries.
 

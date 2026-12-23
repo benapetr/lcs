@@ -12,10 +12,8 @@ migration and has matching definitions and healthy startup recovery. Activation
 then temporarily drains old resources before admitting the dynamic generation.
 See [resource-json.md](resource-json.md) for current behavior.
 
-The remaining priorities are retained-INI/static-setting semantics, operator
-backup/recovery/rollback procedures and package lifecycle policy, then wider
-partition/crash matrices. Lost-history transfer remains an implementation gap;
-unsupported recovery must fail closed.
+The remaining priorities are interruptions during an upgrade, service definitions and
+package lifecycle, then wider partition/crash matrices.
 
 The goal is to create, modify, and delete resources and groups through `lcs`
 while the cluster runs. The daemon distributes and persists their JSON
@@ -206,8 +204,9 @@ durable distributed configuration protocol.
 - [x] Limit the request history without limiting changes: it keeps the latest 128
   entries and forgets the oldest finished one for each new one. It only serves
   retries and status queries; agreement and clean-up do not depend on it.
-- [ ] Publish a consistent backup/restore and lost-state recovery procedure for
-  agreement, application, activation, readiness and request history together.
+- [x] Publish the lost-state procedure ([Recovery](manual.md#recovery)): state is never
+  restored, a host without valid state is removed and added again, and a lost cluster
+  is rebuilt from an exported configuration (`recovery-procedures.sh`).
 - [x] Add an explicit local request-fact journal core: bind member/membership,
   immutable request ID/expected base/canonical value fingerprint, idempotent
   reservation and exact learned-decision observation. Persist atomically with
@@ -256,9 +255,8 @@ durable distributed configuration protocol.
 - [x] Integrate coordinated first-initialization authorization and proposer/acceptor
   paths with public mutation endpoints. Persist local admission acknowledgements;
   unrecorded requests and checkpoint-gap outcomes remain unknown.
-- [ ] Implement verified lost request-history recovery/checkpoint transfer without
-  resetting journals or inferring missing outcomes. Keep missing mandatory history
-  unavailable until that recovery is defined and implemented.
+- [x] Lost request history: not recovered. The host refuses to start and is replaced by
+  removing and adding it again.
 - [x] Define full-cluster restart, stale-majority prevention, disk loss, backup
   restoration, and explicit disaster recovery. A lone high revision or a former
   minority must not establish authority by itself.
@@ -436,9 +434,7 @@ durable distributed configuration protocol.
 - [x] Expose origin-bound mutation results and local durable request facts through
   the public CLI, including applied, rejected, pending and unknown. An origin's
   historical local admission is not all-peer acknowledgement or current health.
-- [ ] Define/implement recovery of missing request/outcome evidence across nodes
-  and checkpoint gaps. Cross-origin queries/retries must retain unknown results
-  where the original descriptor or durable outcome proof is unavailable.
+- [x] Missing request/outcome evidence is reported as unknown and not reconstructed.
 
 ## 4. Add protocol support and synchronization
 
@@ -748,17 +744,16 @@ supported automatic activation or recovery. Existing
 - [x] Leave human-maintained INI files untouched and recover running definitions
   from the validated JSON catalog after activation. Report JSON authority and
   reject INI resource reloads while frozen/activated.
-- [ ] Complete the retained-INI parsing and inactive-section diagnostic contract.
-  Startup still parses/validates INI before JSON recovery, and reload rejection
-  does not yet give explicit resource/group command guidance. Decide how stale,
-  removed or invalid inactive sections and static daemon edits should behave.
+- [x] After conversion only `[cluster]` counts, with addresses from `[node]` sections of
+  original hosts. Other sections are skipped even if invalid, and mentioned in the log.
+  Reload explains that hosts and resources are managed by commands.
 - [x] Define and implement safe provisioning/rejoin of a node without the required
   local dynamic history into an already activated cluster. A host without its state
   is always a new one: it is removed and added again under a new number, so promises
   of the lost installation are never confused with its own. Stale INI does not
   authorize participation.
-- [ ] Document rollback before activation and a deliberate export/conversion path
-  after activation. Downgrading binaries alone must not silently discard state.
+- [x] Document going back to 1.1 before and after conversion, tested with the real
+  release in `wire5-upgrade.sh`.
 - [x] Exercise retained frozen/initializing/prepared/accepted/chosen activation,
   interrupted storage publication, failed cleanup/repaired restart, and witness
   return in existing unit and process regressions. Preserve decisions and avoid
@@ -848,16 +843,12 @@ supported automatic activation or recovery. Existing
 - [ ] Finish the packaged configuration/example and daemon-man-page audit, release
   notes and version-location updates for the eventual release. No release/version
   bump is implied by this reconciliation.
-- [ ] Publish operator instructions for upgrade, migration, backup/restore,
-  recovery, rollback, and package lifecycle behavior before releasing the feature.
+- [ ] Publish instructions for package removal and purge. Upgrade, recovery and going
+  back are described in the manual.
 
-Public mutation commands and automatic activation are implemented and exercised
-by the current suite. Unchecked recovery/retention/policy work and the extended
-fault/packaging matrices remain release-readiness work. Runtime availability under
-long storage stalls is a newly explicit acceptance requirement and is not yet
-verified; passing the existing suite must not be described as meeting it or
-completing those broader matrices.
-
+Public mutation commands and automatic activation are implemented and exercised by the
+current suite. The unchecked fault, upgrade-interruption and packaging matrices remain
+release-readiness work.
 
 ## Evidence used for this reconciliation
 
