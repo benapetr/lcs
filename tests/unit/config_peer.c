@@ -85,19 +85,6 @@ int peer_queue_config_transaction(int epoll_fd, int node, uint16_t type, const v
     return 1;
 }
 
-static lcs_config_owner_message_t last_owner;
-static unsigned owners_queued;
-static bool owner_backpressure;
-int peer_queue_config_owner(int epoll_fd, int node, const void *payload, uint32_t length)
-{
-    (void)epoll_fd; (void)node;
-    if (owner_backpressure)
-        return 1;
-    assert(!lcs_config_owner_decode(payload, length, &last_owner));
-    owners_queued++;
-    return 0;
-}
-
 static void initialize(void)
 {
     startup_cleanup_ready = true;
@@ -391,7 +378,7 @@ static void test_readiness_codecs(void)
 {
     initialize();
     lcs_config_readiness_message_t message = query_message(), decoded;
-    unsigned char payload[LCS_CONFIG_READINESS_MAX + 1];
+    unsigned char payload[256 + LCS_CONFIG_READINESS_MAX + 1];
     size_t length;
     assert(!lcs_config_readiness_encode(&message, payload, sizeof(payload), &length));
     assert(length == 158);
@@ -555,46 +542,35 @@ static void test_explicit_peer_readiness(void)
     cleanup_durable_runtime();
 }
 
-static void test_owner_transport_admission(void)
+static void test_stop_claim_exchange(void)
 {
     initialize(); g_state.instance_id = 100; g_state.self_index = 0;
-    establish(1, 6); g_state.peers[1].instance_id = 200;
-    establish(2, 6); g_state.peers[2].instance_id = 300;
-    lcs_config_owner_message_t query = { .kind = LCS_CONFIG_OWNER_QUERY, .sender_instance = 200,
-        .target_instance = 100, .id = 1, .scope = { .old_revision = 0, .target_revision = 1, .drain = 1 } };
-    strcpy(query.scope.membership, g_state.config_status.membership);
-    memset(query.scope.old_value, 'a', 64); memset(query.scope.target_value, 'b', 64);
-    unsigned char payload[LCS_CONFIG_OWNER_MESSAGE_SIZE]; size_t length;
-    assert(!lcs_config_owner_encode(&query, payload, sizeof(payload), &length));
-    owners_queued = 0; owner_backpressure = true;
-    assert(!config_peer_receive_owner(-1, 1, payload, length));
-    assert(!owners_queued && g_state.config_owners.pending_replies == 2);
-    assert(!g_state.config_runtime.base && !g_state.config_owners.receipt.sealed && !g_state.config_owners.round.active);
-    owner_backpressure = false; config_peer_process(-1);
-    assert(owners_queued == 1 && last_owner.result == LCS_CONFIG_OWNER_PENDING);
-    assert(last_owner.sender_instance == 100 && last_owner.target_instance == 200);
-    query.kind = LCS_CONFIG_OWNER_APPLIED_QUERY;
-    assert(!lcs_config_owner_encode(&query, payload, sizeof(payload), &length));
-    assert(!config_peer_receive_owner(-1, 1, payload, length));
-    assert(last_owner.kind == LCS_CONFIG_OWNER_APPLIED_REPLY && last_owner.result == LCS_CONFIG_OWNER_PENDING);
-    assert(!g_state.config_owners.receipt.sealed && !g_state.config_owners.release.active);
-    query.kind = LCS_CONFIG_OWNER_QUERY;
-    assert(!lcs_config_owner_encode(&query, payload, sizeof(payload), &length));
-    assert(config_peer_receive_owner(-1, 2, payload, length) < 0); /* Quorum only. */
-    g_state.peers[1].protocol_version = 5;
-    assert(config_peer_receive_owner(-1, 1, payload, length) < 0);
-    g_state.peers[1].protocol_version = 6;
-    g_state.peers[1].instance_id = 201;
-    assert(config_peer_receive_owner(-1, 1, payload, length) < 0);
-    g_state.peers[1].instance_id = 200;
-    query.target_instance++; assert(!lcs_config_owner_encode(&query, payload, sizeof(payload), &length));
-    assert(config_peer_receive_owner(-1, 1, payload, length) < 0);
-    query.target_instance--; query.scope.membership[0] = query.scope.membership[0] == 'a' ? 'b' : 'a';
-    assert(!lcs_config_owner_encode(&query, payload, sizeof(payload), &length));
-    assert(config_peer_receive_owner(-1, 1, payload, length) < 0);
-    assert(!g_state.config_owners.receipt.sealed && !g_state.config_owners.round.active);
-    config_peer_stop(); assert(g_state.config_owners.closing);
-    assert(config_peer_receive_owner(-1, 1, payload, length) < 0);
+    establish(1, 6); g_state.peers[1].instance_id = 200; g_state.peers[1].online = true;
+    queued = 0;
+    config_peer_process(-1); assert(queued == 1 && config_peer_claims_announced());
+    uint64_t serial = g_state.config_status.serial;
+    lcs_config_stops_claim(&g_state.config_stops, 4);
+    assert(!config_peer_claims_announced());
+    config_peer_process(-1);
+    assert(queued == 2 && g_state.config_status.serial == serial + 1 && g_state.config_status.claims.stopped == 4);
+    assert(config_peer_claims_announced());
+    g_state.peers[1].out_len = 10; assert(!config_peer_claims_announced()); /* Still in our buffer. */
+    g_state.peers[1].out_off = 10; assert(config_peer_claims_announced());
+    lcs_config_status_t remote = g_state.config_status;
+    remote.serial = 9; remote.claims = (lcs_config_claims_t){.stopped = 5, .cleared = 5, .cleared_verified = 1};
+    unsigned char payload[256]; size_t length;
+    assert(!lcs_config_status_encode(&remote, payload, sizeof(payload), &length));
+    assert(!config_peer_receive(1, payload, length));
+    assert(g_state.config_stops.peer_stopped[1] == 5 && g_state.config_stops.peer_verified[1] == 5);
+    remote.serial = 10; remote.claims.failed = 1;
+    assert(!lcs_config_status_encode(&remote, payload, sizeof(payload), &length));
+    assert(!config_peer_receive(1, payload, length) && (g_state.config_stops.peer_failed & 2));
+    remote.claims.cleared = 0;
+    assert(lcs_config_status_encode(&remote, payload, sizeof(payload), &length) < 0);
+    /* Absence starts when the peer goes offline, not at the first question. */
+    assert(!g_state.config_stops.absent_since[1] && g_state.config_stops.absent_since[2]);
+    g_state.peers[1].online = false; config_peer_process(-1);
+    assert(g_state.config_stops.absent_since[1] && g_state.config_stops.peer_stopped[1] == 5);
 }
 
 static lcs_config_freeze_message_t freeze_query(uint64_t attempt)
@@ -1278,7 +1254,7 @@ int main(void)
     test_readiness_codecs();
     test_readiness_round();
     test_explicit_peer_readiness();
-    test_owner_transport_admission();
+    test_stop_claim_exchange();
     test_freeze_codec();
     test_freeze_peer_admission();
     test_durable_freeze_exchange();

@@ -13,7 +13,9 @@
 #include "config_freeze_protocol.h"
 #include "config_coordinator.h"
 #include "config_transaction.h"
-#include "config_owner_network.h"
+#include "config_reconcile.h"
+#include "config_stops.h"
+#include "util.h"
 #include "resource_frame.h"
 
 #include <sys/socket.h>
@@ -506,7 +508,10 @@ typedef struct
     } config_freeze_waiters[LCS_MAX_NODES];
     lcs_config_coordinator_t config_coordinator;
     lcs_config_transactions_t config_transactions;
-    lcs_config_owner_network_t config_owners;
+    lcs_config_stops_t config_stops;
+    /* After an unverified installation, refuse grants for resources born after
+     * the older revision until leases of an excused member must have expired. */
+    uint64_t config_hold_until_ms, config_hold_after_revision;
     uint64_t config_readiness_attempt;
     uint64_t config_readiness_next_send_ms;
     uint64_t config_readiness_retry_ms;
@@ -520,6 +525,13 @@ static inline bool resource_config_is_fenced(int resource_idx)
     return g_state.config_application_fenced &&
         (g_state.config_application_remapping || (resource_idx >= 0 && resource_idx < LCS_MAX_RESOURCES &&
          (g_state.config_application_drain_mask & (UINT32_C(1) << resource_idx))));
+}
+
+static inline bool resource_grant_held(int resource_idx)
+{
+    return g_state.config_hold_until_ms && resource_idx >= 0 && (size_t)resource_idx < g_state.cfg.resource_count &&
+        g_state.cfg.resources[resource_idx].birth_revision > g_state.config_hold_after_revision &&
+        lcs_now_ms() < g_state.config_hold_until_ms;
 }
 
 enum

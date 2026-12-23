@@ -70,7 +70,9 @@ typedef struct
     lcs_config_transfer_t incoming;
     uint32_t offset;
     uint8_t stage;
-    bool sent;
+    bool sent, asked, again; /* asked: completely sent in this step, so any answer counts.
+                              * again: the voter was busy; repeat at retry_ms. */
+    uint64_t retry_ms;
 } lcs_config_proposer_peer_t;
 
 typedef struct
@@ -158,6 +160,9 @@ int lcs_config_transactions_sync(lcs_config_transactions_t *transactions, size_t
 void lcs_config_transactions_process(lcs_config_transactions_t *transactions, uint64_t now_ms,
                                       lcs_config_tx_send_t send, void *context);
 /* Disconnect drops session buffers/replies, but NEVER cancels a durable write. */
+/* A running proposal repeats its current step to the same daemon after it
+ * reconnects; observe reports the instance now connected as that member. */
 void lcs_config_transactions_disconnect(lcs_config_transactions_t *transactions, size_t node);
+void lcs_config_transactions_observe(lcs_config_transactions_t *transactions, size_t node, uint64_t instance);
 void lcs_config_transactions_close(lcs_config_transactions_t *transactions);
 #endif

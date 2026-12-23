@@ -1,8 +1,7 @@
 # Configuration application and recovery contract
 
 Status: contract with implemented local catalog and reconciliation sequencing;
-local backend callbacks, receipt retirement and explicit startup cleanup are
-implemented, including completed scopes backed by retained predecessor history.
+local backend callbacks, stop claims and explicit startup cleanup are implemented.
 Differing pending generations now recover through daemon startup when their
 predecessor history is retained. The activated manager also applies newly learned
 definitions live, including public definition commands on admitted full members.
@@ -134,10 +133,11 @@ dynamic-cluster backend transition test.
    outstanding hooks, probes, handoffs and backend workers are part of the barrier.
 6. Establish that every old owner affected by the transition has stopped, or
    that its old lease has expired under the existing lease timing/recovery rules.
-   A disconnected owner does not count as stopped. A known or suspected failed
-   backend stop requires confirmed cleanup or external fencing; waiting alone
-   cannot prove removal of an address or termination of a service. Keep affected
-   activation blocked on `stop_failed`; do not override it through a majority.
+   A quorum is sufficient: an unreachable full member must not block changes.
+   A reachable member whose backend stop failed does block the change, because
+   waiting cannot prove removal of an address or termination of a service.
+   Until this step completes, members stay in the old generation and unaffected
+   resources keep running, renewing and failing over. See [stop claims](#stop-claims).
 7. Remap runtime state only after the local drain and old-generation ownership
    barrier. Preserve unaffected incarnations and rebuild all index references.
    Persist the applied snapshot/marker before admitting normal votes under the
@@ -420,157 +420,53 @@ Tests cover shared-writer exclusion, delayed fsync, exact contents and permissio
 superseded completion, retry after directory fsync failure, symlink rejection,
 cancellation lifetime, and publication through the local application adapter.
 
-## Old-owner proof primitives
+## Stop claims
 
-`config_owner_barrier.c` provides an internal stop-proof collector and responder.
-The explicit network adapter described below now connects it to admitted peer
-transport and local drain callbacks. Exact all-full-member application confirmation
-now retires receipts across sequential transitions. Automatic
-application remains disabled. Transport authenticates the configured source,
-requires wire 6, copies outgoing messages, and reports session/instance changes
-before installation.
+`config_stops.c` decides when a member may install new definitions. Members
+advertise their claims in the wire-6 metadata sent after HELLO, together with
+the membership, baseline and cluster UUID.
 
-A scope comes from the healthy durable applied/pending catalog: both complete
-value digests, old and target revisions, static membership, and the dependency
-closure that must drain. The digests bind resource identities, definitions and
-hooks; a matching resource name or revision alone is insufficient. Queries and
-replies add sender/target daemon instances and a strictly increasing round ID.
-The codec rejects truncated/extra bytes, invalid revisions, zero instances/IDs,
-invalid statuses and noncanonical digest fields.
+A **stopped** claim for revision N means: every local backend outside revision N
+is stopped and fenced. A running member makes it after its complete local drain,
+a restarted one after verified cleanup, for the latest revision it has learned.
+The claim stays true for the rest of the cluster's history. Committed revisions
+are linear, the pending target was durable before the claim, incarnations are
+never reused, and a restarted daemon cleans up and catches up before hosting.
+Therefore claims survive lost sessions and restarts, a claim for a newer revision
+covers older ones, and no rounds, deadlines or confirmations are needed.
 
-Every configured full member, including the requester, must explicitly confirm
-local stop. Unavailable full members remain required. Quorum-only members do not
-host backends and cannot contribute owner proof. A quorum decision, gossip,
-PENDING response, disconnection or elapsed timeout cannot substitute for stop.
-Timeout fails the round; explicit retries use a new ID and collect evidence again.
-A changed full-member instance or contradictory current reply invalidates even a
-completed round. A lost session discards that member's answer and reopens the
-round, including a completed one: only the same daemon instance can answer again,
-on a new session and before the original deadline. The caller must observe
-sessions and recheck the barrier immediately before installation.
+A full member may install revision N once it claims N and every other full member
+either claims N as well, or has been unreachable for `peer_timeout_ms`. A
+reachable member without a claim is always waited for: it may still be stopping
+a service. If it advertises failed cleanup, `config status` names it.
 
-A local receipt may be sealed only after known restart cleanup and the complete
-local drain, including stop/post-stop hooks and outstanding workers, while old
-generation grants/reactivation remain fenced. The primitive does not discover or
-perform those backend actions. It pins one exact scope and instance; a query
-never creates a receipt or changes its scope. Missing receipts answer PENDING,
-conflicting scopes or known failure answer FAILED, and revocation is terminal.
-A receipt cannot be reused after a daemon restart or silently evicted to make
-room for another application. The network provider retains the current scope until
-every full member confirms exact durable application, then retains its completion
-record for slow consumers as described below. Restart reconstruction requires the
-verified cleanup and retained history described below.
+The member then advertises N as **cleared**, waits until connected peers have
+been sent that, and installs. Quorum-only members have no owner evidence of their
+own. They stay in the old generation until some full member has cleared N, so a
+waiting change does not take the majority away from running resources.
 
-These primitives deliberately block different old-generation scopes. Applying
-checkpoints across revision gaps needs additional cleanup-scope reconciliation;
-a higher revision alone does not prove that an intermediate backend was stopped.
-No expiry-only or external-fencing success path is implemented here. These
-limitations keep automatic application disabled. Tests cover durable scope
-extraction, two full members plus a quorum-only member, refusal of a mere
-majority among three full members, offline peers, stale/duplicate/contradictory
-replies, instance changes after completion, pinned/revoked receipts, fixed
-deadlines and malformed codecs.
+### Excused members
 
-## Explicit owner network adapter
+If a member was excused, the installation is **unverified**. The excused member
+may still run an old backend under a lease granted shortly before. Each voter
+then refuses grants for resources introduced after the old revision until
+`lease_ms + peer_timeout_ms` after its own installation, the same delay which
+follows a daemon restart. Every majority that could have renewed the old lease
+shares a voter with any majority granting the new one, and that voter stopped
+renewing at its installation. This is the guarantee ordinary failover relies on;
+it does not detect a host which lost its daemon but kept an address configured.
+Unchanged resources are not delayed: voters keep their existing grants.
 
-`config_owner_network.c` connects the stop-proof primitives to bounded message
-exchange. `CONFIG_OWNER_BARRIER` (38) is a separate wire-6 configuration message,
-with the existing strict 243-byte format-1 query/reply body. It stays available
-while resource generations differ and never uses indexed resource envelopes.
-Peer dispatch and queueing require established, admitted wire-6 full-member
-sessions; quorum-only members neither send nor contribute owner proof. Both
-queries and replies use fresh outer sequences, with correlation in the body.
+After the same delay following admission by a majority, the member advertises the
+revision as **verified**: no excused member can hold or renew an older lease any
+more. A returning member can rely on that instead of on other absent members.
 
-Queries never start cleanup or create a receipt. Legacy INI-only nodes answer
-PENDING without initializing distributed history. There is one copied pending
-response per peer; failed queue attempts retain it for retry, and a local
-revocation changes unsent STOPPED responses to FAILED. Session loss discards
-buffered responses and withdraws that member's answer from the current
-collection, including a completed one, until the same instance answers again.
-While the recovery controller replaces its catalog and cleanup evidence, the
-member answers PENDING: its old evidence no longer applies and cleanup has not
-failed. Query retries run at most every 250 ms and retain the
-original ten-second collection deadline. A transport failure cannot reduce the
-required full-member set. A valid FAILED response blocks the barrier without
-being treated as malformed traffic.
+### Sessions during a change
 
-`lcs_config_live_init_with_owner_network()` explicitly binds the concrete
-projection publisher and owner callback to the same recovered base/catalog.
-After local drain succeeds, the callback derives the exact catalog scope, seals
-the pinned local receipt, and starts collection. The live adapter checks local
-drain and owner proof again immediately before installation. A newly observed
-cleanup failure revokes the local receipt and blocks network-only retry. A failed
-collection may be explicitly retried under a new round ID while retaining its
-local stop receipt and fences; neither timeout nor a retry repairs failed cleanup.
-Transport/session processing must precede reconciliation so the final check sees
-current admission. Normal installation closes indexed sessions only after this
-check. Members install at different times, so other collectors re-query after
-those intentional reconnects within the same round. From installation until
-admission a member withholds resource frames, including heartbeats; repeated
-configuration status keeps its sessions alive without advertising readiness.
-
-A new scope waits while the previous receipt is pinned, including when a newer
-checkpoint becomes pending during application. The all-full-member retirement
-exchange below permits the next scope after the previous application is confirmed.
-Supported differing-old-generation recovery uses verified startup cleanup below. Creating
-a fresh network object to discard required receipts is not a supported recovery
-action. The activated daemon manager initializes and runs the local adapter after
-startup admission. Ordinary INI startup follows the separate automatic
-all-member freeze/readiness and majority activation sequence.
-
-Tests exercise three full-member transport participants, delayed local drains,
-PENDING responses, bounded output backpressure, fixed deadlines, instance changes,
-explicit retry, failed-response delivery, refusal of a later scope before retirement, and final
-installation checks after disconnect/cleanup failure. Socket integration tests
-verify the actual frame dispatch, INI-only PENDING replies, wire-5 rejection,
-wrong-instance rejection, and absence of initialized distributed records.
-
-## Receipt retirement across transitions
-
-The same wire-6 frame now carries APPLIED_QUERY (kind 3) and APPLIED_REPLY
-(kind 4). Their scope is identical to the stop phase: exact old/target value
-digests and revisions, membership and drain mask. Result 1 means APPLIED in a
-kind-4 reply. Each phase has a distinct monotonic round ID. STOPPED responses
-cannot count as APPLIED evidence, and unsolicited/mismatched replies cannot
-initialize or release a receipt.
-
-A member begins retirement only after its healthy durable application catalog
-records the exact target digest and revision as applied. A pending marker,
-backend callback, stop acknowledgement or larger revision is insufficient. It
-can then acknowledge its own application and collect exact confirmation from
-every configured full member. Quorum-only members do not host the old backends
-and are excluded from this cleanup lifetime barrier. The complete configured
-full-member set remains required across outages. Failed/conflicting evidence,
-instance changes or the fixed deadline leave the receipt pinned; explicit retries
-use a new round ID and collect again. Failed cleanup or poisoned application
-state cannot be repaired with a network retry.
-
-Once all confirmations arrive, the provider retires the active stop receipt and
-retains its exact scope as a completion record. A slow peer may still be collecting
-APPLIED confirmations for that scope. The retained record answers its query even
-while the fast member's catalog is pending the next transition. Queries for a
-future transition receive PENDING while the current receipt is pinned; they do
-not displace it or count as application confirmation.
-
-The next scope must begin at that exact completed target. Its completion record
-replaces the preceding record only after every full member confirms application
-of the next scope. Each such member had to retire the preceding scope before
-sealing its next stop receipt, so no surviving collector still needs the older
-record. This ordering bounds memory to one active receipt plus one preceding
-completion record, without timer eviction or treating revision order alone as
-backend cleanup proof. A failure in a later transition does not erase a prior
-completed record. All instances and digests remain bound to the query/reply.
-
-These records are process-local proof. A restarted daemon cannot recreate them
-from an applied revision alone; it answers PENDING for an unknown scope. The
-startup cleanup runner below can recreate pending and completed scopes under a
-new instance only after physical cleanup of the retained snapshots. Missing
-predecessor transfer remains unfinished; known-history startup reconciliation and
-activated live application are implemented. Tests cover three sequential transitions with
-independently published durable catalog records, a delayed local application,
-lost completion replies, a fast member serving a slow peer while on its next
-transition, phase confusion, conflicting digests, session loss, timeout/retry,
-poisoned catalogs and refusal to infer proof after restart.
+Installing closes peer sessions, because resource messages are bound to one
+generation. Members retry quickly while a change is applied. A running resource
+keeps its granted lease until that lease's own deadline, even if its peers switch
+first and quorum is briefly not visible.
 
 ## Explicit startup backend cleanup
 
@@ -688,81 +584,6 @@ limit is 4 MiB plus 32 KiB to accommodate JSON string escaping and metadata.
 The shared writer still limits parent pipe processing to 64 KiB per poll. No new
 library, peer frame/layout/version or CLI protocol is needed for this disk format.
 
-## Serving differing catch-up scopes during restart cleanup
-
-The explicit `lcs_config_startup_bind_owner_history()` adapter lets a recovering
-full member answer a different old-generation scope without replacing its pinned
-local receipt. For example, at applied `C` with history `[B, A]`, its restored
-receipt covers `B -> C`, while a peer that skipped `B` may ask about `A -> C`.
-After physical cleanup of all three tables, the adapter recomputes that exact
-`A -> C` scope from the saved values, including the dependency drain mask. Both
-STOPPED and APPLIED queries can succeed for this exact current applied target.
-
-STOPPED queries may also name the saved pending target, whose backends have not
-been installed during recovery. APPLIED queries may not: pending, a higher
-revision, and a matching resource name are not evidence of durable application.
-Unknown old snapshots, conflicting digests, and incorrect drain masks provide no
-additional proof. Existing pinned receipt/completion handling remains available
-for its own exact scopes; this adapter neither replaces nor retires receipts.
-
-The adapter borrows the startup runner until the owner network is stopped. All
-backend/reactivation and recovery fences must remain held throughout that time.
-Cancellation, catalog/history changes, poisoning, or leaving recovery invalidates
-the provider and revokes active collection. Queued replies are evaluated again
-before each send, including retries after backpressure. Full-member session,
-instance, membership, attempt and deadline checks still apply on both ends.
-Quorum-only nodes cannot register this provider or supply owner evidence.
-Nonzero format-1 catalogs without predecessor history cannot register either.
-
-This serves bounded known-history queries. Automatic recovery coordination and
-missing predecessor transfer remain gated; no peer message layout, protocol
-version, catalog format or CLI change is needed for this provider.
-
-## Recovery handoff after catalog progress
-
-A cleanup runner is valid for one exact applied/pending/history catalog. BEGIN
-and FINISH therefore invalidate its provider. They do not let the daemon discard
-its owner network and restart request numbering: delayed replies from the same
-daemon instance must never match a newly reused attempt ID.
-
-`lcs_config_startup_refresh_owner_history()` is the explicit handoff after catalog
-progress while **all recovery/backend/reactivation fences remain held**. The
-caller creates a new cleanup runner and retains the old borrowed runner. The new
-runner must physically clean its current and retained historical tables, including
-all hooks, and complete without error. Each runner can bind an owner provider only
-once; a failed receipt cannot be cleared with its earlier cleanup result. Any old
-cleanup worker must also be reaped before replacement.
-
-The handoff preserves the daemon's request serial and peer-instance observations,
-but drops old rounds, buffered replies and collected remote evidence. It rebuilds
-exact local completed scopes from the new catalog and starts fresh all-full-member
-confirmation on subsequent processing. A peer collection that received FAILED
-while the old provider was invalid retains its receipt and requires an explicit
-network retry after repair; later replies cannot silently revive the failed round.
-Prior pinned/completed scopes must still
-be answerable by the reconstructed receipt, preceding completion record, or exact
-history provider; otherwise replacement fails without modifying the network.
-Unknown/missing history, lost scope evidence, exhausted request IDs and a closing
-network cannot be bypassed. The old runner may be closed only after a successful
-handoff (or after stopping the owner network).
-
-For example, node1 may have `C` applied with `D` pending while node2 has `B`
-applied with `C` pending, although both have learned `D`. Node2 first retires its
-`A -> B` receipt using node1's saved completion record. It then obtains exact
-`B -> C` stop proof and finishes its existing pending `C`. After fresh cleanup and
-the handoff, both members re-collect application confirmation for `B -> C`.
-Only then do they proceed to `C -> D`; node2 persists that next pending intent
-through the ordinary catalog writer. Catalog progress requires another cleanup
-and proof handoff, never reuse of old-instance or old-attempt remote evidence.
-The two-node regression uses separate durable stores and actual backend/hook
-cleanup with dry-run backends, and verifies convergence through both targets.
-
-This API does not perform BEGIN/FINISH writes, install/remap resources, clear
-recovery fences, grant resource/configuration votes, or enable automatic startup.
-The future distributed manager must drive those existing serialized operations
-and this handoff in order. Unknown predecessor tables and incompatible target
-histories remain blocked rather than inferred from revision numbers.
-
 ## Explicit recovery controller
 
 `config_recovery.c` drives the recovery sequence once an existing durable barrier
@@ -773,9 +594,7 @@ lease-admission paths are connected. It does not activate dynamic commands.
 Start it before ordinary backend/hook/probe/handoff workers are allowed to run,
 or after cancelling/draining them under the existing global fences.
 The controller takes the shared coordinator's application hold before starting
-work and retains it even in `READY`. Every process call advances the storage
-worker and owner exchange, using caller-supplied admitted peer instances and the
-existing configured wire-6 transport. Cleanup and storage use their asynchronous
+work and retains it even in `READY`. Cleanup and storage use their asynchronous
 workers; no parent-side fsync, backend stop or hook wait is introduced.
 
 The sequence is:
@@ -783,41 +602,29 @@ The sequence is:
 1. Preserve an existing durable pending target even when the learned checkpoint
    is newer. If there is no pending target and application is behind, persist
    BEGIN through the shared writer before cleanup captures its exact catalog.
-2. Clean all applied and saved historical definitions, including hooks, then bind
-   the first owner provider or hand off from the previous cleanup runner. Missing
-   or unanswerable scope history fails closed.
-3. Re-collect exact completed-scope application confirmation from every full
-   member before starting the pending stop scope. Quorum-only nodes skip physical
-   cleanup and owner evidence, but retain metadata/application obligations.
-4. Obtain exact pending stop proof, then invoke the mandatory nonblocking table
-   installation callback with an immutable target, plan and attempt ID. The
-   callback restores/remaps definitions and incarnation-aware private promises
-   while keeping backends, leases and votes fenced; it cannot admit resources.
-   Already-current startup also requires this callback to restore its tables.
-5. Recheck owner proof before installation and again before starting FINISH.
-   Persist the exact target through the shared writer, then run fresh cleanup and
-   renew proof with preserved request IDs. Finish the saved pending revision before
-   staging the latest learned value. A newer checkpoint can wake a `READY`
-   controller without releasing its hold or enabling votes.
+2. Clean all applied and saved historical definitions, including hooks, then
+   claim the latest learned revision. Quorum-only nodes skip physical cleanup.
+3. For a pending target, wait until [stop claims](#stop-claims) allow it. A
+   catalog which is already current needs no other member at this point.
+4. Invoke the mandatory nonblocking table installation callback with an immutable
+   target, plan and attempt ID. It restores/remaps definitions and
+   incarnation-aware private promises while keeping backends, leases and votes
+   fenced; it cannot admit resources.
+5. Persist the exact target through the shared writer, then run fresh cleanup.
+   Finish the saved pending revision before staging the latest learned value. A
+   newer checkpoint can wake a `READY` controller without releasing its hold.
 
-`READY` means the latest learned catalog is installed, physically cleaned, and
-its completed receipt has retired; **recovery and backend/reactivation fences
-remain held**. The controller leaves `requires_recovery` set and never grants
-resource/configuration votes or starts backends. Calling the concrete table and
-projection adapter from daemon startup, and driving the explicit generation/
-restart/lease handoff from its scheduler remain integration work, as does
-missing-history transfer.
+`READY` means the latest learned catalog is installed and physically cleaned;
+**recovery and backend/reactivation fences remain held** until the admission
+handoff below. The controller leaves `requires_recovery` set and never grants
+resource/configuration votes or starts backends.
 
-Backend/hook failures retain their runner and masks for an explicit repair/retry.
-Failed or expired owner collections retain receipts and require a new collection
-attempt. Installation retries preserve their immutable target; if proof was lost,
-they wait for a fresh complete collection before invoking the callback again.
-Neither an absent full member nor elapsed time supplies proof. Uncertain writes,
-missing history, lost authority, or an unexpected catalog change are terminal:
-stop owner replies, retain fences and require disk recovery. Callback and cleanup
-failure details remain in the controller diagnostic.
+Backend/hook failures retain their runner and masks for an explicit repair/retry
+and are advertised to peers. Installation retries preserve their immutable
+target. Uncertain writes, lost authority, or an unexpected catalog change are
+terminal: retain fences and require disk recovery.
 
-Shutdown stops the owner provider, cancels both cleanup runners and the shared
+Shutdown cancels both cleanup runners and the shared
 writer, then continues polling until all child processes are reaped. Snapshots,
 the writer lock and application hold cannot be disposed of early. Closing after
 shutdown releases only that controller hold on an already-closing coordinator;
@@ -825,9 +632,9 @@ it never performs admission.
 
 The regression harness uses two independent durable stores and actual shared
 writer children with parent fsync forbidden. It automatically recovers differing
-pending/applied revisions, injects cleanup/installation faults and session loss,
-checks fresh proof on retry, and exercises checkpoint wake-up, quorum-only nodes,
-failed fsync, writer/backend cancellation, offline members and unknown history.
+pending/applied revisions, injects cleanup/installation faults, and exercises
+checkpoint wake-up, quorum-only nodes, failed fsync, writer/backend cancellation
+and absent members.
 No wire layout, disk format, public command or release version changes.
 
 ## Concrete recovery table installation
@@ -856,9 +663,8 @@ one-time operation; errors after fencing leave fences held.
 
 The install callback accepts only its controller's exact target and attempt in
 INSTALL, with a valid snapshot-bound cleanup runner and global recovery fences.
-Full members need the exact pending owner scope to be complete, or completed
-receipt retirement for an already-current startup table. Quorum-only nodes retain
-their metadata obligations without supplying backend-owner evidence. The adapter
+The controller calls it for a pending target only once stop claims allow that.
+The adapter
 validates complete old/target definitions, static settings and every incarnation
 mapping before changing daemon tables. Pending workers/operations return pending;
 conflicting attempts, scope evidence or mappings fail closed.
@@ -872,10 +678,7 @@ lease, queued worker or activation attempt. A new incarnation/backend gets fresh
 unowned state and no old promise. Removed slots are cleared. Private promises are
 never serialized as resource gossip or converted into observed ownership.
 
-Closing generation sessions reopens a previously complete owner round. The
-controller therefore rechecks proof before FINISH and waits for fresh answers from
-the same instances. An expired or contradicted collection still requires an
-explicit fresh round before retrying installation/FINISH. The install callback is
+The install callback is
 idempotent for the exact attempt, full table and generation digest; a retry does
 not close sessions again or reset preserved promises. It leaves recovery,
 definition/remapping fences, the application hold and generation admission in
@@ -911,10 +714,8 @@ BEGIN/FINISH and projection jobs share the same single writer.
 
 The callback validates its target, mapping, cleanup, owner proof and outstanding
 workers before starting publication. No table changes, generation-session closure
-or promise remapping occur until publication succeeds. Before each subsequent
-callback the controller rechecks owner proof; an expired or disconnected collection
-requires explicit repair/retry even if its projection write completed. A successful
-projection never authorizes a lost owner barrier or bypasses catalog application.
+or promise remapping occur until publication succeeds. A successful projection
+never bypasses catalog application.
 
 Known destination errors (including an unsafe symlink) leave agreement/application
 handles healthy and retain the pending target, old tables, promises and global

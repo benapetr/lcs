@@ -24,7 +24,7 @@ static struct
     bool enabled, started, active, failed, stopping;
     lcs_config_recovery_phase_t logged_phase;
     lcs_config_reconcile_phase_t logged_application_phase;
-    uint64_t retry_ms, outcome_completion, last_error_log_ms;
+    uint64_t retry_ms, outcome_completion, last_error_log_ms, verify_ms;
     unsigned retries;
     char stop_names[LCS_MAX_RESOURCES][LCS_NAME_MAX + 1];
     size_t stop_count;
@@ -40,7 +40,6 @@ static void fail(const char *message)
     g_state.config_application_fenced = g_state.config_application_remapping = true;
     g_state.config_application_drain_mask = UINT32_MAX;
     g_state.resource_generation_admitted = g_state.voting_ready = false; g_state.votes_seen = 0;
-    lcs_config_owner_network_stop(&g_state.config_owners);
     lcs_config_coordinator_abort(&g_state.config_coordinator, message);
 }
 
@@ -59,13 +58,13 @@ int config_manager_prepare(char *err, size_t err_len)
     g_state.config_bootstrap.initialization_locked = true;
     g_state.config_bootstrap.prepared = false; g_state.config_bootstrap_initialized = true;
     lcs_config_coordinator_init(&g_state.config_coordinator, runtime, &g_state.config_readiness);
-    if (lcs_config_coordinator_recover(&g_state.config_coordinator) || config_peer_owner_prepare())
+    if (lcs_config_coordinator_recover(&g_state.config_coordinator))
     {
-        snprintf(err, err_len, "cannot restore configuration coordinator or owner transport");
+        snprintf(err, err_len, "cannot restore configuration coordinator");
         return -1;
     }
     if (lcs_config_recovery_live_prepare(&manager.live, &manager.recovery, -1, err, err_len)) return -1;
-    int result = lcs_config_recovery_start(&manager.recovery, &g_state.config_coordinator, &g_state.config_owners,
+    int result = lcs_config_recovery_start(&manager.recovery, &g_state.config_coordinator, &g_state.config_stops, g_state.instance_id,
         lcs_config_recovery_live_install, &manager.live);
     manager.started = manager.recovery.coordinator != NULL;
     if (result)
@@ -84,7 +83,23 @@ bool config_manager_applying(void)
     return manager.enabled && manager.active && (manager.applying || runtime->application.pending.document ||
         !lcs_config_value_equal(&runtime->application.applied, &runtime->agreement.committed));
 }
+/* While a change waits for old owners, the old generation still runs. Keep
+ * failing its unaffected resources over; fenced ones cannot be acquired. */
+bool config_manager_placement_paused(void)
+{
+    lcs_config_reconcile_phase_t phase = manager.application.phase == LCS_CONFIG_RECONCILE_BLOCKED ?
+        manager.application.blocked_phase : manager.application.phase;
+    return config_manager_applying() && (!manager.applying || g_state.config_application_remapping ||
+        phase < LCS_CONFIG_RECONCILE_DRAIN || phase > LCS_CONFIG_RECONCILE_INSTALL);
+}
 bool config_manager_failed(void) { return manager.failed; }
+
+/* Blocked locally, or waiting for another member whose cleanup needs repair. */
+static bool application_obstructed(void)
+{
+    return manager.applying && (manager.application.phase == LCS_CONFIG_RECONCILE_BLOCKED ||
+        (manager.application.phase == LCS_CONFIG_RECONCILE_OWNERS && *manager.application.error));
+}
 
 void config_manager_diagnostics(lcs_config_status_view_t *view)
 {
@@ -94,7 +109,7 @@ void config_manager_diagnostics(lcs_config_status_view_t *view)
     view->authority = LCS_CONFIG_AUTHORITY_JSON;
     view->phase = manager.stopping ? LCS_CONFIG_DIAG_STOPPING :
         manager.failed ? LCS_CONFIG_DIAG_FAILED : config_manager_applying() ?
-        (manager.application.phase == LCS_CONFIG_RECONCILE_BLOCKED ? LCS_CONFIG_DIAG_BLOCKED :
+        (application_obstructed() ? LCS_CONFIG_DIAG_BLOCKED :
          manager.application.phase == LCS_CONFIG_RECONCILE_ADMIT && !application->pending.document &&
          lcs_config_value_equal(&application->applied, committed) ? LCS_CONFIG_DIAG_ADMITTING : LCS_CONFIG_DIAG_RECOVERING) :
         manager.active ? LCS_CONFIG_DIAG_ACTIVE :
@@ -108,16 +123,16 @@ void config_manager_diagnostics(lcs_config_status_view_t *view)
     memcpy(view->applied_digest, application->applied.digest, sizeof(view->applied_digest));
     memcpy(view->pending_digest, application->pending.digest, sizeof(view->pending_digest));
     if (manager.failed) snprintf(view->error, sizeof(view->error), "%s", manager.error);
-    else if (manager.applying && manager.application.phase == LCS_CONFIG_RECONCILE_BLOCKED)
+    else if (application_obstructed())
         snprintf(view->error, sizeof(view->error), "%s", manager.application.error);
-    else if (manager.recovery.phase == LCS_CONFIG_RECOVERY_BLOCKED)
+    else if (manager.recovery.phase == LCS_CONFIG_RECOVERY_BLOCKED || manager.recovery.phase == LCS_CONFIG_RECOVERY_OWNERS)
         snprintf(view->error, sizeof(view->error), "%s", manager.recovery.error);
 }
 
 const lcs_config_value_t *config_manager_error_target(void)
 {
     if (!manager.enabled || manager.failed) return NULL;
-    if (manager.applying && manager.application.phase == LCS_CONFIG_RECONCILE_BLOCKED)
+    if (application_obstructed())
         return &manager.application.value;
     if (!manager.active && manager.recovery.phase == LCS_CONFIG_RECOVERY_BLOCKED)
         return &manager.recovery.target;
@@ -139,9 +154,6 @@ int config_manager_has_historical_vips(char *err, size_t err_len)
     }
     free(cfg); return result;
 }
-
-static int send_owner(void *context, size_t node, const void *payload, size_t length)
-{ return peer_queue_config_owner(*(int *)context, (int)node, payload, (uint32_t)length); }
 
 /* Admission has actually completed before this historical receipt is written.
  * A crash before its durable publication leaves the client outcome unknown; an
@@ -173,6 +185,13 @@ static int record_admission(bool live_application)
     manager.outcome_completion = coordinator->completed_requests + 1; return 0;
 }
 
+/* Once a majority is admitted here, an excused member's last possible lease
+ * expires after this delay. Later joiners can then rely on this member. */
+static void schedule_verification(void)
+{
+    manager.verify_ms = lcs_now_ms() + (uint64_t)g_state.cfg.lease_ms + g_state.cfg.peer_timeout_ms;
+}
+
 static void process_application(uint64_t now)
 {
     lcs_config_coordinator_t *coordinator = &g_state.config_coordinator;
@@ -180,6 +199,11 @@ static void process_application(uint64_t now)
     { fail(*coordinator->error ? coordinator->error : "live configuration coordinator lost eligibility"); return; }
     if (!manager.applying)
     {
+        if (!config_manager_applying() && manager.verify_ms && now >= manager.verify_ms)
+        {
+            manager.verify_ms = 0;
+            lcs_config_stops_clear(&g_state.config_stops, g_state.config_runtime.application.applied.revision, true);
+        }
         if (!config_manager_applying() || coordinator->phase != LCS_CONFIG_COORD_READY || coordinator->storage.pid > 0) return;
         if (!manager.application_initialized || lcs_config_reconcile_start(&manager.application))
         { fail("cannot start live configuration application"); return; }
@@ -205,18 +229,13 @@ static void process_application(uint64_t now)
     if (manager.application.phase == LCS_CONFIG_RECONCILE_BLOCKED && now >= manager.retry_ms)
     {
         manager.retry_ms = now + lcs_backend_backoff(&manager.retries);
-        lcs_config_owner_network_t *network = &g_state.config_owners;
-        /* A transport retry retains pinned local proof. Failed cleanup never
-         * becomes success merely because its timer expired. */
-        if (network->receipt.failed) return;
-        if ((network->round.active && network->round.failed) || (network->release.active && network->release.failed))
-            if (lcs_config_owner_network_retry(network, now)) return;
         (void)lcs_config_reconcile_retry(&manager.application);
     }
     else if (manager.application.phase == LCS_CONFIG_RECONCILE_DONE)
     {
         if (record_admission(true) != 1) return;
         manager.applying = false;
+        schedule_verification();
         lcs_log_info("distributed resource application admitted revision=%llu; normal lease placement enabled",
             (unsigned long long)g_state.config_runtime.application.applied.revision);
     }
@@ -233,8 +252,7 @@ static void attach_activation(int epoll_fd)
     if (result > 0) return;
     manager.enabled = true;
     if (result < 0) { fail(error); return; }
-    if (config_peer_owner_prepare()) { fail("cannot attach activation owner transport"); return; }
-    result = lcs_config_recovery_start(&manager.recovery, coordinator, &g_state.config_owners,
+    result = lcs_config_recovery_start(&manager.recovery, coordinator, &g_state.config_stops, g_state.instance_id,
         lcs_config_recovery_live_install, &manager.live);
     manager.started = manager.recovery.coordinator != NULL;
     if (result) { fail("cannot acquire live activation application hold"); return; }
@@ -276,7 +294,7 @@ int config_manager_retry_cleanup(const char *name)
     if (!known && manager.stop_count < LCS_MAX_RESOURCES)
         snprintf(manager.stop_names[manager.stop_count++], sizeof(manager.stop_names[0]), "%s", name);
     manager.retry_ms = 0; manager.retries = 0;
-    return lcs_config_recovery_retry(&manager.recovery, lcs_now_ms());
+    return lcs_config_recovery_retry(&manager.recovery);
 }
 
 void config_manager_process(int epoll_fd)
@@ -289,15 +307,8 @@ void config_manager_process(int epoll_fd)
         process_application(lcs_now_ms());
         return;
     }
-    uint64_t instances[LCS_MAX_NODES] = {0}, now = lcs_now_ms();
-    instances[g_state.self_index] = g_state.instance_id;
-    for (size_t i = 0; i < g_state.cfg.node_count; i++)
-    {
-        const peer_runtime_t *peer = &g_state.peers[i];
-        if ((int)i != g_state.self_index && peer->fd >= 0 && peer->conn_state == LCS_PEER_ESTABLISHED &&
-            peer->protocol_version >= LCS_PROTO_FEATURE_CONFIG_OWNERS) instances[i] = peer->instance_id;
-    }
-    int result = lcs_config_recovery_process(&manager.recovery, instances, now, send_owner, &epoll_fd);
+    uint64_t now = lcs_now_ms();
+    int result = lcs_config_recovery_process(&manager.recovery, now);
     if (manager.recovery.phase == LCS_CONFIG_RECOVERY_FAILED) { fail(manager.recovery.error); return; }
     if (manager.recovery.phase != manager.logged_phase)
     {
@@ -314,7 +325,7 @@ void config_manager_process(int epoll_fd)
         (!manager.recovery.next_cleanup || lcs_backend_retryable(manager.recovery.next_cleanup->backend_result)))
     {
         manager.retry_ms = now + lcs_backend_backoff(&manager.retries);
-        (void)lcs_config_recovery_retry(&manager.recovery, now);
+        (void)lcs_config_recovery_retry(&manager.recovery);
     }
     else if (manager.recovery.phase == LCS_CONFIG_RECOVERY_READY)
     {
@@ -331,6 +342,7 @@ void config_manager_process(int epoll_fd)
     {
         if (record_admission(false) != 1) return;
         manager.active = true;
+        schedule_verification();
         for (size_t i = 0; i < manager.stop_count; i++)
         {
             int index = lcs_config_resource_index(&g_state.cfg, manager.stop_names[i]);
@@ -342,8 +354,8 @@ void config_manager_process(int epoll_fd)
             (unsigned long long)runtime->application.applied.revision);
         if (lcs_config_recovery_close(&manager.recovery)) { fail("cannot release completed recovery controller"); return; }
         manager.started = false;
-        if (lcs_config_live_init_with_owner_network(&manager.application_live, epoll_fd, &g_state.config_coordinator,
-            &g_state.config_bootstrap, &g_state.config_owners))
+        if (lcs_config_live_init_with_stops(&manager.application_live, epoll_fd, &g_state.config_coordinator,
+            &g_state.config_bootstrap, &g_state.config_stops))
         { fail("cannot prepare live application after startup admission"); return; }
         lcs_config_reconcile_init(&manager.application, &g_state.config_coordinator, lcs_config_live_ops(), &manager.application_live);
         manager.application_initialized = true;
@@ -363,7 +375,7 @@ void config_manager_stop(void)
 void config_manager_shutdown_process(void)
 {
     if (manager.enabled && manager.started)
-        (void)lcs_config_recovery_process(&manager.recovery, NULL, lcs_now_ms(), NULL, NULL);
+        (void)lcs_config_recovery_process(&manager.recovery, lcs_now_ms());
 }
 bool config_manager_stopped(void)
 {

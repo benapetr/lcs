@@ -146,11 +146,8 @@ application for retry without changing configuration authority. The activated
 daemon manager drives these callbacks for learned-definition updates, following
 startup recovery. See [projection durability](dynamic-config-application.md#durable-projection-publisher)
 and [local backend transitions](dynamic-config-application.md#local-backend-drain-and-runtime-adapter).
-Internal [old-owner proof primitives](dynamic-config-application.md#old-owner-proof-primitives)
-now bind explicit full-member stop receipts to exact transitions and daemon
-instances. The [explicit network adapter](dynamic-config-application.md#explicit-owner-network-adapter)
-connects transport and local drain. Exact all-full-member application confirmation
-now retires stop receipts while retaining completion evidence for slow peers;
+[Stop claims](dynamic-config-application.md#stop-claims) decide when a member may
+leave the old definitions; an unreachable full member does not block changes;
 missing mandatory history still requires recovery; automatic activation cannot
 recreate it.
 The [explicit startup cleanup runner](dynamic-config-application.md#explicit-startup-backend-cleanup)
@@ -260,16 +257,17 @@ CLI requests are rejected until admission. `lcs config status` reports explicit
 JSON authority, committed/applied/pending revisions and digests, application state,
 admission and blocked cleanup errors. Recovery progress and admission
 revision are logged. After admission, newly learned definitions are applied live
-through the same shared writer and exact old-owner barriers, without restarting
+through the same shared writer and stop claims, without restarting
 full members. No peer or CLI protocol version change accompanies this wiring.
 
 During live application, normal backend/hook/lease/peer progress continues, while
-automatic placement and local mutations pause. Old definitions/hooks remain in
-use until affected backends drain and every full member supplies exact stop proof.
+local mutations pause. Old definitions/hooks remain in use until affected
+backends drain and every reachable full member confirms that it stopped them.
+Unaffected resources keep running and failing over in the meantime.
 Latest JSON publication, incarnation remapping, durable FINISH and fresh generation
-admission precede placement. Consecutive transitions retain request serials and
-old-owner receipts; a new checkpoint cannot erase an older pending cleanup target.
-Repairable projection errors and failed transport collections retry with fences
+admission precede placement of changed resources. If a full member was unreachable, they
+additionally wait until its last lease must have expired. A new checkpoint cannot
+erase an older pending cleanup target. Repairable projection errors retry with fences
 held. Failed backend cleanup never becomes success on a timer: repair the backend
 and restart for verified startup cleanup. Uncertain catalog writes or lost
 coordinator authority stop the daemon with fences held for restart recovery.

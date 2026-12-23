@@ -17,6 +17,7 @@ bool config_manager_recovering(void);
 /* Live transitions keep backend progress running while placement/CLI edits pause. */
 bool config_manager_applying(void);
 bool config_manager_failed(void);
+bool config_manager_placement_paused(void);
 /* Fill local diagnostics only; no disk I/O, state advance or peer evidence. */
 void config_manager_diagnostics(lcs_config_status_view_t *view);
 /* Borrowed exact blocked attempt target, possibly older than committed. No proof

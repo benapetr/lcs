@@ -352,7 +352,6 @@ static bool peer_is_request_type(uint16_t type)
         case LCS_MSG_OWNER_RELEASE_REQ:
         case LCS_MSG_MOVE_REQ:
         case LCS_MSG_CONFIG_BOOTSTRAP_STATUS:
-        case LCS_MSG_CONFIG_OWNER_BARRIER:
         case LCS_MSG_CONFIG_READINESS_QUERY:
         case LCS_MSG_CONFIG_READINESS_REPLY:
         case LCS_MSG_CONFIG_FREEZE_QUERY:
@@ -724,18 +723,6 @@ static int peer_queue_frame(int epoll_fd, int node_idx, uint16_t type, uint32_t 
                    g_state.cfg.nodes[node_idx].name, type, seq, length,
                    peer->out_len - peer->out_off);
     return peer_update_epoll(epoll_fd, node_idx);
-}
-
-int peer_queue_config_owner(int epoll_fd, int node_idx, const void *payload, uint32_t length)
-{
-    if (node_idx < 0 || (size_t)node_idx >= g_state.cfg.node_count || node_idx == g_state.self_index ||
-        g_state.cfg.nodes[node_idx].role != LCS_NODE_FULL || g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_FULL)
-        return 1;
-    const peer_runtime_t *peer = &g_state.peers[node_idx];
-    if (peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED ||
-        peer->protocol_version < LCS_PROTO_FEATURE_CONFIG_OWNERS)
-        return 1;
-    return peer_queue_frame(epoll_fd, node_idx, LCS_MSG_CONFIG_OWNER_BARRIER, lcs_next_seq(), payload, length);
 }
 
 int peer_queue_config_status(int epoll_fd, int node_idx, const void *payload, uint32_t length)
@@ -1239,9 +1226,6 @@ static int peer_handle_request_frame(int epoll_fd, int source_node_idx, const lc
     if ((hdr->type == LCS_MSG_CONFIG_FREEZE_QUERY || hdr->type == LCS_MSG_CONFIG_FREEZE_REPLY) &&
         g_state.peers[source_node_idx].protocol_version < LCS_PROTO_FEATURE_CONFIG_FREEZE)
         return -1;
-    if (hdr->type == LCS_MSG_CONFIG_OWNER_BARRIER &&
-        g_state.peers[source_node_idx].protocol_version < LCS_PROTO_FEATURE_CONFIG_OWNERS)
-        return -1;
     if (hdr->seq == 0)
     {
         peer_queue_simple_resp(epoll_fd, source_node_idx, hdr->seq, LCS_MSG_ERROR, -1, "invalid sequence");
@@ -1254,8 +1238,6 @@ static int peer_handle_request_frame(int epoll_fd, int source_node_idx, const lc
     }
     switch (hdr->type)
     {
-        case LCS_MSG_CONFIG_OWNER_BARRIER:
-            return config_peer_receive_owner(epoll_fd, source_node_idx, payload, hdr->length);
         case LCS_MSG_CONFIG_FREEZE_QUERY:
         case LCS_MSG_CONFIG_FREEZE_REPLY:
             return config_peer_receive_freeze(epoll_fd, source_node_idx, hdr->type, payload, hdr->length);
@@ -1367,7 +1349,9 @@ static void peer_mark_sync_failed(int node_idx)
         lcs_log_info("peer %s offline", g_state.cfg.nodes[node_idx].name);
         peer->online = false;
     }
-    uint32_t next_backoff = peer->backoff_ms ? peer->backoff_ms * 2u : 1000u;
+    /* Members close sessions on purpose when they install definitions. Rejoin
+     * quickly: running resources live on leases which are not renewed meanwhile. */
+    uint32_t next_backoff = peer->backoff_ms ? peer->backoff_ms * 2u : g_state.config_application_fenced ? 100u : 1000u;
     if (next_backoff > g_state.cfg.peer_timeout_ms)
         next_backoff = g_state.cfg.peer_timeout_ms;
     peer->backoff_ms = next_backoff;
@@ -1409,7 +1393,6 @@ void peer_close_connection(int epoll_fd, int node_idx, bool mark_offline, const 
     memset(&peer->resource_generation, 0, sizeof(peer->resource_generation));
     peer->config_status_known = false;
     lcs_config_transactions_disconnect(&g_state.config_transactions, (size_t)node_idx);
-    lcs_config_owner_network_disconnect(&g_state.config_owners, (size_t)node_idx);
     peer->config_status_sent = 0;
     memset(&peer->config_status, 0, sizeof(peer->config_status));
     peer->voting_ready = false;

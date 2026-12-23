@@ -16,7 +16,7 @@ static bool status_valid(const lcs_config_status_t *status)
 {
     return status->serial && status->prepared <= 1 &&
         digest_valid(status->membership) && digest_valid(status->baseline) &&
-        (!*status->cluster_uuid || lcs_valid_uuid(status->cluster_uuid));
+        (!*status->cluster_uuid || lcs_valid_uuid(status->cluster_uuid)) && lcs_config_claims_valid(&status->claims);
 }
 
 static int put_status(lcs_buf_writer_t *w, const lcs_config_status_t *status)
@@ -26,7 +26,9 @@ static int put_status(lcs_buf_writer_t *w, const lcs_config_status_t *status)
     return lcs_buf_put_u64(w, status->serial) || lcs_buf_put_u8(w, status->prepared) ||
         lcs_buf_put_fixed_string(w, status->membership, LCS_CONFIG_STATUS_DIGEST_SIZE) ||
         lcs_buf_put_fixed_string(w, status->baseline, LCS_CONFIG_STATUS_DIGEST_SIZE) ||
-        lcs_buf_put_fixed_string(w, status->cluster_uuid, LCS_UUID_SIZE) ? -1 : 0;
+        lcs_buf_put_fixed_string(w, status->cluster_uuid, LCS_UUID_SIZE) ||
+        lcs_buf_put_u64(w, status->claims.stopped) || lcs_buf_put_u64(w, status->claims.cleared) ||
+        lcs_buf_put_u8(w, status->claims.cleared_verified) || lcs_buf_put_u8(w, status->claims.failed) ? -1 : 0;
 }
 
 static int get_string(lcs_buf_reader_t *r, char *string, size_t width)
@@ -48,7 +50,9 @@ static int get_status(lcs_buf_reader_t *r, lcs_config_status_t *status)
     if (lcs_buf_get_u64(r, &status->serial) || lcs_buf_get_u8(r, &status->prepared) ||
         get_string(r, status->membership, sizeof(status->membership)) ||
         get_string(r, status->baseline, sizeof(status->baseline)) ||
-        get_string(r, status->cluster_uuid, sizeof(status->cluster_uuid)) || !status_valid(status))
+        get_string(r, status->cluster_uuid, sizeof(status->cluster_uuid)) ||
+        lcs_buf_get_u64(r, &status->claims.stopped) || lcs_buf_get_u64(r, &status->claims.cleared) ||
+        lcs_buf_get_u8(r, &status->claims.cleared_verified) || lcs_buf_get_u8(r, &status->claims.failed) || !status_valid(status))
         return -1;
     return 0;
 }
@@ -57,7 +61,7 @@ bool lcs_config_status_equal(const lcs_config_status_t *a, const lcs_config_stat
 {
     return a->serial == b->serial && a->prepared == b->prepared &&
         !strcmp(a->membership, b->membership) && !strcmp(a->baseline, b->baseline) &&
-        !strcmp(a->cluster_uuid, b->cluster_uuid);
+        !strcmp(a->cluster_uuid, b->cluster_uuid) && lcs_config_claims_equal(&a->claims, &b->claims);
 }
 
 int lcs_config_status_encode(const lcs_config_status_t *status, void *payload, size_t cap, size_t *length)

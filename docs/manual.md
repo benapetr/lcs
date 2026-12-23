@@ -612,6 +612,10 @@ After successful activation, `lcsd` announces the VIP with a gratuitous ARP repl
 
 The cluster remains operational whenever majority quorum is available. In a standard 3-node deployment any single node can be down and the cluster continues to manage VIPs normally. No single node is a point of failure.
 
+Resource and group definitions can be changed while a node is down, as long as the cluster has quorum. Running resources which the change does not affect are not interrupted. If an unreachable full member could still run something the change replaces or removes, changed and new resources start only after its last lease must have expired (`lease_ms + peer_timeout_ms`, 10 seconds by default). When that member returns, it stops its old resources and applies all missed changes before it can vote or host resources.
+
+A full member which is reachable but cannot stop its old resource blocks the change until it is repaired; `lcs config status` names it.
+
 ---
 
 # Conflict resolution
@@ -661,8 +665,7 @@ before becoming a safely stopped start failure. Unconfirmed cleanup remains
 on the affected node after repair. Retrying locally owned failed cleanup is allowed
 even without quorum; starting and persistent policy edits still require quorum.
 The stop also retains a runtime administrative stop when startup recovery
-completes. A sealed failure of a live configuration
-owner proof can still require restart to collect fresh proof. Neither permanent
+completes. Neither permanent
 classification nor lease expiry is proof that a backend stopped.
 
 VIP cleanup checks actual local addresses. A missing interface is harmless when

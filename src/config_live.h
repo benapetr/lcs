@@ -4,7 +4,7 @@
 
 #include "config_reconcile.h"
 #include "config_projection.h"
-#include "config_owner_network.h"
+#include "config_stops.h"
 
 typedef int (*lcs_config_live_projection_t)(void *context, const lcs_config_value_t *committed,
                                              char *err, size_t err_len);
@@ -14,14 +14,14 @@ typedef struct
     int epoll_fd;
     lcs_config_live_projection_t project;
     lcs_config_reconcile_step_t owner_barrier;
-    void (*owner_revoke)(void *context);
     void *barrier_context;
     uint64_t attempt, revision;
     char digest[LCS_CONFIG_DIGEST_SIZE];
     bool bound, installed, synchronizing;
     bool managed_projection;
     lcs_config_projection_t projection;
-    lcs_config_owner_network_t *network; /* Optional concrete instance observations. */
+    lcs_config_stops_t *stops; /* Production old-owner evidence; see config_stops.h. */
+    bool verified;
 } lcs_config_live_t;
 
 /* Live adapter; daemon-manager integration does not authorize initialization or activation.
@@ -47,15 +47,12 @@ int lcs_config_live_init_with_projection(lcs_config_live_t *live, int epoll_fd,
                                           lcs_config_coordinator_t *coordinator,
                                           lcs_config_bootstrap_t *bootstrap,
                                           lcs_config_reconcile_step_t owner_barrier, void *context);
-/* Concrete all-full-member stop exchange, still explicit and startup-gated.
- * Network must borrow this exact runtime's base/catalog, and its transport must
- * process admission/session changes before reconciliation. Local backend state
- * must already be recovered. Receipts remain pinned until all full members
- * confirm exact durable application; restart/catch-up recovery remains gated. */
-int lcs_config_live_init_with_owner_network(lcs_config_live_t *live, int epoll_fd,
-                                             lcs_config_coordinator_t *coordinator,
-                                             lcs_config_bootstrap_t *bootstrap,
-                                             lcs_config_owner_network_t *network);
+/* Production adapter: stop claims exchanged in the peer metadata decide when
+ * this member may install. Local backend state must already be recovered. */
+int lcs_config_live_init_with_stops(lcs_config_live_t *live, int epoll_fd,
+                                    lcs_config_coordinator_t *coordinator,
+                                    lcs_config_bootstrap_t *bootstrap,
+                                    lcs_config_stops_t *stops);
 const lcs_config_reconcile_ops_t *lcs_config_live_ops(void);
 /* After a durable local freeze only: fence new work and drain the retained INI
  * generation with its old hooks/dependency order. Never resets tables, grants,

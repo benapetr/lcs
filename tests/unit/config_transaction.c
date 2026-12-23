@@ -545,6 +545,52 @@ static void network_finish(uint64_t now)
     assert(!"network proposal timed out");
 }
 
+/* A voter which is still applying the previous change answers later. With one
+ * member gone there is no other majority, so the proposer has to ask again. */
+static void test_busy_and_reconnected_voter(void)
+{
+    for (unsigned mode = 0; mode < 3; mode++)
+    {
+        setup(); network_errors = 0;
+        uint64_t instances[LCS_MAX_NODES] = {100, 101, 0}, now = 1000;
+        lcs_config_value_t value = candidate("busy-voter");
+        forbid_io = true;
+        int busy;
+        if (mode != 1) nodes[1].coordinator.application_owner = &busy;
+        assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 5, &value, now));
+        for (unsigned i = 0; i < 200; i++) network_tick(now += 5);
+        if (mode != 1) assert(nodes[0].transactions.proposer.phase == LCS_CONFIG_PROPOSER_PROMISES);
+        if (mode == 1)
+        {
+            /* Lose the session whichever step is running; it resumes afterwards. */
+            network_blocked = true;
+            lcs_config_transactions_disconnect(&nodes[0].transactions, 1);
+            lcs_config_transactions_disconnect(&nodes[1].transactions, 0);
+            for (unsigned i = 0; i < 20; i++) network_tick(now += 5);
+            network_blocked = false;
+            lcs_config_transactions_observe(&nodes[0].transactions, 1, 101);
+        }
+        else if (mode == 2)
+        {
+            /* A restarted voter is not asked by this proposal. */
+            lcs_config_transactions_observe(&nodes[0].transactions, 1, 999);
+            nodes[1].coordinator.application_owner = NULL;
+            for (unsigned i = 0; i < 200; i++) network_tick(now += 5);
+            assert(nodes[0].transactions.proposer.phase == LCS_CONFIG_PROPOSER_PROMISES);
+        }
+        else nodes[1].coordinator.application_owner = NULL;
+        if (mode != 2)
+        {
+            for (unsigned i = 0; i < 1500 && nodes[0].transactions.proposer.phase != LCS_CONFIG_PROPOSER_COMPLETE; i++)
+                network_tick(now += 5);
+            network_finish(now);
+            assert(lcs_config_value_equal(&nodes[1].runtime.agreement.committed, &value));
+        }
+        assert(!network_errors);
+        lcs_config_value_clear(&value); cleanup();
+    }
+}
+
 static void test_network_proposer(void)
 {
     setup();
@@ -1252,6 +1298,7 @@ static void test_checkpoint_sync(void)
 int main(void)
 {
     parent = getpid();
+    test_busy_and_reconnected_voter();
     test_network_proposer();
     test_proposal_reservation_order_and_timeout();
     test_proposal_history_admission();

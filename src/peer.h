@@ -30,7 +30,6 @@ int peer_queue_simple_resp(int epoll_fd, int node_idx,
                            uint32_t seq, uint16_t type, int32_t status,
                            const char *message);
 /* Returns 1 when the session does not support metadata, 0 queued, -1 busy/error. */
-int peer_queue_config_owner(int epoll_fd, int node_idx, const void *payload, uint32_t length);
 int peer_queue_config_status(int epoll_fd, int node_idx, const void *payload, uint32_t length);
 int peer_queue_config_readiness(int epoll_fd, int node_idx, uint16_t type,
                                  const void *payload, uint32_t length);
@@ -48,6 +47,9 @@ int peer_decode_resource_frame(int node_idx, const lcs_frame_header_t *wire, con
  * sessions and cancels peer/lease/move operations; fences generation voting until
  * the exact applied marker is durable, live cfg matches it, and admit is explicitly
  * called. Install returns 1 while indexed workers remain, -1 rejected, 0 installed. */
+/* Call at installation: withhold grants for resources newer than old_revision
+ * when an unreachable member may still hold a lease for something it replaces. */
+void peer_hold_new_resources(uint64_t old_revision, uint32_t drained, bool verified);
 int peer_install_resource_generation(int epoll_fd, const lcs_config_value_t *value);
 int peer_admit_resource_generation(void);
 void peer_broadcast_state_sync(int epoll_fd);

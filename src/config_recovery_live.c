@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "config_recovery_live.h"
+#include "config_peer.h"
 #include "config_candidate.h"
 #include "config_reload.h"
 #include "cluster.h"
@@ -170,21 +171,6 @@ int lcs_config_recovery_live_install(void *context, const lcs_config_reconcile_v
         g_state.voting_ready || !lcs_config_startup_verified(recovery->cleanup, runtime, g_state.instance_id) ||
         !matches(view->target, view->value) || view->target->resource_schema_version != LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION)
         return reject(err, err_len, "recovery installation lacks exact cleanup, catalog, attempt or global fences");
-    if (!recovery->quorum_only && !recovery->current_install)
-    {
-        lcs_config_owner_scope_t scope;
-        if (!recovery->network || lcs_config_owner_scope(&runtime->application, &scope, err, err_len) ||
-            !lcs_config_owner_scope_equal(&scope, &recovery->network->round.scope))
-            return reject(err, err_len, "recovery installation owner scope does not match the catalog");
-        int proof = lcs_config_owner_poll(&recovery->network->round, lcs_now_ms());
-        if (proof < 0) return reject(err, err_len, "recovery installation owner proof was invalidated");
-        if (!proof) return 0;
-    }
-    if (!recovery->quorum_only && recovery->current_install &&
-        (!recovery->network || !recovery->network->retired || recovery->network->receipt.sealed ||
-        recovery->network->retired_scope.target_revision != runtime->application.applied.revision ||
-        strcmp(recovery->network->retired_scope.target_value, runtime->application.applied.digest)))
-        return reject(err, err_len, "recovery current-table installation requires completed receipt retirement");
     if (work_busy()) return 0;
     if (live->attempt && view->attempt <= live->attempt)
     {
@@ -206,6 +192,9 @@ int lcs_config_recovery_live_install(void *context, const lcs_config_reconcile_v
     }
     int published = publish_current(live, err, err_len);
     if (published != 1) return published;
+    /* Tell peers before closing sessions, so that they can follow at once. */
+    lcs_config_stops_clear(recovery->stops, view->value->revision, !recovery->current_install && recovery->verified);
+    if (!config_peer_claims_announced()) return 0;
     struct tables { resource_runtime_t resources[LCS_MAX_RESOURCES]; lease_grant_t grants[LCS_MAX_RESOURCES]; };
     struct tables *old = malloc(sizeof(*old));
     if (!old) return reject(err, err_len, "cannot retain old recovery runtime tables");
@@ -236,6 +225,8 @@ int lcs_config_recovery_live_install(void *context, const lcs_config_reconcile_v
         g_state.lease_grants[i] = old->grants[previous];
     }
     free(old); g_state.cfg = *view->target;
+    if (!recovery->current_install)
+        peer_hold_new_resources(runtime->application.applied.revision, view->plan->drain, recovery->verified);
     g_state.config_reload.active_generation++;
     live->attempt = view->attempt; memcpy(live->digest, view->value->digest, sizeof(live->digest));
     return 1;
@@ -311,7 +302,7 @@ static int admit(void *context, const lcs_config_reconcile_view_t *view, char *e
         if ((int)i == g_state.self_index) continue;
         const peer_runtime_t *peer = &g_state.peers[i];
         if (peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED || !peer->instance_id ||
-            peer->instance_id != recovery->network->instances[i] || peer->protocol_version < LCS_PROTO_FEATURE_RESOURCE_GENERATION ||
+            peer->protocol_version < LCS_PROTO_FEATURE_RESOURCE_GENERATION ||
             !peer->initial_sync_complete || !peer->resource_generation_known || !peer->resource_generation_matches ||
             !lcs_resource_generation_equal(&peer->resource_generation, &g_state.resource_generation) || !cluster_node_is_online(i)) continue;
         synchronized++; if (peer->voting_ready) voters++;

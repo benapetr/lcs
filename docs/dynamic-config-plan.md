@@ -418,9 +418,14 @@ durable distributed configuration protocol.
   Resume differing pending/applied targets and new checkpoints while retaining the
   application/voting hold through caught-up readiness. Exercise repairs, session
   loss, uncertain storage, cancellation, quorum-only operation and missing evidence.
-- [ ] Recover missing predecessor history from older catalogs in the distributed
-  daemon manager; keep unsupported scopes blocked.
-  Catalog revision numbers alone do not reconstruct backend cleanup proof.
+- [x] Remove the dependency on predecessor history for old-owner evidence. Members
+  claim a revision once everything outside it is stopped; a newer claim covers
+  every older transition (`config_stops.c`).
+- [x] Apply changes, restart and catch up with a quorum. Excuse unreachable full
+  members after their timeout and delay replacements until their leases must have
+  expired; keep unaffected resources running while a change waits. Covered by
+  `change-with-dead-member.sh`, `change-with-stuck-owner.sh` and stop-claim,
+  grant-hold, recovery and busy-voter unit tests.
 - [x] Add the concrete recovery table adapter: prepare last-applied schema-2
   definitions before listeners under pristine-state checks, establish an
   unadmitted generation and global fences, and install only the controller's exact

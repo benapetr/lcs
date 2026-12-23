@@ -111,10 +111,11 @@ void scheduler_exec_subsystems(const scheduler_t *sched)
         config_manager_process(sched->epoll_fd);
         if (config_manager_recovering() || config_manager_failed()) return;
     }
-    if (run_placement && !config_reload_in_progress() && !config_manager_applying())
+    if (run_placement && !config_reload_in_progress() && !config_manager_placement_paused())
     {
         g_state.next_placement_ms = now + LCS_PLACEMENT_INTERVAL_MS;
         resources_auto_place(sched->epoll_fd);
+        if (config_manager_applying()) return; /* Only failover while a change waits. */
         resources_home_rebalance(sched->epoll_fd);
         group_rebalance(sched->epoll_fd);
     }

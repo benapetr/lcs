@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "config_live.h"
 #include "config_candidate.h"
+#include "config_peer.h"
 #include "config_reload.h"
 #include "cluster.h"
 #include "lease.h"
@@ -119,10 +120,10 @@ static int drain(void *context, const lcs_config_reconcile_view_t *view, char *e
         if (!(view->plan->drain & (UINT32_C(1) << i)))
             continue;
         resource_runtime_t *resource = &g_state.resources[i];
-        if (resource->state == LCS_RES_STOP_FAILED || resource->startup_cleanup_failed)
+        /* Another member's failed stop is reported by its missing claim. */
+        if ((resource->state == LCS_RES_STOP_FAILED && locally_owned(i)) || resource->startup_cleanup_failed)
         {
-            if (live->owner_revoke)
-                live->owner_revoke(live->barrier_context);
+            if (live->stops) live->stops->failed = true;
             snprintf(err, length, "resource %s cleanup failed; confirm cleanup or fencing before retry", view->old_config->resources[i].name);
             return -1;
         }
@@ -226,6 +227,19 @@ static int install(void *context, const lcs_config_reconcile_view_t *view, char 
         if (safe != 1)
             return safe;
     }
+    else if (live->stops)
+    {
+        /* Stay in the old generation, and in its majority, until a full member
+         * is ready. A waiting change must not stop unrelated resources. */
+        if (!lcs_config_stops_check(live->stops, &g_state.cfg, (size_t)g_state.self_index,
+            view->value->revision, lcs_now_ms(), &live->verified, err, length)) return 0;
+    }
+    if (live->stops)
+    {
+        /* Tell peers before closing sessions, so that they can follow at once. */
+        lcs_config_stops_clear(live->stops, view->value->revision, live->verified);
+        if (!config_peer_claims_announced()) return 0;
+    }
     if (g_state.config_reload.active_generation == UINT64_MAX)
         return -1;
     for (size_t i = 0; i < view->target->resource_count; i++)
@@ -281,6 +295,8 @@ static int install(void *context, const lcs_config_reconcile_view_t *view, char 
     free(old);
     g_state.cfg = *view->target;
     g_state.config_application_drain_mask = fence;
+    if (live->stops)
+        peer_hold_new_resources(g_state.config_runtime.application.applied.revision, view->plan->drain, live->verified);
     g_state.config_reload.active_generation++;
     g_state.next_placement_ms = lcs_now_ms() + 500u;
     live->installed = true;
@@ -318,7 +334,6 @@ static int admit(void *context, const lcs_config_reconcile_view_t *view, char *e
         if ((int)i == g_state.self_index) continue;
         const peer_runtime_t *peer = &g_state.peers[i];
         if (peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED || !peer->instance_id || !peer->online ||
-            (live->network && (live->network->closing || live->network->instances[i] != peer->instance_id)) ||
             peer->protocol_version < LCS_PROTO_FEATURE_RESOURCE_GENERATION ||
             now < peer->last_seen_ms || now - peer->last_seen_ms > g_state.cfg.peer_timeout_ms ||
             !peer->initial_sync_complete || !peer->resource_generation_known || !peer->resource_generation_matches ||
@@ -380,18 +395,23 @@ int lcs_config_live_init_with_projection(lcs_config_live_t *live, int epoll_fd,
     return 0;
 }
 
-int lcs_config_live_init_with_owner_network(lcs_config_live_t *live, int epoll_fd,
-                                             lcs_config_coordinator_t *coordinator,
-                                             lcs_config_bootstrap_t *bootstrap,
-                                             lcs_config_owner_network_t *network)
+/* Called only after complete local drain with the old generation fenced. */
+static int stops_barrier(void *context, const lcs_config_reconcile_view_t *view, char *err, size_t length)
 {
-    if (!coordinator || !coordinator->runtime || !network || !network->instance || network->closing ||
-        network->base != coordinator->runtime->base || network->application != &coordinator->runtime->application ||
-        lcs_config_live_init_with_projection(live, epoll_fd, coordinator, bootstrap,
-            lcs_config_owner_network_step, network))
+    lcs_config_live_t *live = context;
+    lcs_config_stops_claim(live->stops, view->value->revision);
+    return lcs_config_stops_check(live->stops, &g_state.cfg, (size_t)g_state.self_index, view->value->revision,
+        lcs_now_ms(), &live->verified, err, length);
+}
+
+int lcs_config_live_init_with_stops(lcs_config_live_t *live, int epoll_fd,
+                                    lcs_config_coordinator_t *coordinator,
+                                    lcs_config_bootstrap_t *bootstrap,
+                                    lcs_config_stops_t *stops)
+{
+    if (!stops || lcs_config_live_init_with_projection(live, epoll_fd, coordinator, bootstrap, stops_barrier, live))
         return -1;
-    live->owner_revoke = lcs_config_owner_network_revoke;
-    live->network = network;
+    live->stops = stops;
     return 0;
 }
 

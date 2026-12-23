@@ -77,7 +77,7 @@ static void lease_expire_grant(lease_grant_t *grant, uint64_t now)
 
 static int lease_grant_acquire(int resource_idx, int owner_idx, uint64_t owner_instance_id, uint64_t epoch, uint64_t lease_id, uint64_t deadline_ms)
 {
-    if (resource_config_is_fenced(resource_idx))
+    if (resource_config_is_fenced(resource_idx) || resource_grant_held(resource_idx))
         return -1;
     resource_runtime_t *res = &g_state.resources[resource_idx];
     lease_grant_t *grant = &g_state.lease_grants[resource_idx];
@@ -430,7 +430,7 @@ static int lease_start_operation(int epoll_fd, lease_op_type_t type, int resourc
          (!lease_identity_matches(&g_state.lease_grants[resource_idx], (uint16_t)owner_idx, g_state.instance_id, epoch, lease_id) ||
           g_state.lease_grants[resource_idx].deadline_ms <= lcs_now_ms())))) return -1;
     if (type != LCS_LEASE_OP_RELEASE &&
-        (!cluster_local_voting_ready() || resource_config_is_fenced(resource_idx)))
+        (!cluster_local_voting_ready() || resource_config_is_fenced(resource_idx) || resource_grant_held(resource_idx)))
         return -1;
 
     lease_runtime_t *op = lease_op_alloc(resource_idx, type);
@@ -584,6 +584,15 @@ static void lease_finish_renew(int epoll_fd, lease_runtime_t *op)
                       g_state.cfg.resources[op->resource_idx].name,
                       (unsigned long long)op->epoch,
                       (unsigned long long)op->lease_id);
+        lease_op_clear(op);
+        return;
+    }
+    /* Peers may switch to new definitions slightly earlier and take the
+     * majority with them. The granted lease stays valid until its deadline. */
+    if (g_state.config_application_fenced && now < res->lease_deadline_ms &&
+        (!cluster_has_quorum() || op->votes < (int)g_state.quorum_needed))
+    {
+        res->renew_after_ms = now + g_state.cfg.renew_ms;
         lease_op_clear(op);
         return;
     }

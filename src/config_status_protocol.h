@@ -4,6 +4,7 @@
 
 #include "protocol.h"
 #include "diagnostic_protocol.h"
+#include "config_stops.h"
 
 #define LCS_CONFIG_STATUS_DIGEST_SIZE 65
 #define LCS_CONFIG_STATUS_FORMAT 1
@@ -31,6 +32,7 @@ typedef struct
     char membership[LCS_CONFIG_STATUS_DIGEST_SIZE];
     char baseline[LCS_CONFIG_STATUS_DIGEST_SIZE];
     char cluster_uuid[LCS_UUID_SIZE]; /* Empty until dynamic definitions are installed. */
+    lcs_config_claims_t claims;
 } lcs_config_status_t;
 
 typedef struct
