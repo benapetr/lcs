@@ -8,7 +8,7 @@ prepare_cluster
 read -r -a fixture_flags <<<"$(pkg-config --cflags --libs jansson libcrypto)"
 "${CC:-cc}" -D_GNU_SOURCE -I"$ROOT_DIR/src" -std=c11 -Wall -Wextra -Wpedantic \
     "$SCRIPT_DIR/../helpers/config_recovery_fixture.c" \
-    "$ROOT_DIR/src/"{config_requests,config_activation,config_barrier,config_agreement,config_application,config_store,config_candidate,resource_config,config,util,source_allowlist}.c \
+    "$ROOT_DIR/src/"{config_requests,config_activation,cluster_record,config_barrier,config_agreement,config_application,config_store,config_candidate,resource_config,config,util,source_allowlist}.c \
     "${fixture_flags[@]}" -o "$TEST_TMP/fixture"
 "$TEST_TMP/fixture" "$(node_config node1)" prepared
 "$TEST_TMP/fixture" "$(node_config node2)" freeze
@@ -43,6 +43,8 @@ export=json.load(open(sys.argv[3])); baseline=json.loads(intent['baseline'])
 assert export['schema_version']==2 and export['revision']==1
 for r in export['resources'].values(): assert r.pop('birth_revision')==0
 assert len(export.pop('cluster_uuid'))==36
+hosts=export.pop('hosts')
+assert [(hosts[n]['id'],hosts[n]['slot']) for n in sorted(hosts)]==[(1,0),(2,1),(3,2)] and export.pop('next_host_id')==4
 export['schema_version']=1; export['revision']=0
 assert export==baseline
 barrier=json.loads((state/'barrier.json').read_text())

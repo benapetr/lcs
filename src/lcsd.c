@@ -5,6 +5,7 @@
 #include "config_reload.h"
 #include "config_peer.h"
 #include "config_manager.h"
+#include "cluster_record.h"
 #include "config.h"
 #include "daemon_state.h"
 #include "epoll_util.h"
@@ -396,7 +397,7 @@ static void initialize_daemon_state(void)
     g_state.started_ms = lcs_now_ms();
     g_state.effective_protocol_version = LCS_PEER_PROTO_MIN_VERSION;
 
-    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+    for (size_t i = 0; i < LCS_MAX_NODES; i++)
         g_state.peers[i].fd = -1;
 
     for (size_t i = 0; i < g_state.cfg.resource_count; i++)
@@ -429,7 +430,7 @@ static void log_startup_config(const daemon_options_t *opts, bool syslog_enabled
                  g_state.cfg.metrics_enabled ? "true" : "false",
                  g_state.cfg.metrics_enabled ? g_state.cfg.metrics_bind_address : "-",
                  g_state.cfg.metrics_port,
-                 g_state.cfg.node_count,
+                 lcs_config_host_count(&g_state.cfg),
                  g_state.cfg.resource_count,
                  g_state.quorum_needed);
     lcs_log_info("startup config: allow_from=%s source_filter=%s peers_only=%s",
@@ -545,7 +546,7 @@ static void log_daemon_started(void)
                  *g_state.cfg.bind_address ? g_state.cfg.bind_address : "*", g_state.cfg.port,
                  g_metrics_fd >= 0 ? g_state.cfg.metrics_bind_address : "-",
                  g_metrics_fd >= 0 ? g_state.cfg.metrics_port : 0,
-                 g_state.quorum_needed, g_state.cfg.node_count);
+                 g_state.quorum_needed, lcs_config_host_count(&g_state.cfg));
     lcs_log_info("peer protocol supported=%u-%u effective=%u",
                  LCS_PEER_PROTO_MIN_VERSION, LCS_PEER_PROTO_VERSION,
                  g_state.effective_protocol_version);
@@ -650,16 +651,25 @@ int main(int argc, char **argv)
         return 1;
 
     bool syslog_enabled = open_daemon_log(&opts);
-    initialize_daemon_state();
-    config_reload_init(opts.config_path);
-    log_startup_config(&opts, syslog_enabled);
-    group_log_strict_warnings();
-
     char bootstrap_error[256];
     if (lcs_config_bootstrap_open_storage(&g_state.config_bootstrap, opts.config_path,
                                           bootstrap_error, sizeof(bootstrap_error)))
     {
         lcs_log_error("cannot prepare resource configuration: %s", bootstrap_error);
+        lcs_log_close();
+        return 1;
+    }
+    /* Conversion writes the record first. Until its frozen definitions follow,
+     * an INI file which lists the members still describes the cluster. */
+    struct stat frozen;
+    bool listed = g_state.cfg.node_count && fstatat(g_state.config_bootstrap.state.directory_fd, "activation.json",
+        &frozen, AT_SYMLINK_NOFOLLOW) && errno == ENOENT;
+    int identity = listed ? 1 : lcs_cluster_record_load(&g_state.config_bootstrap.state, &g_state.cfg, g_state.cfg.self_named,
+                                           bootstrap_error, sizeof(bootstrap_error));
+    if (identity < 0 || (identity > 0 && !g_state.cfg.node_count))
+    {
+        lcs_log_error("%s", identity < 0 ? bootstrap_error : "this node is not part of a cluster");
+        lcs_config_bootstrap_close(&g_state.config_bootstrap);
         lcs_log_close();
         return 1;
     }
@@ -671,6 +681,14 @@ int main(int argc, char **argv)
         lcs_log_close();
         return 1;
     }
+    /* The committed host list replaces INI, or the one the cluster began with. */
+    const lcs_config_t *hosts = g_state.config_runtime.base;
+    if (hosts && hosts->dynamic_hosts)
+        lcs_resource_config_adopt_hosts(&g_state.cfg, hosts, hosts->hosts_revision);
+    initialize_daemon_state();
+    config_reload_init(opts.config_path);
+    log_startup_config(&opts, syslog_enabled);
+    group_log_strict_warnings();
     if (g_state.config_runtime.requires_recovery)
     {
         bool frozen = g_state.config_runtime.activation.phase == LCS_CONFIG_ACTIVATION_FROZEN ||

@@ -153,7 +153,13 @@ static int parse_value(json_t *object, const lcs_config_t *base,
 
 int lcs_config_agreement_membership(const lcs_config_t *base, char digest[LCS_CONFIG_DIGEST_SIZE])
 {
-    if (!base || !base->node_count || base->node_count > LCS_MAX_NODES)
+    if (!base) return -1;
+    if (*base->genesis.membership)
+    {
+        memcpy(digest, base->genesis.membership, LCS_CONFIG_DIGEST_SIZE);
+        return 0;
+    }
+    if (!base->node_count || base->node_count > LCS_MAX_NODES)
         return -1;
     for (size_t i = 0; i < base->node_count; i++)
         if (!lcs_valid_name(base->nodes[i].name) ||
@@ -180,10 +186,24 @@ out:
     return rc;
 }
 
+int lcs_config_agreement_bind_genesis(lcs_config_t *cfg)
+{
+    if (*cfg->genesis.membership) return 0;
+    lcs_genesis_t g = {.members = cfg->node_count == 32 ? UINT32_MAX : (UINT32_C(1) << cfg->node_count) - 1,
+        .node_count = (uint16_t)cfg->node_count, .group_count = (uint16_t)cfg->group_count,
+        .resource_count = (uint16_t)cfg->resource_count, .voting_fingerprint = lcs_config_voting_fingerprint(cfg),
+        .full_fingerprint = lcs_config_full_fingerprint(cfg)};
+    if (lcs_config_agreement_membership(cfg, g.membership)) return -1;
+    cfg->genesis = g;
+    return 0;
+}
+
 static bool quorum(const lcs_config_agreement_t *agreement, uint32_t voters)
 {
     size_t count = agreement->base->node_count;
-    uint32_t valid = count == 32 ? UINT32_MAX : (UINT32_C(1) << count) - 1;
+    uint32_t valid = 0;
+    for (size_t i = 0; i < count; i++)
+        if (lcs_config_host_votes(agreement->base, i)) valid |= UINT32_C(1) << i;
     if (voters & ~valid)
         return false;
     unsigned votes = 0;
@@ -201,7 +221,8 @@ static bool quorum(const lcs_config_agreement_t *agreement, uint32_t voters)
 bool lcs_config_agreement_ballot_valid(const lcs_config_agreement_t *agreement,
                                       uint64_t ballot)
 {
-    return ballot >> 5 && (ballot & 31) < agreement->base->node_count;
+    /* A decision may have been proposed by a host which was removed since. */
+    return ballot >> 5 && (agreement->base->dynamic_hosts || (ballot & 31) < agreement->base->node_count);
 }
 
 bool lcs_config_agreement_has_quorum(const lcs_config_agreement_t *agreement, uint32_t voters)
@@ -376,7 +397,9 @@ static int load(lcs_config_agreement_t *agreement, const char *document, size_t 
             goto invalid;
     }
     else if (!digest_valid(parent) || !lcs_config_agreement_ballot_valid(agreement, agreement->committed_ballot) ||
-             !quorum(agreement, agreement->committed_voters) || agreement->promised < agreement->committed_ballot)
+             /* The hosts voting on a snapshot are those of its predecessor. */
+             (agreement->base->dynamic_hosts ? !agreement->committed_voters :
+              !quorum(agreement, agreement->committed_voters)) || agreement->promised < agreement->committed_ballot)
         goto invalid;
     if (agreement->promised && !lcs_config_agreement_ballot_valid(agreement, agreement->promised))
         goto invalid;
@@ -413,7 +436,7 @@ int lcs_config_agreement_open(lcs_config_agreement_t *agreement,
     int self = lcs_config_self_index(base);
     if (self < 0)
         return fail(err, err_len, "local member is absent from agreement membership");
-    for (size_t i = 0; i < base->node_count; i++)
+    for (size_t i = 0; !base->dynamic_hosts && i < base->node_count; i++)
         if (!lcs_valid_name(base->nodes[i].name) ||
             (base->nodes[i].role != LCS_NODE_FULL && base->nodes[i].role != LCS_NODE_QUORUM_ONLY) ||
             (i && strcmp(base->nodes[i - 1].name, base->nodes[i].name) >= 0))
@@ -572,6 +595,22 @@ static int checked_value(const lcs_config_agreement_t *agreement,
     return same ? 0 : fail(err, err_len, "proposal is not canonical or its identity is invalid");
 }
 
+/* Voters of a checkpoint belong to its predecessor's host list, which this
+ * member may never have seen. It differs by at most one voter, so its majority
+ * is never smaller than that of a list with one voter less. */
+static bool checkpoint_quorum(const lcs_config_agreement_t *agreement, uint32_t voters, const lcs_config_value_t *value)
+{
+    if (!agreement->base->dynamic_hosts && value->revision <= 1) return quorum(agreement, voters);
+    lcs_config_t *snapshot = malloc(sizeof(*snapshot)); uint64_t revision; char error[128]; unsigned votes = 0, hosts = 0;
+    bool valid = snapshot && !lcs_resource_config_decode(value->document, value->length, agreement->base, snapshot,
+        &revision, error, sizeof(error));
+    for (uint32_t mask = voters; mask; mask &= mask - 1) votes++;
+    for (size_t i = 0; valid && i < snapshot->node_count; i++) hosts += lcs_config_host_votes(snapshot, i);
+    valid = valid && hosts && votes >= (hosts - 1) / 2 + 1;
+    free(snapshot);
+    return valid;
+}
+
 int lcs_config_agreement_check_accept(const lcs_config_agreement_t *agreement,
                                 const char *parent_digest, uint64_t ballot,
                                 const lcs_config_value_t *value,
@@ -663,8 +702,8 @@ int lcs_config_agreement_check_checkpoint(const lcs_config_agreement_t *agreemen
                                           const lcs_config_value_t *value, char *err, size_t err_len)
 {
     if (agreement->poisoned || !value || !value->document || !value->length || !value->revision || !digest_valid(parent_digest) ||
-        !quorum(agreement, voters) || !lcs_config_agreement_ballot_valid(agreement, ballot) ||
-        checked_value(agreement, value, err, err_len))
+        !voters || !lcs_config_agreement_ballot_valid(agreement, ballot) ||
+        checked_value(agreement, value, err, err_len) || !checkpoint_quorum(agreement, voters, value))
         return fail(err, err_len, "invalid committed checkpoint or voting majority");
     if (value->revision < agreement->committed.revision)
         return LCS_CONFIG_STALE;

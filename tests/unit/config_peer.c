@@ -352,7 +352,7 @@ static void cleanup_durable_runtime(void)
     }
     assert(config_peer_stopped() && !config_peer_configuration_vote_ready());
     lcs_config_runtime_close(&g_state.config_runtime);
-    const char *names[] = {"activation.json", "agreement.json", "application.json", "lock"};
+    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "lock"};
     if (!faccessat(readiness_store.directory_fd, "requests.json", F_OK, 0))
         assert(!unlinkat(readiness_store.directory_fd, "requests.json", 0));
     if (persisted)
@@ -703,6 +703,7 @@ static void test_durable_freeze_exchange(void)
     assert(config_peer_stopped()); lcs_config_runtime_close(&g_state.config_runtime);
     const char *absent[] = {"agreement.json", "application.json", "requests.json", "barrier.json"};
     for (size_t i = 0; i < sizeof(absent) / sizeof(absent[0]); i++) assert(faccessat(readiness_store.directory_fd, absent[i], F_OK, 0) == -1 && errno == ENOENT);
+    assert(!unlinkat(readiness_store.directory_fd, "cluster.json", 0));
     assert(!unlinkat(readiness_store.directory_fd, "activation.json", 0)); assert(!unlinkat(readiness_store.directory_fd, "lock", 0));
     lcs_config_store_close(&readiness_store); assert(!rmdir(readiness_directory));
 }
@@ -735,7 +736,7 @@ static void test_freeze_failure_and_shutdown(void)
         assert(g_state.resources[0].epoch == 123 && g_state.lease_grants[0].promised_epoch == 456);
         lcs_config_runtime_close(&g_state.config_runtime);
         assert(faccessat(readiness_store.directory_fd, "activation.json", F_OK, 0) == -1 && errno == ENOENT);
-        assert(!unlinkat(readiness_store.directory_fd, ".activation.json.tmp", 0));
+        assert(!unlinkat(readiness_store.directory_fd, ".cluster.json.tmp", 0));
         assert(!unlinkat(readiness_store.directory_fd, "lock", 0));
         lcs_config_store_close(&readiness_store); assert(!rmdir(readiness_directory));
     }
@@ -803,6 +804,7 @@ static void test_frozen_startup_and_status(void)
     assert(lcs_config_status_view_encode(&view, payload, sizeof(payload), &length) < 0);
     assert(config_peer_resume_frozen(error, sizeof(error)) < 0); /* Not a live reconfiguration entry point. */
     config_peer_stop(); assert(config_peer_stopped()); lcs_config_runtime_close(&g_state.config_runtime);
+    assert(!unlinkat(readiness_store.directory_fd, "cluster.json", 0));
     assert(!unlinkat(readiness_store.directory_fd, "activation.json", 0)); assert(!unlinkat(readiness_store.directory_fd, "lock", 0));
     lcs_config_store_close(&readiness_store); assert(!rmdir(readiness_directory));
 }
@@ -844,6 +846,7 @@ static void test_automatic_first_freeze(void)
     assert(g_state.config_freeze_locks.active && !g_state.config_freeze_drained);
     assert(!g_state.config_initialization.active && !g_state.config_runtime.agreement.store);
     config_peer_stop(); assert(config_peer_stopped()); lcs_config_runtime_close(&g_state.config_runtime);
+    assert(!unlinkat(readiness_store.directory_fd, "cluster.json", 0));
     assert(!unlinkat(readiness_store.directory_fd, "activation.json", 0)); assert(!unlinkat(readiness_store.directory_fd, "lock", 0));
     lcs_config_store_close(&readiness_store); assert(!rmdir(readiness_directory));
 }
@@ -892,6 +895,7 @@ static void test_all_member_locks_before_drain(void)
     assert(!g_state.config_initialization.sealed && !g_state.config_coordinator.storage.pid);
     assert(!g_state.config_runtime.agreement.store);
     config_peer_stop(); assert(config_peer_stopped()); lcs_config_runtime_close(&g_state.config_runtime);
+    assert(!unlinkat(readiness_store.directory_fd, "cluster.json", 0));
     assert(!unlinkat(readiness_store.directory_fd, "activation.json", 0)); assert(!unlinkat(readiness_store.directory_fd, "lock", 0));
     lcs_config_store_close(&readiness_store); assert(!rmdir(readiness_directory));
 }
@@ -980,7 +984,7 @@ static void test_coordinated_local_initialization(void)
         assert(!strcmp(g_state.cfg.resources[0].address, "192.0.2.10/32"));
         config_peer_process(-1); assert(!g_state.config_coordinator.storage.pid && !g_state.config_coordinator.completed_initializations);
         config_peer_stop(); assert(config_peer_stopped()); lcs_config_runtime_close(&g_state.config_runtime);
-        const char *names[] = {"activation.json", "agreement.json", "application.json", "requests.json", "lock"};
+        const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "requests.json", "lock"};
         for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) assert(!unlinkat(readiness_store.directory_fd, names[i], 0));
         assert(faccessat(readiness_store.directory_fd, "barrier.json", F_OK, 0) < 0 && errno == ENOENT);
         lcs_config_store_close(&readiness_store); assert(!rmdir(readiness_directory));
@@ -1029,7 +1033,7 @@ static void test_initialization_interruption(void)
         assert(!lcs_config_runtime_open(&g_state.config_runtime, &readiness_store, &g_state.cfg, error, sizeof(error)));
         assert(g_state.config_runtime.activation.phase == LCS_CONFIG_ACTIVATION_FROZEN && !g_state.config_runtime.agreement.store);
         lcs_config_runtime_close(&g_state.config_runtime);
-        const char *names[] = {"activation.json", ".activation.json.tmp", "lock"};
+        const char *names[] = {"cluster.json", "activation.json", ".activation.json.tmp", "lock"};
         for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) assert(!unlinkat(readiness_store.directory_fd, names[i], 0));
         lcs_config_store_close(&readiness_store); assert(!rmdir(readiness_directory));
     }
@@ -1239,7 +1243,7 @@ static void test_automatic_readiness_and_restart(void)
     }
     lcs_config_value_clear(&accepted);
     config_peer_stop(); lcs_config_runtime_close(runtime);
-    const char *names[] = {"activation.json", "agreement.json", "application.json", "requests.json", "barrier.json", "lock"};
+    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "requests.json", "barrier.json", "lock"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) assert(!unlinkat(readiness_store.directory_fd, names[i], 0));
     lcs_config_store_close(&readiness_store); assert(!rmdir(readiness_directory));
 }

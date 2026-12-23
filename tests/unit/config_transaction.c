@@ -169,7 +169,7 @@ static void cleanup(void)
         lcs_config_transfer_clear(&node->promise);
         lcs_config_value_clear(&node->recovered);
         lcs_config_runtime_close(&node->runtime);
-        const char *names[] = {"activation.json", "agreement.json", "application.json", "barrier.json", "requests.json", "lock"};
+        const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "barrier.json", "requests.json", "lock"};
         for (size_t j = 0; j < sizeof(names) / sizeof(names[0]); j++)
             assert(!unlinkat(node->store.directory_fd, names[j], 0));
         assert(!unlinkat(node->store.directory_fd, ".requests.json.tmp", 0) || errno == ENOENT);

@@ -95,7 +95,7 @@ static int connect_socket(const char *path)
 
 static const char *role_name(uint16_t role)
 {
-    return role == LCS_NODE_FULL ? "full-member" : "quorum-only";
+    return role == LCS_NODE_FULL ? "full-member" : role == LCS_NODE_JOINING ? "joining" : "quorum-only";
 }
 
 static const char *node_state_name(uint8_t state)

@@ -71,12 +71,13 @@ int lcs_config_candidate_validate(const lcs_config_t *active, const lcs_config_t
         snprintf(error, error_len, "cluster name and local node identity cannot be reloaded");
         return -1;
     }
-    if (candidate->node_count != active->node_count)
+    /* Agreed host lists have their own successor rules. */
+    if (!candidate->dynamic_hosts && candidate->node_count != active->node_count)
     {
         snprintf(error, error_len, "node membership changes require the future joint-consensus protocol");
         return -1;
     }
-    for (size_t i = 0; i < active->node_count; i++)
+    for (size_t i = 0; !candidate->dynamic_hosts && i < active->node_count; i++)
     {
         const lcs_node_config_t *old_node = &active->nodes[i];
         const lcs_node_config_t *new_node = &candidate->nodes[i];

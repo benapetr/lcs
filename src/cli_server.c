@@ -148,6 +148,16 @@ static void cli_server_queue_error(int epoll_fd, int slot_idx, uint32_t seq, uin
         cli_server_queue_frame(epoll_fd, slot_idx, LCS_MSG_ERROR, seq, payload, (uint32_t)len);
 }
 
+/* Clients see a dense list; slots of removed hosts stay internal. */
+static uint16_t host_position(int slot)
+{
+    if (slot < 0 || !lcs_config_host_present(&g_state.cfg, (size_t)slot)) return UINT16_MAX;
+    uint16_t position = 0;
+    for (int i = 0; i < slot; i++)
+        if (lcs_config_host_present(&g_state.cfg, (size_t)i)) position++;
+    return position;
+}
+
 static void cli_server_queue_status(int epoll_fd, int slot_idx, uint32_t seq)
 {
     unsigned char payload[LCS_MAX_FRAME];
@@ -156,9 +166,9 @@ static void cli_server_queue_status(int epoll_fd, int slot_idx, uint32_t seq)
     uint64_t now = lcs_now_ms();
     uint64_t membership_seconds = g_state.membership_since_ms && now >= g_state.membership_since_ms ?
                                   (now - g_state.membership_since_ms) / 1000u : 0;
-    if (lcs_encode_status_header(&w, (uint16_t)g_state.cfg.node_count,
+    if (lcs_encode_status_header(&w, (uint16_t)lcs_config_host_count(&g_state.cfg),
                                  (uint16_t)g_state.cfg.resource_count,
-                                 (uint16_t)g_state.self_index,
+                                 host_position(g_state.self_index),
                                  (uint16_t)g_state.quorum_needed,
                                  (uint16_t)g_state.votes_seen,
                                  cluster_has_quorum() ? 1 : 0,
@@ -170,7 +180,8 @@ static void cli_server_queue_status(int epoll_fd, int slot_idx, uint32_t seq)
     }
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        if (lcs_encode_status_node(&w, (uint16_t)i,
+        if (!lcs_config_host_present(&g_state.cfg, i)) continue;
+        if (lcs_encode_status_node(&w, host_position((int)i),
                                    (uint16_t)g_state.cfg.nodes[i].role,
                                    (uint8_t)cluster_node_state(i),
                                    i == (size_t)g_state.self_index ? 1 : 0,
@@ -185,8 +196,7 @@ static void cli_server_queue_status(int epoll_fd, int slot_idx, uint32_t seq)
     for (size_t i = 0; i < g_state.cfg.resource_count; i++)
     {
         bool startup_failed = cleanup_blocked && !strcmp(cleanup_diagnostic.subject, g_state.cfg.resources[i].name);
-        uint16_t owner = g_state.resources[i].owner_node < 0 ?
-                         UINT16_MAX : (uint16_t)g_state.resources[i].owner_node;
+        uint16_t owner = host_position(g_state.resources[i].owner_node);
         const char *group = g_state.cfg.resources[i].group_idx >= 0 ?
                             g_state.cfg.groups[g_state.cfg.resources[i].group_idx].name : "";
         const char *home_node = g_state.cfg.resources[i].home_node_idx >= 0 ?
@@ -518,13 +528,27 @@ static int cli_server_validate_interfaces(const lcs_config_t *before, const lcs_
     return 0;
 }
 
+static bool cli_server_host_change_allowed(const char *action, const char *name, lcs_diagnostic_t *diagnostic,
+                                           char *error, size_t error_len)
+{
+    int slot = lcs_config_node_index(&g_state.cfg, name);
+    if (!strcmp(action, "remove") && slot == g_state.self_index)
+        lcs_diagnostic_set(diagnostic, LCS_DIAG_LOCAL_HOST, name, NULL, NULL);
+    /* From this change on the host counts for quorum, so it must be able to vote. */
+    else if (!strcmp(action, "ready") && slot >= 0 && cluster_node_state((size_t)slot) != LCS_NODE_ONLINE)
+        lcs_diagnostic_set(diagnostic, LCS_DIAG_HOST_NOT_READY, name, NULL, NULL);
+    else return true;
+    snprintf(error, error_len, "host %s refused for %s", action, name);
+    return false;
+}
+
 static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_header_t *hdr, const unsigned char *payload,
                                   const char *import_document, size_t import_length)
 {
     lcs_config_mutation_t *request = malloc(sizeof(*request));
     if (!request) return -1;
     if (lcs_config_mutation_decode(payload, hdr->length, request) ||
-        (!import_document && strcmp(request->argv[0], "resource")))
+        (!import_document && strcmp(request->argv[0], "resource") && strcmp(request->argv[0], "host")))
     { free(request); cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, LCS_DIAG_INVALID_REQUEST, "invalid bounded definition mutation");
       g_state.cli_servers[slot_idx].close_after_flush = true; return 0; }
     lcs_config_runtime_t *runtime = &g_state.config_runtime;
@@ -589,6 +613,8 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
                     status.error);
             else cli_server_reason(&diagnostic, LCS_DIAG_DEFINITIONS_FENCED, error, sizeof(error), "definition edits are fenced during recovery, application or reload; inspect config status before retrying");
         }
+        else if (!import_document && !strcmp(request->argv[0], "host") && request->argc >= 3 &&
+            !cli_server_host_change_allowed(request->argv[1], request->argv[2], &diagnostic, error, sizeof(error))) { /* Explained. */ }
         else if (!cluster_has_quorum()) cli_server_reason(&diagnostic, LCS_DIAG_NO_QUORUM, error, sizeof(error), "no quorum; restore peer connectivity before submitting definitions");
         else if (!config_peer_configuration_vote_ready())
             cli_server_reason(&diagnostic, LCS_DIAG_COORDINATOR_BUSY, error, sizeof(error), "configuration coordinator is busy or not admitted; refresh status and retry");

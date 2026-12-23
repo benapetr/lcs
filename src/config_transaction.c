@@ -254,7 +254,8 @@ int lcs_config_transactions_receive(lcs_config_transactions_t *transactions, siz
         now_ms > UINT64_MAX - LCS_CONFIG_TRANSFER_TIMEOUT_MS)
         return -1;
     if (transactions->coordinator && transactions->coordinator->initialized &&
-        (node >= transactions->coordinator->runtime->base->node_count ||
+        ((node >= transactions->coordinator->runtime->base->node_count &&
+          !transactions->coordinator->runtime->base->dynamic_hosts) || /* Its removal is committed, not installed yet. */
          (int)node == lcs_config_self_index(transactions->coordinator->runtime->base)))
         return -1;
     lcs_config_tx_peer_t *peer = &transactions->peers[node];
@@ -559,7 +560,7 @@ int lcs_config_transactions_propose_client(lcs_config_transactions_t *transactio
         return -1;
     uint32_t available = 0;
     for (size_t i = 0; i < agreement->base->node_count; i++)
-        if (instances[i])
+        if (instances[i] && lcs_config_host_votes(agreement->base, i))
             available |= UINT32_C(1) << i;
     if (!lcs_config_agreement_has_quorum(agreement, available))
         return -1;
@@ -574,7 +575,7 @@ int lcs_config_transactions_propose_client(lcs_config_transactions_t *transactio
     proposer->id = id;
     proposer->deadline_ms = now_ms + LCS_CONFIG_TRANSFER_TIMEOUT_MS;
     for (size_t i = 0; i < agreement->base->node_count; i++)
-        proposer->peers[i].instance = instances[i];
+        proposer->peers[i].instance = lcs_config_host_votes(agreement->base, i) ? instances[i] : 0;
     proposer->phase = LCS_CONFIG_PROPOSER_RESERVING;
     lcs_config_agreement_job_t reservation = { .action = LCS_CONFIG_REQUEST_RESERVE,
         .revision = proposer->proposal.revision - 1, .value = &proposer->proposal.requested };
@@ -1027,7 +1028,8 @@ static int sync_transfer(lcs_config_transactions_t *transactions, size_t node, u
         if (metadata.revision != sync->status.revision || metadata.ballot != sync->status.ballot ||
             metadata.accepted_ballot || strcmp(metadata.membership, sync->status.membership) ||
             strcmp(metadata.parent_digest, sync->status.parent) || strcmp(metadata.value_digest, sync->status.value) ||
-            !lcs_config_agreement_has_quorum(agreement, metadata.voters) ||
+            /* Its voters may be hosts which this member does not know yet. */
+            (agreement->base->dynamic_hosts ? !metadata.voters : !lcs_config_agreement_has_quorum(agreement, metadata.voters)) ||
             !lcs_config_agreement_ballot_valid(agreement, metadata.ballot) ||
             transactions->proposer.peers[node].incoming.document ||
             (peer->incoming.document && (peer->incoming.metadata.kind != LCS_CONFIG_TRANSFER_SYNC ||

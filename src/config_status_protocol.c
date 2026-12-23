@@ -120,7 +120,7 @@ static bool view_valid(const lcs_config_status_view_t *view)
     {
         const lcs_config_status_node_t *node = &view->nodes[i];
         if (!memchr(node->name, 0, sizeof(node->name)) || !lcs_valid_name(node->name) ||
-            (node->role != LCS_NODE_FULL && node->role != LCS_NODE_QUORUM_ONLY) ||
+            (node->role != LCS_NODE_FULL && node->role != LCS_NODE_QUORUM_ONLY && node->role != LCS_NODE_JOINING) ||
             node->connected > 1 || node->known > 1 ||
             (!node->connected && (node->known || node->protocol)) ||
             (node->connected && node->protocol < LCS_PEER_PROTO_MIN_VERSION) ||

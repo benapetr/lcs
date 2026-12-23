@@ -121,10 +121,19 @@ int peer_resolve_configured_addresses(char *error, size_t error_len)
     {
         peer_runtime_t *peer = &g_state.peers[i];
         peer->resolved_addr_count = 0;
-        if ((int)i == g_state.self_index)
+        if ((int)i == g_state.self_index || !lcs_config_host_present(&g_state.cfg, i))
             continue;
 
         int gai = resolve_node_address(&g_state.cfg.nodes[i], peer->resolved_addrs, peer->resolved_addr_lens, &peer->resolved_addr_count);
+        if (gai != 0 && g_state.cfg.dynamic_hosts)
+        {
+            /* Only higher slots are normally dialled, and a DNS failure must
+             * not prevent a restart. The first host may have no address. */
+            if ((int)i > g_state.self_index)
+                lcs_log_warn("cannot resolve peer %s address %s: %s; retrying in the background",
+                             g_state.cfg.nodes[i].name, g_state.cfg.nodes[i].address, gai_strerror(gai));
+            continue;
+        }
         if (gai != 0)
         {
             snprintf(error, error_len, "cannot resolve peer %s address %s: %s", g_state.cfg.nodes[i].name, g_state.cfg.nodes[i].address, gai_strerror(gai));
@@ -167,7 +176,8 @@ static void peer_dns_refresh_start(void)
         const char *forced_failure = getenv("LCS_DNS_REFRESH_TEST_FAILURE");
         for (size_t i = 0; i < g_state.cfg.node_count; i++)
         {
-            if ((int)i == g_state.self_index || peer_address_is_numeric(g_state.cfg.nodes[i].address))
+            if ((int)i == g_state.self_index || !lcs_config_host_present(&g_state.cfg, i) ||
+                peer_address_is_numeric(g_state.cfg.nodes[i].address))
                 continue;
             peer_dns_refresh_entry_t *entry = &result->entries[i];
             entry->attempted = true;
@@ -238,7 +248,8 @@ void peer_dns_refresh_process(void)
             peer_runtime_t *peer = &g_state.peers[i];
             if (entry->resolve_status != 0 || !entry->addr_count)
             {
-                lcs_log_warn("DNS refresh for peer %s address %s failed: %s; retaining %zu cached address%s",
+                if (!g_state.cfg.dynamic_hosts || (int)i > g_state.self_index)
+                    lcs_log_warn("DNS refresh for peer %s address %s failed: %s; retaining %zu cached address%s",
                              g_state.cfg.nodes[i].name,
                              g_state.cfg.nodes[i].address,
                              gai_strerror(entry->resolve_status),
@@ -424,23 +435,32 @@ static int peer_update_epoll(int epoll_fd, int node_idx)
 
 static int peer_encode_hello(unsigned char *payload, size_t cap, size_t *len, uint8_t mode)
 {
-    const lcs_config_t *hello_config = g_state.resource_generation_enabled && g_state.config_runtime.base ?
-        g_state.config_runtime.base : &g_state.cfg;
+    /* Dynamic members identify the cluster by its original members and their
+     * definitions, which a member still finishing conversion also has. */
+    const lcs_config_t *cfg = &g_state.cfg;
+    lcs_genesis_t g = {.node_count = (uint16_t)cfg->node_count, .group_count = (uint16_t)cfg->group_count,
+        .resource_count = (uint16_t)cfg->resource_count};
+    if (g_state.resource_generation_enabled && g_state.config_runtime.base) g = g_state.config_runtime.base->genesis;
+    else
+    {
+        g.voting_fingerprint = lcs_config_voting_fingerprint(cfg);
+        g.full_fingerprint = lcs_config_full_fingerprint(cfg);
+    }
     bool legacy_reload = !g_state.resource_generation_enabled;
     lcs_buf_writer_t w;
     lcs_buf_writer_init(&w, payload, cap);
     if (lcs_buf_put_u16(&w, LCS_PEER_PROTO_MIN_VERSION) != 0 ||
         lcs_buf_put_u16(&w, LCS_PEER_PROTO_VERSION) != 0 ||
         lcs_buf_put_u16(&w, (uint16_t)g_state.self_index) != 0 ||
-        lcs_buf_put_u16(&w, (uint16_t)g_state.cfg.node_count) != 0 ||
-        lcs_buf_put_u16(&w, (uint16_t)hello_config->group_count) != 0 ||
-        lcs_buf_put_u16(&w, (uint16_t)hello_config->resource_count) != 0 ||
-        lcs_buf_put_u16(&w, (uint16_t)g_state.cfg.nodes[g_state.self_index].role) != 0 ||
+        lcs_buf_put_u16(&w, g.node_count) != 0 ||
+        lcs_buf_put_u16(&w, g.group_count) != 0 ||
+        lcs_buf_put_u16(&w, g.resource_count) != 0 ||
+        lcs_buf_put_u16(&w, (uint16_t)lcs_config_member_role(&g_state.cfg.nodes[g_state.self_index])) != 0 ||
         lcs_buf_put_u8(&w, mode) != 0 ||
         lcs_buf_put_u8(&w, !g_state.resource_generation_enabled && cluster_local_voting_ready() ? 1 : 0) != 0 ||
         lcs_buf_put_u64(&w, g_state.instance_id) != 0 ||
-        lcs_buf_put_u64(&w, lcs_config_voting_fingerprint(hello_config)) != 0 ||
-        lcs_buf_put_u64(&w, lcs_config_full_fingerprint(hello_config)) != 0 ||
+        lcs_buf_put_u64(&w, g.voting_fingerprint) != 0 ||
+        lcs_buf_put_u64(&w, g.full_fingerprint) != 0 ||
         lcs_buf_put_u8(&w, legacy_reload && g_state.config_reload.loaded ? 1 : 0) != 0 ||
         lcs_buf_put_u8(&w, legacy_reload && g_state.config_reload.agreed ? 1 : 0) != 0 ||
         lcs_buf_put_u8(&w, legacy_reload && g_state.config_reload.ready ? 1 : 0) != 0 ||
@@ -456,6 +476,8 @@ static int peer_encode_hello(unsigned char *payload, size_t cap, size_t *len, ui
     *len = w.len;
     return 0;
 }
+
+static bool g_hello_from_removed_host;
 
 static int peer_decode_hello(const void *payload, size_t len, const struct sockaddr *source, int *node_idx,
                              uint64_t *instance_id, uint8_t *mode,
@@ -516,13 +538,18 @@ static int peer_decode_hello(const void *payload, size_t len, const struct socka
         return -1;
     }
     int idx = lcs_config_node_index(&g_state.cfg, name);
+    g_hello_from_removed_host = g_state.resource_generation_enabled && g_state.cfg.dynamic_hosts &&
+        (idx < 0 || idx != (int)remote_idx) && !strcmp(cluster_name, g_state.cfg.cluster_name) &&
+        !strcmp(secret, g_state.cfg.secret);
     if (idx < 0)
     {
         snprintf(error, error_len, "configuration mismatch: node '%s' is not in the local cluster membership", name);
         return -1;
     }
-    if (idx != (int)remote_idx || node_count != g_state.cfg.node_count ||
-        role != (uint16_t)g_state.cfg.nodes[idx].role)
+    const lcs_genesis_t *genesis = g_state.resource_generation_enabled && g_state.config_runtime.base ?
+        &g_state.config_runtime.base->genesis : NULL;
+    if (idx != (int)remote_idx || node_count != (genesis ? genesis->node_count : g_state.cfg.node_count) ||
+        role != (uint16_t)lcs_config_member_role(&g_state.cfg.nodes[idx]))
     {
         snprintf(error, error_len,
                  "configuration mismatch with node %s: membership differs", name);
@@ -572,16 +599,14 @@ static int peer_decode_hello(const void *payload, size_t len, const struct socka
         snprintf(error, error_len, "frozen configuration coordination requires wire 6");
         return -1;
     }
-    const lcs_config_t *hello_config = g_state.resource_generation_enabled && g_state.config_runtime.base ?
-        g_state.config_runtime.base : &g_state.cfg;
-    uint64_t local_voting = lcs_config_voting_fingerprint(hello_config);
-    uint64_t local_full = lcs_config_full_fingerprint(hello_config);
+    uint64_t local_voting = genesis ? genesis->voting_fingerprint : lcs_config_voting_fingerprint(&g_state.cfg);
+    uint64_t local_full = genesis ? genesis->full_fingerprint : lcs_config_full_fingerprint(&g_state.cfg);
     bool compare_full = g_state.cfg.nodes[g_state.self_index].role == LCS_NODE_FULL &&
                         role == LCS_NODE_FULL;
     bool active_matches = voting_fingerprint == local_voting &&
                           (!compare_full || full_fingerprint == local_full) &&
-                          resource_count == hello_config->resource_count &&
-                          group_count == hello_config->group_count;
+                          resource_count == (genesis ? genesis->resource_count : g_state.cfg.resource_count) &&
+                          group_count == (genesis ? genesis->group_count : g_state.cfg.group_count);
     *transition_only = false;
     if (!g_state.resource_generation_enabled && commit_proof && g_state.config_reload.loaded &&
         voting_fingerprint == g_state.config_reload.voting_fingerprint &&
@@ -930,6 +955,41 @@ static int handshake_reject(int epoll_fd, int slot_idx, uint32_t seq, const char
     return handshake_flush_output(epoll_fd, slot_idx);
 }
 
+/* A host which was removed while it was away still believes in its old list. */
+static int handshake_tell_removed(int epoll_fd, int slot_idx, uint32_t seq, const char *message)
+{
+    inbound_handshake_t *hs = &g_state.handshakes[slot_idx];
+    unsigned char payload[64];
+    lcs_buf_writer_t w;
+    lcs_buf_writer_init(&w, payload, sizeof(payload));
+    lcs_log_info("telling a removed host to leave: %s", message);
+    if (lcs_buf_put_fixed_string(&w, g_state.cfg.cluster_uuid, LCS_UUID_SIZE) != 0 ||
+        lcs_buf_put_u64(&w, g_state.config_runtime.application.applied.revision) != 0 ||
+        peer_queue_raw_frame(hs->outbuf, LCS_PEER_INBUF_SIZE, &hs->out_off, &hs->out_len,
+                             LCS_MSG_HOST_REMOVED, seq, payload, (uint32_t)w.len) != 0)
+        return -1;
+    hs->reject_after_flush = true;
+    return handshake_flush_output(epoll_fd, slot_idx);
+}
+
+/* Without a majority nothing contradicts the notice. With one, this host
+ * learns the decision itself. */
+static void peer_receive_removed(int node_idx, const void *payload, size_t length)
+{
+    lcs_config_runtime_t *runtime = &g_state.config_runtime;
+    lcs_buf_reader_t r;
+    lcs_buf_reader_init(&r, payload, length);
+    char uuid[LCS_UUID_SIZE];
+    uint64_t revision;
+    if (lcs_buf_get_fixed_string(&r, uuid, sizeof(uuid), LCS_UUID_SIZE) != 0 || lcs_buf_get_u64(&r, &revision) != 0 ||
+        r.off != r.len || !runtime->base || !runtime->base->dynamic_hosts || strcmp(uuid, g_state.cfg.cluster_uuid) != 0 ||
+        revision <= runtime->agreement.committed.revision || cluster_has_quorum())
+        return;
+    lcs_log_warn("%s says that this host was removed from the cluster (revision %llu)",
+                 g_state.cfg.nodes[node_idx].name, (unsigned long long)revision);
+    runtime->removed_revision = revision;
+}
+
 static int handshake_process_frame(int epoll_fd, int slot_idx, const lcs_frame_header_t *hdr, const unsigned char *payload)
 {
     inbound_handshake_t *hs = &g_state.handshakes[slot_idx];
@@ -951,7 +1011,8 @@ static int handshake_process_frame(int epoll_fd, int slot_idx, const lcs_frame_h
                           &transition_only,
                           hello_error, sizeof(hello_error)) != 0)
     {
-        return handshake_reject(epoll_fd, slot_idx, hdr->seq, hello_error);
+        return g_hello_from_removed_host ? handshake_tell_removed(epoll_fd, slot_idx, hdr->seq, hello_error) :
+            handshake_reject(epoll_fd, slot_idx, hdr->seq, hello_error);
     }
     if (node_idx == g_state.self_index)
     {
@@ -1454,7 +1515,9 @@ static int peer_complete_outbound_hello(int epoll_fd, int node_idx, const lcs_fr
     peer_runtime_t *peer = &g_state.peers[node_idx];
     if (hdr->type != LCS_MSG_HELLO_ACK || hdr->seq != peer->hello_seq)
     {
-        if (hdr->type == LCS_MSG_ERROR)
+        if (hdr->type == LCS_MSG_HOST_REMOVED && hdr->seq == peer->hello_seq)
+            peer_receive_removed(node_idx, payload, hdr->length);
+        else if (hdr->type == LCS_MSG_ERROR)
         {
             char msg[512];
             lcs_log_warn("persistent peer %s rejected HELLO: %s",
@@ -1729,7 +1792,7 @@ uint16_t peer_effective_protocol_version(void)
     uint16_t effective = LCS_PEER_PROTO_VERSION;
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        if ((int)i == g_state.self_index)
+        if ((int)i == g_state.self_index || !lcs_config_host_present(&g_state.cfg, i))
             continue;
         uint16_t peer_version = g_state.peers[i].protocol_version;
         if (g_state.peers[i].conn_state != LCS_PEER_ESTABLISHED ||
@@ -1866,7 +1929,7 @@ void peer_pump_epoll_event(int epoll_fd, const struct epoll_event *ev)
 
 static int peer_connect(int epoll_fd, int node_idx)
 {
-    if (g_state.self_index >= node_idx || g_state.peers[node_idx].fd >= 0)
+    if (g_state.peers[node_idx].fd >= 0)
         return 0;
     peer_runtime_t *peer = &g_state.peers[node_idx];
     if (peer->resolved_addr_count == 0)
@@ -2019,6 +2082,49 @@ void peer_close_all_for_config_reload(int epoll_fd)
     }
 }
 
+void peer_adopt_hosts(int epoll_fd, const lcs_config_t *previous)
+{
+    bool resolve = false;
+    for (size_t i = 0; i < LCS_MAX_NODES; i++)
+    {
+        uint32_t before = i < previous->node_count ? previous->nodes[i].id : 0;
+        uint32_t after = i < g_state.cfg.node_count ? g_state.cfg.nodes[i].id : 0;
+        if ((int)i == g_state.self_index || before == after ||
+            /* Conversion only numbered this host. */
+            (lcs_config_host_present(previous, i) && !before && lcs_config_host_present(&g_state.cfg, i)))
+            continue;
+        /* Nothing observed from the previous occupant applies to this slot. */
+        peer_runtime_t *peer = &g_state.peers[i];
+        if (peer->fd >= 0)
+            peer_close_connection(epoll_fd, (int)i, false, "host list changed");
+        peer_free_buffers(peer);
+        memset(peer, 0, sizeof(*peer));
+        peer->fd = -1;
+        lcs_config_transactions_disconnect(&g_state.config_transactions, i);
+        lcs_config_stops_forget(&g_state.config_stops, i);
+        if (!after)
+            continue;
+        const lcs_node_config_t *node = &g_state.cfg.nodes[i];
+        if (!peer_address_is_numeric(node->address))
+            resolve = true;
+        else
+            (void)resolve_node_address(node, peer->resolved_addrs, peer->resolved_addr_lens, &peer->resolved_addr_count);
+    }
+    g_state.quorum_needed = lcs_config_quorum(&g_state.cfg);
+    if (resolve)
+        peer_dns_refresh_request();
+}
+
+/* Normally the lower slot connects. A host which hears nothing for long asks
+ * the others too: they refuse the session, but say so if it was removed. */
+static bool peer_should_ask(size_t node_idx, uint64_t now)
+{
+    uint64_t since = g_state.peers[node_idx].last_seen_ms > g_state.started_ms ?
+        g_state.peers[node_idx].last_seen_ms : g_state.started_ms;
+    return g_state.cfg.dynamic_hosts && !cluster_has_quorum() &&
+        now - since > 2u * (uint64_t)g_state.cfg.peer_timeout_ms + 1000u;
+}
+
 void peer_poll(int epoll_fd)
 {
     peer_dns_refresh_process();
@@ -2027,12 +2133,12 @@ void peer_poll(int epoll_fd)
     // Check state of each peer defined in config and sync state via timer
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        if ((int)i == g_state.self_index)
+        if ((int)i == g_state.self_index || !lcs_config_host_present(&g_state.cfg, i))
             continue;
 
         // If the peer is disconnected, try to reconnect, but only if we are supposed to initiate the connection
         // to prevent double sided connections, only peer with index < target starts it
-        if (g_state.peers[i].fd < 0 && g_state.self_index < (int)i &&
+        if (g_state.peers[i].fd < 0 && (g_state.self_index < (int)i || peer_should_ask(i, now)) &&
             (!g_state.peers[i].next_connect_attempt_ms || now >= g_state.peers[i].next_connect_attempt_ms))
         {
             if (peer_connect(epoll_fd, (int)i) != 0)

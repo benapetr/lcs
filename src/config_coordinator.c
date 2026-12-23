@@ -148,7 +148,7 @@ int lcs_config_coordinator_recover(lcs_config_coordinator_t *coordinator)
     return 0;
 }
 
-static int dynamic_successor(lcs_config_runtime_t *runtime, const lcs_config_value_t *value,
+static int dynamic_successor(lcs_config_runtime_t *runtime, const lcs_config_value_t *value, bool deciding,
                                char *err, size_t err_len)
 {
     lcs_config_t *configs = malloc(2 * sizeof(*configs));
@@ -161,6 +161,8 @@ static int dynamic_successor(lcs_config_runtime_t *runtime, const lcs_config_val
                                      &configs[1], &new_revision, err, err_len) &&
         configs[1].resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION)
         result = lcs_resource_config_validate_successor(&configs[0], old_revision, &configs[1], new_revision, err, err_len);
+    /* Majorities of consecutive host lists must overlap. */
+    if (!result && deciding && old_revision && lcs_resource_config_voter_changes(&configs[0], &configs[1]) > 1) result = -1;
     free(configs);
     if (result)
     {
@@ -185,7 +187,7 @@ int lcs_config_coordinator_start_vote(lcs_config_coordinator_t *coordinator,
         return -1;
     }
     lcs_config_runtime_t *runtime = coordinator->runtime;
-    if (job->action == LCS_CONFIG_ACCEPT && dynamic_successor(runtime, job->value, err, err_len))
+    if (job->action == LCS_CONFIG_ACCEPT && dynamic_successor(runtime, job->value, true, err, err_len))
         return -1;
     if (job->action == LCS_CONFIG_ACCEPT)
     {
@@ -223,6 +225,20 @@ int lcs_config_coordinator_start_vote(lcs_config_coordinator_t *coordinator,
     return result;
 }
 
+/* A removed host never stores the decision which removes it: it stops, reports
+ * that, and drops its state. After a crash its former peers tell it again. */
+static bool removes_this_host(lcs_config_runtime_t *runtime, const lcs_config_value_t *value)
+{
+    int self = lcs_config_self_index(runtime->base);
+    if (!runtime->base->dynamic_hosts || self < 0) return false;
+    lcs_config_t *next = malloc(sizeof(*next)); uint64_t revision; char error[128];
+    bool removed = next && !lcs_resource_config_decode(value->document, value->length, runtime->base, next, &revision,
+        error, sizeof(error)) && lcs_config_host_by_id(next, runtime->base->nodes[self].id) < 0;
+    free(next);
+    if (removed) runtime->removed_revision = value->revision;
+    return removed;
+}
+
 int lcs_config_coordinator_start_learn(lcs_config_coordinator_t *coordinator,
                                        const lcs_config_agreement_job_t *job,
                                        char *err, size_t err_len)
@@ -240,7 +256,7 @@ int lcs_config_coordinator_start_learn(lcs_config_coordinator_t *coordinator,
     bool duplicate = lcs_config_value_equal(job->value, &runtime->agreement.committed) &&
         !strcmp(job->parent_digest, runtime->agreement.parent_digest);
     if (!duplicate && (!lcs_config_coordinator_can_vote(coordinator) ||
-        dynamic_successor(runtime, job->value, err, err_len)))
+        dynamic_successor(runtime, job->value, false, err, err_len) || removes_this_host(runtime, job->value)))
         return -1;
     int result = lcs_config_agreement_worker_start(&coordinator->storage, &runtime->agreement, job, err, err_len);
     if (!result)
@@ -264,7 +280,8 @@ int lcs_config_coordinator_start_checkpoint(lcs_config_coordinator_t *coordinato
     lcs_config_runtime_t *runtime = coordinator->runtime;
     if (!lcs_config_barrier_valid(&runtime->barrier, &runtime->activation, &runtime->agreement, &runtime->application) ||
         lcs_config_agreement_check_checkpoint(&runtime->agreement, job->parent_digest, job->ballot,
-                                                job->voters, job->value, err, err_len))
+                                                job->voters, job->value, err, err_len) ||
+        removes_this_host(runtime, job->value))
         return -1;
     int result = lcs_config_agreement_worker_start(&coordinator->storage, &runtime->agreement, job, err, err_len);
     if (!result)
@@ -353,7 +370,7 @@ int lcs_config_coordinator_start_requests(lcs_config_coordinator_t *coordinator,
         /* A known identity is checked by the worker without permitting another
          * proposal. New intent must pass the same successor/admission gate as ACCEPT. */
         if (!known && (!lcs_config_coordinator_can_vote(coordinator) ||
-            dynamic_successor(runtime, job->value, err, err_len)))
+            dynamic_successor(runtime, job->value, true, err, err_len)))
             return -1;
     }
     int result = job->action == LCS_CONFIG_REQUEST_OPEN ?
@@ -366,7 +383,16 @@ int lcs_config_coordinator_start_requests(lcs_config_coordinator_t *coordinator,
     return result;
 }
 
+static int process(lcs_config_coordinator_t *coordinator, uint64_t now_ms);
+
 int lcs_config_coordinator_process(lcs_config_coordinator_t *coordinator, uint64_t now_ms)
+{
+    int result = process(coordinator, now_ms);
+    if (coordinator->initialized && !coordinator->failed) lcs_config_runtime_sync_hosts(coordinator->runtime);
+    return result;
+}
+
+static int process(lcs_config_coordinator_t *coordinator, uint64_t now_ms)
 {
     if (!coordinator->initialized || coordinator->phase == LCS_CONFIG_COORD_IDLE ||
         coordinator->phase == LCS_CONFIG_COORD_STOPPED)

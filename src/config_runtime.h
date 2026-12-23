@@ -19,6 +19,7 @@ typedef struct
     lcs_config_activation_t activation;
     lcs_config_barrier_t barrier;
     lcs_config_requests_t requests; /* Existing journal only; absent means outcomes unknown. */
+    uint64_t removed_revision; /* Decision which removed this host; it must leave. */
     bool requires_recovery;
 } lcs_config_runtime_t;
 
@@ -38,6 +39,9 @@ int lcs_config_runtime_open(lcs_config_runtime_t *runtime,
                              lcs_config_store_t *store, const lcs_config_t *cfg,
                              char *err, size_t err_len);
 void lcs_config_runtime_close(lcs_config_runtime_t *runtime);
+/* Make base->nodes the host list of the latest committed snapshot: the hosts
+ * which vote on its successor. Cheap when nothing changed; no I/O. */
+void lcs_config_runtime_sync_hosts(lcs_config_runtime_t *runtime);
 /* Healthy format-2 revision-zero preparation, with empty bound request history
  * and no readiness barrier, promises, decisions or application work. No I/O.
  * This permits fenced coordination/reaffirming the freeze, never a vote. */

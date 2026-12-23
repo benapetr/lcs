@@ -43,6 +43,8 @@ void lcs_config_stops_claim(lcs_config_stops_t *stops, uint64_t revision);
 void lcs_config_stops_clear(lcs_config_stops_t *stops, uint64_t revision, bool verified);
 /* Caller authenticates the configured peer and its cluster first. */
 void lcs_config_stops_observe(lcs_config_stops_t *stops, size_t node, const lcs_config_claims_t *claims);
+/* A different host now occupies this slot. */
+void lcs_config_stops_forget(lcs_config_stops_t *stops, size_t node);
 /* Call every tick with currently online peers, before check. */
 void lcs_config_stops_process(lcs_config_stops_t *stops, const lcs_config_t *cfg, uint32_t online, uint64_t now_ms);
 /* May this member install? See verified. A reachable member is never excused:

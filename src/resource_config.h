@@ -63,4 +63,11 @@ int lcs_resource_config_validate_successor(const lcs_config_t *base,
                                            uint64_t revision,
                                            char *err, size_t err_len);
 
+/* How many voting hosts were added or removed between two snapshots. Consecutive
+ * decisions may differ by one, so that their majorities always overlap. */
+size_t lcs_resource_config_voter_changes(const lcs_config_t *before, const lcs_config_t *after);
+/* Replace base->nodes with the hosts of a decoded newer snapshot, keeping the
+ * addresses which this node's INI file overrides. */
+void lcs_resource_config_adopt_hosts(lcs_config_t *base, const lcs_config_t *snapshot, uint64_t revision);
+
 #endif

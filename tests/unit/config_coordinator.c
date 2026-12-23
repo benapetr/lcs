@@ -132,7 +132,7 @@ static void cleanup(void)
     }
     assert(lcs_config_coordinator_can_close(&coordinator));
     lcs_config_runtime_close(&runtime);
-    const char *names[] = {"activation.json", "agreement.json", "application.json", "barrier.json",
+    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "barrier.json",
         ".barrier.json.tmp", ".agreement.json.tmp", "requests.json", ".requests.json.tmp", "lock"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
         assert(!unlinkat(store.directory_fd, names[i], 0) || errno == ENOENT);

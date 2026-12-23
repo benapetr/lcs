@@ -88,7 +88,7 @@ static void close_handles(void)
 static void cleanup(void)
 {
     close_handles();
-    const char *names[] = {"activation.json", "agreement.json", "application.json", "requests.json", ".requests.json.tmp",
+    const char *names[] = {"cluster.json", ".cluster.json.tmp", "activation.json", "agreement.json", "application.json", "requests.json", ".requests.json.tmp",
         "barrier.json", ".barrier.json.tmp", ".activation.json.tmp", ".agreement.json.tmp", ".application.json.tmp", "lock"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
         assert(!unlinkat(store.directory_fd, names[i], 0) || errno == ENOENT);
@@ -107,7 +107,7 @@ static void test_write_boundaries(void)
 {
     /* Intent, agreement, application, prepared record: file and directory sync
      * failures at each boundary. A restart must retain the exact old baseline. */
-    for (int boundary = 1; boundary <= 8; boundary++)
+    for (int boundary = 1; boundary <= 10; boundary++)
     {
         initialize();
         assert(resume(&config, false) == -1);
@@ -116,7 +116,7 @@ static void test_write_boundaries(void)
         fail_sync = 0;
         close_handles();
         bool intent = faccessat(store.directory_fd, "activation.json", F_OK, 0) == 0;
-        assert(intent == (boundary != 1));
+        assert(intent == (boundary > 3)); /* The cluster record comes first. */
         if (!intent)
         {
             assert(resume(&changed, false) == -1);
@@ -383,7 +383,7 @@ static void test_initialization_worker_success(void)
 
 static void test_initialization_worker_sync_failures(void)
 {
-    for (int boundary = 1; boundary <= 10; boundary++)
+    for (int boundary = 1; boundary <= 12; boundary++)
     {
         initialize();
         lcs_config_bootstrap_t bootstrap = bootstrap_for_test();
@@ -404,8 +404,8 @@ static void test_initialization_worker_sync_failures(void)
         forbid_parent_io = false;
         lcs_config_runtime_close(&runtime);
         assert(!lcs_config_runtime_open(&runtime, &store, &changed, error, sizeof(error)));
-        assert(runtime.requires_recovery == (boundary != 1));
-        if (boundary != 1)
+        assert(runtime.requires_recovery == (boundary > 3));
+        if (boundary > 3)
         {
             assert(!strcmp(runtime.base->resources[0].address, "192.0.2.10/32"));
             assert(runtime.activation.requests_required && runtime.requests.store && !runtime.requests.count);
@@ -532,7 +532,7 @@ static void test_initialization_refuses_orphan_request_history(void)
 
 static void test_required_requests_crash_recovery(void)
 {
-    for (int boundary = 1; boundary <= 10; boundary++)
+    for (int boundary = 1; boundary <= 12; boundary++)
     {
         initialize();
         pid_t child = fork(); assert(child >= 0);
@@ -545,8 +545,8 @@ static void test_required_requests_crash_recovery(void)
         }
         int status; assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 77);
         bool intent = faccessat(store.directory_fd, "activation.json", F_OK, 0) == 0;
-        assert(intent == (boundary > 1));
-        if (boundary == 10) assert(!faccessat(store.directory_fd, "requests.json", F_OK, 0));
+        assert(intent == (boundary > 3));
+        if (boundary == 12) assert(!faccessat(store.directory_fd, "requests.json", F_OK, 0));
         lcs_config_runtime_t runtime = {0};
         assert(!lcs_config_runtime_open(&runtime, &store, &changed, error, sizeof(error)));
         assert(runtime.requires_recovery == intent);
@@ -1069,7 +1069,7 @@ static void test_durable_freeze_worker_and_promotion(void)
 static void test_freeze_failures_and_promotion_crashes(void)
 {
     for (int mode = 0; mode < 2; mode++)
-    for (int boundary = 1; boundary <= 2; boundary++)
+    for (int boundary = 1; boundary <= 4; boundary++)
     {
         initialize();
         lcs_config_bootstrap_t bootstrap = bootstrap_for_test();
@@ -1083,8 +1083,8 @@ static void test_freeze_failures_and_promotion_crashes(void)
         fail_sync = crash_sync = 0; forbid_parent_io = false;
         lcs_config_runtime_close(&runtime);
         assert(!lcs_config_runtime_open(&runtime, &store, &changed, error, sizeof(error)));
-        assert(runtime.requires_recovery == (boundary == 2));
-        if (boundary == 2) assert(runtime.activation.phase == LCS_CONFIG_ACTIVATION_FROZEN);
+        assert(runtime.requires_recovery == (boundary == 4));
+        if (boundary == 4) assert(runtime.activation.phase == LCS_CONFIG_ACTIVATION_FROZEN);
         assert_no_initialized_history();
         lcs_config_runtime_close(&runtime); cleanup();
     }

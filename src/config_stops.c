@@ -43,11 +43,19 @@ void lcs_config_stops_observe(lcs_config_stops_t *stops, size_t node, const lcs_
     else stops->peer_failed &= ~(UINT32_C(1) << node);
 }
 
+void lcs_config_stops_forget(lcs_config_stops_t *stops, size_t node)
+{
+    if (node >= LCS_MAX_NODES) return;
+    stops->peer_stopped[node] = stops->peer_cleared[node] = stops->peer_verified[node] = stops->absent_since[node] = 0;
+    stops->peer_failed &= ~(UINT32_C(1) << node);
+}
+
 void lcs_config_stops_process(lcs_config_stops_t *stops, const lcs_config_t *cfg, uint32_t online, uint64_t now_ms)
 {
     stops->online = online;
     for (size_t i = 0; i < cfg->node_count; i++)
-        if (online & (UINT32_C(1) << i)) stops->absent_since[i] = 0;
+        if (!lcs_config_host_present(cfg, i)) stops->absent_since[i] = 0;
+        else if (online & (UINT32_C(1) << i)) stops->absent_since[i] = 0;
         else if (!stops->absent_since[i]) stops->absent_since[i] = now_ms ? now_ms : 1;
 }
 

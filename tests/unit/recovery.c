@@ -32,6 +32,7 @@ static void initialize_restarted_voter(void)
     cleanup_complete = true;
     g_state.self_index = 1;
     g_state.cfg.node_count = 3;
+    for (size_t i = 0; i < 3; i++) g_state.cfg.nodes[i].name[0] = (char)('a' + i);
     g_state.cfg.lease_ms = 5000;
     g_state.cfg.peer_timeout_ms = 1000;
     g_state.quorum_needed = 2;

@@ -457,6 +457,7 @@ static lcs_config_runtime_t *initialization_candidate(lcs_config_bootstrap_t *bo
     if (!candidate->base ||
         lcs_resource_config_encode(cfg, 0, &document, &length, err, err_len) ||
         lcs_resource_config_decode(document, length, cfg, candidate->base, &revision, err, err_len) ||
+        lcs_config_agreement_bind_genesis(candidate->base) ||
         lcs_config_agreement_membership(candidate->base, candidate->activation.membership))
         goto out;
     if (candidate->base->resource_schema_version != LCS_RESOURCE_SCHEMA_VERSION)

@@ -16,6 +16,7 @@ static int fail(char *err, size_t len, const char *message)
 
 static uint32_t all_members(const lcs_config_t *base)
 {
+    if (base && base->genesis.members) return base->genesis.members;
     if (!base || !base->node_count || base->node_count > LCS_MAX_NODES)
         return 0;
     return base->node_count == 32 ? UINT32_MAX : (UINT32_C(1) << base->node_count) - 1;

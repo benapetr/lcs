@@ -174,13 +174,105 @@ static int decode_resource(const char *name, json_t *object,
     return 0;
 }
 
+/* INI sections describe how this node reaches the original members. Agreed
+ * addresses apply to everyone else, and to a host re-added under an old name. */
+static void apply_local_address(lcs_node_config_t *node, const lcs_config_t *base)
+{
+    int local = lcs_config_node_index(base, node->name);
+    memmove(node->address, node->shared_address, sizeof(node->address));
+    node->address_set = *node->shared_address != 0; node->port = node->shared_port; node->local = false;
+    if (local < 0 || !base->nodes[local].local || node->id > base->genesis.node_count ||
+        (base->nodes[local].id && base->nodes[local].id != node->id)) return;
+    const lcs_node_config_t *own = &base->nodes[local];
+    memcpy(node->address, own->address, sizeof(node->address));
+    node->address_set = own->address_set; node->port = own->port; node->local = true;
+}
+
+static int decode_hosts(json_t *hosts, json_t *next_id, const lcs_config_t *base, lcs_config_t *next)
+{
+    static const char *const keys[] = {"id", "slot", "role", "address", "port", "pair_key", "joining", NULL};
+    if (!json_is_object(hosts) || !json_object_size(hosts) || json_object_size(hosts) > LCS_MAX_NODES ||
+        !json_is_integer(next_id) || json_integer_value(next_id) < 2 || json_integer_value(next_id) > UINT32_MAX) return -1;
+    memset(next->nodes, 0, sizeof(next->nodes)); next->node_count = 0;
+    next->next_host_id = (uint32_t)json_integer_value(next_id); next->dynamic_hosts = true;
+    bool full = false;
+    const char *name; json_t *object;
+    json_object_foreach(hosts, name, object)
+    {
+        json_t *id = json_object_get(object, "id"), *slot = json_object_get(object, "slot"), *port = json_object_get(object, "port"),
+            *joining = json_object_get(object, "joining");
+        char role[32] = "";
+        if (!name_valid(name) || !keys_valid(object, keys) || !json_is_integer(id) || json_integer_value(id) < 1 ||
+            json_integer_value(id) >= next->next_host_id || !json_is_integer(slot) || json_integer_value(slot) < 0 ||
+            json_integer_value(slot) >= LCS_MAX_NODES || !json_is_integer(port) || json_integer_value(port) < 1 ||
+            json_integer_value(port) > UINT16_MAX || (joining && !json_is_true(joining)) || string_field(object, "role", role, sizeof(role), true)) return -1;
+        size_t index = (size_t)json_integer_value(slot);
+        lcs_node_config_t *node = &next->nodes[index];
+        if (*node->name || lcs_config_host_by_id(next, (uint32_t)json_integer_value(id)) >= 0) return -1;
+        node->role = !strcmp(role, "full-member") ? LCS_NODE_FULL : !strcmp(role, "quorum-only") ? LCS_NODE_QUORUM_ONLY : 0;
+        if (!node->role || string_field(object, "address", node->shared_address, sizeof(node->shared_address), false) ||
+            string_field(object, "pair_key", node->pair_key, sizeof(node->pair_key), false) ||
+            (*node->pair_key && !lcs_valid_uuid(node->pair_key))) return -1;
+        snprintf(node->name, sizeof(node->name), "%s", name);
+        if (joining) { node->joining_role = node->role; node->role = LCS_NODE_JOINING; }
+        node->id = (uint32_t)json_integer_value(id); node->shared_port = (uint16_t)json_integer_value(port);
+        apply_local_address(node, base);
+        if (index >= next->node_count) next->node_count = index + 1;
+        full = full || node->role == LCS_NODE_FULL;
+    }
+    return full ? 0 : -1;
+}
+
+void lcs_resource_config_adopt_hosts(lcs_config_t *base, const lcs_config_t *snapshot, uint64_t revision)
+{
+    memcpy(base->nodes, snapshot->nodes, sizeof(base->nodes));
+    base->node_count = snapshot->node_count; base->next_host_id = snapshot->next_host_id;
+    base->dynamic_hosts = true; base->hosts_revision = revision;
+}
+
+static bool voter(const lcs_config_t *cfg, uint32_t id)
+{
+    int slot = lcs_config_host_by_id(cfg, id);
+    return slot >= 0 && lcs_config_host_votes(cfg, (size_t)slot);
+}
+
+size_t lcs_resource_config_voter_changes(const lcs_config_t *before, const lcs_config_t *after)
+{
+    size_t changes = 0;
+    for (size_t i = 0; i < before->node_count; i++)
+        if (lcs_config_host_votes(before, i) && !voter(after, before->nodes[i].id)) changes++;
+    for (size_t i = 0; i < after->node_count; i++)
+        if (lcs_config_host_votes(after, i) && !voter(before, after->nodes[i].id)) changes++;
+    return changes;
+}
+
+/* Numbers and slots are permanent. A new host gets an unused number and joins
+ * without a vote; the only later change of a host is becoming a member. */
+static bool hosts_follow(const lcs_config_t *before, const lcs_config_t *after)
+{
+    if (after->next_host_id < before->next_host_id) return false;
+    for (size_t i = 0; i < after->node_count; i++)
+    {
+        const lcs_node_config_t *node = &after->nodes[i];
+        if (!node->name[0]) continue;
+        int old = lcs_config_host_by_id(before, node->id);
+        if (old < 0 ? node->id < before->next_host_id || node->role != LCS_NODE_JOINING :
+            (size_t)old != i || strcmp(before->nodes[i].name, node->name) ||
+            lcs_config_member_role(&before->nodes[i]) != lcs_config_member_role(node) ||
+            (node->role == LCS_NODE_JOINING && before->nodes[i].role != LCS_NODE_JOINING) ||
+            strcmp(before->nodes[i].pair_key, node->pair_key) || strcmp(before->nodes[i].shared_address, node->shared_address) ||
+            before->nodes[i].shared_port != node->shared_port) return false;
+    }
+    return true;
+}
+
 int lcs_resource_config_decode_diagnostic(const char *document, size_t length,
                                const lcs_config_t *base, lcs_config_t *candidate,
                                uint64_t *revision, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {
     lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_DEFINITION, NULL, NULL, NULL);
     static const char *const keys[] = {
-        "schema_version", "cluster", "cluster_uuid", "revision", "groups", "resources", NULL
+        "schema_version", "cluster", "cluster_uuid", "hosts", "next_host_id", "revision", "groups", "resources", NULL
     };
     if (!document || !length || length > LCS_RESOURCE_DOCUMENT_MAX)
         return fail_code(diagnostic, LCS_DIAG_DOCUMENT_LIMIT, NULL, NULL, NULL, err, err_len, "resource JSON document is empty or exceeds 512 KiB");
@@ -211,7 +303,8 @@ int lcs_resource_config_decode_diagnostic(const char *document, size_t length,
         string_field(root, "cluster", cluster, sizeof(cluster), true) ||
         strcmp(cluster, base->cluster_name) != 0 ||
         (dynamic ? string_field(root, "cluster_uuid", uuid, sizeof(uuid), true) || !lcs_valid_uuid(uuid) :
-                   json_object_get(root, "cluster_uuid") != NULL) || !json_is_object(groups) ||
+                   json_object_get(root, "cluster_uuid") || json_object_get(root, "hosts") ||
+                   json_object_get(root, "next_host_id")) || !json_is_object(groups) ||
         !json_is_object(resources) || json_object_size(groups) > LCS_MAX_GROUPS ||
         json_object_size(resources) > LCS_MAX_RESOURCES)
     {
@@ -227,6 +320,11 @@ int lcs_resource_config_decode_diagnostic(const char *document, size_t length,
     *next = *base;
     next->resource_schema_version = (uint32_t)json_integer_value(schema);
     memcpy(next->cluster_uuid, uuid, sizeof(next->cluster_uuid));
+    if (dynamic && decode_hosts(json_object_get(root, "hosts"), json_object_get(root, "next_host_id"), base, next))
+    {
+        fail_code(diagnostic, LCS_DIAG_INVALID_DOCUMENT, NULL, "hosts", NULL, err, err_len, "invalid host list in resource JSON");
+        goto out;
+    }
     next->group_count = next->resource_count = 0;
     memset(next->groups, 0, sizeof(next->groups));
     memset(next->resources, 0, sizeof(next->resources));
@@ -311,6 +409,25 @@ error:
     return NULL;
 }
 
+static int encode_hosts(json_t *root, const lcs_config_t *cfg)
+{
+    json_t *hosts = json_object();
+    if (!hosts || json_object_set_new(root, "hosts", hosts) ||
+        json_object_set_new(root, "next_host_id", json_integer(cfg->next_host_id))) return -1;
+    for (size_t i = 0; i < cfg->node_count; i++)
+    {
+        const lcs_node_config_t *node = &cfg->nodes[i];
+        if (!node->name[0]) continue;
+        json_t *object = json_pack("{s:I,s:I,s:s,s:I}", "id", (json_int_t)node->id, "slot", (json_int_t)i,
+            "role", lcs_config_member_role(node) == LCS_NODE_FULL ? "full-member" : "quorum-only", "port", (json_int_t)node->shared_port);
+        if (!object || json_object_set_new(hosts, node->name, object) ||
+            (*node->shared_address && put_string(object, "address", node->shared_address)) ||
+            (*node->pair_key && put_string(object, "pair_key", node->pair_key)) ||
+            (node->role == LCS_NODE_JOINING && json_object_set_new(object, "joining", json_true()))) return -1;
+    }
+    return 0;
+}
+
 int lcs_resource_config_encode(const lcs_config_t *cfg, uint64_t revision,
                                char **document, size_t *length,
                                char *err, size_t err_len)
@@ -321,6 +438,8 @@ int lcs_resource_config_encode(const lcs_config_t *cfg, uint64_t revision,
         return fail(err, err_len, "dynamic incarnation snapshots require an activation revision");
     if (cfg->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION && !lcs_valid_uuid(cfg->cluster_uuid))
         return fail(err, err_len, "dynamic snapshots require a cluster UUID");
+    if (cfg->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION && !cfg->dynamic_hosts)
+        return fail(err, err_len, "dynamic snapshots require numbered hosts");
     if (revision > LCS_RESOURCE_REVISION_MAX)
         return fail(err, err_len, "resource revision exceeds signed 64-bit range");
     lcs_config_t *ordered = malloc(sizeof(*ordered));
@@ -350,7 +469,7 @@ int lcs_resource_config_encode(const lcs_config_t *cfg, uint64_t revision,
             LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION : LCS_RESOURCE_SCHEMA_VERSION)) ||
         put_string(root, "cluster", ordered->cluster_name) ||
         (ordered->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION &&
-         put_string(root, "cluster_uuid", ordered->cluster_uuid)) ||
+         (put_string(root, "cluster_uuid", ordered->cluster_uuid) || encode_hosts(root, ordered))) ||
         json_object_set_new(root, "revision", json_integer((json_int_t)revision)))
         goto out;
     for (size_t i = 0; i < ordered->group_count; i++)
@@ -567,6 +686,84 @@ static int edit_group(json_t *groups, json_t *resources, int argc,
     return fail_code(diagnostic, LCS_DIAG_INVALID_REQUEST, name, NULL, action, err, err_len, "unknown resource group definition action");
 }
 
+static int add_host(json_t *root, json_t *hosts, const lcs_config_t *base, int argc, const char *const *argv,
+                    char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
+{
+    /* New hosts are appended, so that a removed host's slot stays recognizable
+     * as long as possible. The permanent number is what identifies a host. */
+    size_t slot = base->node_count;
+    for (size_t i = 0; slot >= LCS_MAX_NODES && i < base->node_count; i++)
+        if (!lcs_config_host_present(base, i)) slot = i;
+    if (slot >= LCS_MAX_NODES || base->next_host_id == UINT32_MAX)
+        return fail_code(diagnostic, LCS_DIAG_HOST_LIMIT, argv[2], NULL, NULL, err, err_len, "the cluster already has 32 hosts");
+    json_t *host = json_pack("{s:I,s:I,s:s,s:I,s:b}", "id", (json_int_t)base->next_host_id, "slot", (json_int_t)slot,
+        "role", "full-member", "port", (json_int_t)LCS_DEFAULT_PORT, "joining", 1);
+    if (!host || json_object_set_new(hosts, argv[2], host) ||
+        json_object_set_new(root, "next_host_id", json_integer((json_int_t)base->next_host_id + 1)))
+        return fail_diagnostic(diagnostic, err, err_len, "cannot create host definition");
+    static const char *const allowed[] = {"role", "address", "port", "pair_key"};
+    for (int i = 3; i < argc; i++)
+    {
+        const char *eq = strchr(argv[i], '='), *key = NULL;
+        for (size_t j = 0; eq && j < sizeof(allowed) / sizeof(allowed[0]); j++)
+            if (strlen(allowed[j]) == (size_t)(eq - argv[i]) && !strncmp(argv[i], allowed[j], (size_t)(eq - argv[i]))) key = allowed[j];
+        if (!key || !eq[1])
+            return fail_code(diagnostic, LCS_DIAG_INVALID_OPTION, argv[2], key, argv[i], err, err_len, "unknown host option");
+        char *end; long port = strcmp(key, "port") ? 0 : strtol(eq + 1, &end, 10);
+        if (!strcmp(key, "port") && (*end || port < 1 || port > UINT16_MAX))
+            return fail_code(diagnostic, LCS_DIAG_INVALID_OPTION, argv[2], key, eq + 1, err, err_len, "invalid host port");
+        if (json_object_set_new(host, key, strcmp(key, "port") ? json_string(eq + 1) : json_integer((json_int_t)port)))
+            return fail_diagnostic(diagnostic, err, err_len, "cannot set host option");
+    }
+    return 0;
+}
+
+static int edit_host(json_t *root, const lcs_config_t *base, int argc, const char *const *argv,
+                     char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
+{
+    if (base->resource_schema_version != LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION)
+        return fail_code(diagnostic, LCS_DIAG_NOT_ACTIVATED, NULL, NULL, NULL, err, err_len, "host changes require dynamic configuration");
+    const char *action = argv[1], *name = argv[2];
+    json_t *hosts = json_object_get(root, "hosts"), *host = json_object_get(hosts, name);
+    int slot = lcs_config_node_index(base, name);
+    if (!strcmp(action, "add"))
+    {
+        if (!name_valid(name)) return fail_code(diagnostic, LCS_DIAG_INVALID_NAME, name, NULL, NULL, err, err_len, "invalid host name");
+        if (host) return fail_code(diagnostic, LCS_DIAG_HOST_EXISTS, name, NULL, NULL, err, err_len, "host already exists");
+        return add_host(root, hosts, base, argc, argv, err, err_len, diagnostic);
+    }
+    if (!host || slot < 0) return fail_code(diagnostic, LCS_DIAG_UNKNOWN_NODE, name, NULL, NULL, err, err_len, "host does not exist");
+    if (!strcmp(action, "ready") && argc == 3)
+    {
+        if (json_object_del(host, "joining"))
+            return fail_code(diagnostic, LCS_DIAG_HOST_EXISTS, name, NULL, NULL, err, err_len, "host already is a member");
+        return 0;
+    }
+    if (strcmp(action, "remove"))
+        return fail_code(diagnostic, LCS_DIAG_INVALID_REQUEST, name, NULL, action, err, err_len, "unknown host action");
+    for (int i = 2; i < argc; i++)
+    {
+        /* Only a forced removal names more than one. */
+        if (json_object_del(hosts, argv[i]))
+            return fail_code(diagnostic, LCS_DIAG_UNKNOWN_NODE, argv[i], NULL, NULL, err, err_len, "host does not exist");
+        const char *resource_name; json_t *resource;
+        json_object_foreach(json_object_get(root, "resources"), resource_name, resource)
+        {
+            (void)resource_name;
+            const char *home = json_string_value(json_object_get(resource, "home_node"));
+            if (home && !strcmp(home, argv[i])) json_object_del(resource, "home_node");
+        }
+    }
+    const char *other; json_t *remaining; bool full = false;
+    json_object_foreach(hosts, other, remaining)
+    {
+        (void)other;
+        const char *role = json_string_value(json_object_get(remaining, "role"));
+        full = full || (!json_object_get(remaining, "joining") && role && !strcmp(role, "full-member"));
+    }
+    return full ? 0 : fail_code(diagnostic, LCS_DIAG_LAST_HOST, name, NULL, NULL, err, err_len, "the cluster needs at least one full member");
+}
+
 int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t current_revision,
                              uint64_t expected_revision, int argc,
                              const char *const *argv, lcs_config_t *candidate,
@@ -582,7 +779,8 @@ int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t curre
     for (int i = 0; i < argc; i++)
         if (!argv[i] || strlen(argv[i]) > LCS_PATH_MAX + 32u)
             return fail_diagnostic(diagnostic, err, err_len, "definition argument is missing or too long");
-    if (strcmp(argv[0], "resource"))
+    bool host = !strcmp(argv[0], "host");
+    if (strcmp(argv[0], "resource") && !host)
         return fail_code(diagnostic, LCS_DIAG_INVALID_ARGUMENT_COUNT, NULL, NULL, NULL, err, err_len, "expected a resource definition command");
     char *document = NULL;
     size_t length;
@@ -596,7 +794,12 @@ int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t curre
     int rc = -1;
     json_t *resources = json_object_get(root, "resources");
     json_t *groups = json_object_get(root, "groups");
-    if (!strcmp(argv[1], "group"))
+    if (host)
+    {
+        if (edit_host(root, base, argc, argv, err, err_len, diagnostic))
+            goto out;
+    }
+    else if (!strcmp(argv[1], "group"))
     {
         if (edit_group(groups, resources, argc, argv, err, err_len, diagnostic))
             goto out;
@@ -704,7 +907,7 @@ int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t curre
 out:
     if (rc && diagnostic && !*diagnostic->subject)
         snprintf(diagnostic->subject, sizeof(diagnostic->subject), "%s",
-            !strcmp(argv[1], "group") && argc >= 4 ? argv[3] : argv[2]);
+            !host && !strcmp(argv[1], "group") && argc >= 4 ? argv[3] : argv[2]);
     json_decref(root);
     return rc;
 }
@@ -721,7 +924,16 @@ int lcs_resource_config_import_diagnostic(const lcs_config_t *base, uint64_t cur
     lcs_config_t *proposed = malloc(sizeof(*proposed));
     if (!proposed) return fail_code(diagnostic, LCS_DIAG_OUT_OF_MEMORY, NULL, NULL, NULL, err, err_len, "cannot allocate imported definitions");
     uint64_t source_revision;
-    int result = lcs_resource_config_decode_diagnostic(document, length, base, proposed, &source_revision, err, err_len, diagnostic);
+    /* Hosts are changed only through host commands, never by an import. */
+    json_error_t parse;
+    json_t *root = json_loadb(document, length, JSON_REJECT_DUPLICATES, &parse);
+    char *local = NULL;
+    if (json_integer_value(json_object_get(root, "schema_version")) == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION && !encode_hosts(root, base))
+        local = json_dumps(root, JSON_COMPACT);
+    json_decref(root);
+    int result = lcs_resource_config_decode_diagnostic(local ? local : document, local ? strlen(local) : length, base, proposed,
+        &source_revision, err, err_len, diagnostic);
+    free(local);
     /* Imported revision/identity metadata describes the source only. Even an
      * exported old or future snapshot must get identities from this predecessor. */
     if (!result)
@@ -789,6 +1001,14 @@ int lcs_resource_config_assign_identities(const lcs_config_t *base,
     if (!result)
     {
         next->resource_schema_version = LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION;
+        /* Conversion numbers the INI hosts in their existing, sorted order. */
+        for (size_t i = 0; !active && i < next->node_count; i++)
+        {
+            lcs_node_config_t *node = &next->nodes[i];
+            node->id = (uint32_t)i + 1; node->shared_port = node->port;
+            snprintf(node->shared_address, sizeof(node->shared_address), "%s", node->address_set ? node->address : "");
+        }
+        if (!active) { next->dynamic_hosts = true; next->next_host_id = (uint32_t)next->node_count + 1; }
         for (size_t i = 0; i < next->resource_count; i++)
         {
             int old = lcs_config_resource_index(base, next->resources[i].name);
@@ -818,15 +1038,26 @@ int lcs_resource_config_validate_successor(const lcs_config_t *base,
         base->resource_schema_version > LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION ||
         candidate->resource_schema_version > LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION)
         return fail(err, err_len, "invalid resource successor revision/schema");
-    if (lcs_config_candidate_validate(base, candidate, err, err_len))
-        return -1;
     bool active = base->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION;
     bool dynamic = candidate->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION;
     if (active && !dynamic)
         return fail(err, err_len, "dynamic resource schema cannot revert to legacy authority");
+    if (lcs_config_candidate_validate(base, candidate, err, err_len))
+        return -1;
     if (dynamic && (!lcs_valid_uuid(candidate->cluster_uuid) ||
                     (active && strcmp(base->cluster_uuid, candidate->cluster_uuid))))
         return fail(err, err_len, "cluster UUID is missing or differs from the committed cluster");
+    if (active && !hosts_follow(base, candidate))
+        return fail(err, err_len, "host numbers, slots or properties contradict the committed host list");
+    if (!active && dynamic)
+    {
+        bool same = candidate->dynamic_hosts && candidate->node_count == base->node_count &&
+            candidate->next_host_id == base->node_count + 1;
+        for (size_t i = 0; same && i < base->node_count; i++)
+            same = candidate->nodes[i].id == i + 1 && candidate->nodes[i].role == base->nodes[i].role &&
+                !strcmp(candidate->nodes[i].name, base->nodes[i].name);
+        if (!same) return fail(err, err_len, "conversion must keep every configured host in its position");
+    }
     for (size_t i = 0; i < base->resource_count; i++)
         if (base->resources[i].birth_revision > current_revision ||
             (!active && base->resources[i].birth_revision))

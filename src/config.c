@@ -207,6 +207,7 @@ static int parse_section(lcs_config_t *cfg, char *name, section_t *sec, char *er
         int idx = (int)cfg->node_count++;
         cfg->nodes[idx].port = cfg->port;
         set_string(cfg->nodes[idx].name, sizeof(cfg->nodes[idx].name), node_name);
+        cfg->nodes[idx].local = true;
         sec->type = SEC_NODE;
         sec->index = idx;
         return 0;
@@ -536,7 +537,8 @@ static int compare_vip_config(const void *a, const void *b)
 
 static void sort_config(lcs_config_t *cfg)
 {
-    qsort(cfg->nodes, cfg->node_count, sizeof(cfg->nodes[0]), compare_node_config);
+    if (!cfg->dynamic_hosts) /* Agreed slots never move. */
+        qsort(cfg->nodes, cfg->node_count, sizeof(cfg->nodes[0]), compare_node_config);
     qsort(cfg->groups, cfg->group_count, sizeof(cfg->groups[0]), compare_group_config);
     qsort(cfg->resources, cfg->resource_count, sizeof(cfg->resources[0]), compare_vip_config);
 }
@@ -609,6 +611,7 @@ int lcs_config_load(const char *path, lcs_config_t *cfg, char *err, size_t err_l
         }
     }
     fclose(f);
+    cfg->self_named = *cfg->self_name != 0;
     return lcs_config_finalize(cfg, err, err_len);
 }
 
@@ -630,11 +633,14 @@ int lcs_config_finalize_diagnostic(lcs_config_t *cfg, char *err, size_t err_len,
 
 int lcs_config_self_index(const lcs_config_t *cfg)
 {
+    /* Another host may have been added under this name after this one was removed. */
+    if (cfg->dynamic_hosts && cfg->self_id) return lcs_config_host_by_id(cfg, cfg->self_id);
     return lcs_config_node_index(cfg, cfg->self_name);
 }
 
 int lcs_config_node_index(const lcs_config_t *cfg, const char *name)
 {
+    if (!*name) return -1;
     for (size_t i = 0; i < cfg->node_count; i++)
     {
         if (strcmp(cfg->nodes[i].name, name) == 0)
@@ -648,7 +654,7 @@ bool lcs_config_source_is_peer(const lcs_config_t *cfg, const struct sockaddr *s
     for (size_t i = 0; i < cfg->node_count; i++)
     {
         const lcs_node_config_t *node = &cfg->nodes[i];
-        if (strcmp(node->name, cfg->self_name) != 0 &&
+        if (*node->name && strcmp(node->name, cfg->self_name) != 0 &&
             lcs_source_same_ip(source, (const struct sockaddr *)&node->numeric_address))
             return true;
     }
@@ -781,6 +787,12 @@ static int validate_groups_and_assign_resources(lcs_config_t *cfg, char *err, si
         if (*resource->home_node_name)
         {
             int node_idx = lcs_config_node_index(cfg, resource->home_node_name);
+            if (node_idx < 0 && cfg->dynamic_hosts && cfg->resource_schema_version != 2)
+            {
+                /* The frozen baseline may name a host which was removed later. */
+                resource->home_node_idx = -1;
+                continue;
+            }
             if (node_idx < 0)
             {
                 lcs_diagnostic_set(diagnostic, LCS_DIAG_UNKNOWN_NODE, resource->name, "home_node", resource->home_node_name);
@@ -837,17 +849,21 @@ int lcs_config_validate_diagnostic(lcs_config_t *cfg, char *err, size_t err_len,
         set_err(err, err_len, 0, "cluster name is required and must be a valid name");
         return -1;
     }
-    if (!*cfg->self_name)
+    /* Without any members or definitions the node learns them from its state
+     * directory, or waits for a cluster. */
+    bool bare = !cfg->node_count && !cfg->group_count && !cfg->resource_count;
+    if (!*cfg->self_name && !bare)
     {
         set_err(err, err_len, 0, "cluster node is required");
         return -1;
     }
-    if (cfg->node_count == 0)
+    if (cfg->node_count == 0 && !bare)
     {
         set_err(err, err_len, 0, "at least one node is required");
         return -1;
     }
-    if (lcs_config_self_index(cfg) < 0)
+    /* An agreed list may no longer, or not yet, contain this node. */
+    if (lcs_config_self_index(cfg) < 0 && !cfg->dynamic_hosts && !bare)
     {
         set_err(err, err_len, 0, "cluster node does not match any node section");
         return -1;
@@ -878,13 +894,15 @@ int lcs_config_validate_diagnostic(lcs_config_t *cfg, char *err, size_t err_len,
     for (size_t i = 0; i < cfg->node_count; i++)
     {
         lcs_node_config_t *node = &cfg->nodes[i];
-        if (node->role != LCS_NODE_FULL && node->role != LCS_NODE_QUORUM_ONLY)
+        if (cfg->dynamic_hosts && !*node->name) continue;
+        if (node->role != LCS_NODE_FULL && node->role != LCS_NODE_QUORUM_ONLY &&
+            !(cfg->dynamic_hosts && node->role == LCS_NODE_JOINING))
         {
             set_err(err, err_len, 0, "node role is required");
             return -1;
         }
         int numeric = lcs_source_parse_ip(node->address, &node->numeric_address);
-        if (cfg->peers_only && (!node->address_set || numeric != 0))
+        if (cfg->peers_only && !cfg->dynamic_hosts && (!node->address_set || numeric != 0))
         {
             if (err && err_len)
                 snprintf(err, err_len, "peers_only requires an explicit numeric IPv4/IPv6 address for every node; check node %s", node->name);
@@ -971,9 +989,27 @@ int lcs_config_validate_diagnostic(lcs_config_t *cfg, char *err, size_t err_len,
     return 0;
 }
 
+size_t lcs_config_host_count(const lcs_config_t *cfg)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < cfg->node_count; i++)
+        if (cfg->nodes[i].name[0]) count++;
+    return count;
+}
+
 uint32_t lcs_config_quorum(const lcs_config_t *cfg)
 {
-    return (uint32_t)(cfg->node_count / 2u) + 1u;
+    size_t voters = 0;
+    for (size_t i = 0; i < cfg->node_count; i++)
+        if (lcs_config_host_votes(cfg, i)) voters++;
+    return (uint32_t)(voters / 2u) + 1u;
+}
+
+int lcs_config_host_by_id(const lcs_config_t *cfg, uint32_t id)
+{
+    for (size_t i = 0; id && i < cfg->node_count; i++)
+        if (cfg->nodes[i].name[0] && cfg->nodes[i].id == id) return (int)i;
+    return -1;
 }
 
 /*

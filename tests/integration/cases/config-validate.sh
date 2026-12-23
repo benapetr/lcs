@@ -21,6 +21,8 @@ base = {'schema_version': 1, 'revision': 0, 'cluster': 'integration',
 good = root/'resources.json'; good.write_text(json.dumps(base))
 dynamic = copy.deepcopy(base); dynamic['schema_version'] = 2; dynamic['revision'] = 7
 dynamic['cluster_uuid'] = '3f2b8c1e-5d47-4a90-9c6e-0b1d2e3f4a5b'
+dynamic['hosts'] = {f'node{i}': {'id': i, 'slot': i - 1, 'role': 'full-member', 'port': 3322} for i in (1, 2, 3)}
+dynamic['next_host_id'] = 4
 for resource in dynamic['resources'].values(): resource['birth_revision'] = 3
 active = root/'dynamic.json'; active.write_text(json.dumps(dynamic))
 def run(path, valid, data=None, context=config):
@@ -50,6 +52,11 @@ candidate = copy.deepcopy(base); candidate['groups'] = {}; invalid.append(json.d
 candidate = copy.deepcopy(dynamic); candidate['resources']['app']['birth_revision'] = 8; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(dynamic); del candidate['cluster_uuid']; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(dynamic); candidate['cluster_uuid'] = candidate['cluster_uuid'].upper(); invalid.append(json.dumps(candidate).encode())
+for change in ({'id': 2}, {'id': 4}, {'id': 0}, {'slot': 1}, {'slot': 32}, {'port': 0}, {'role': 'observer'}, {'joining': False}, {'pair_key': 'x'}, {'extra': 1}):
+    candidate = copy.deepcopy(dynamic); candidate['hosts']['node1'].update(change); invalid.append(json.dumps(candidate).encode())
+candidate = copy.deepcopy(dynamic); del candidate['hosts']; invalid.append(json.dumps(candidate).encode())
+candidate = copy.deepcopy(dynamic); candidate['hosts'] = {}; invalid.append(json.dumps(candidate).encode())
+candidate = copy.deepcopy(base); candidate['hosts'] = dynamic['hosts']; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(base); candidate['cluster_uuid'] = dynamic['cluster_uuid']; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(base); candidate['resources']['public']['secret'] = 'unknown'; invalid.append(json.dumps(candidate).encode())
 invalid += [b'', b'{', good.read_bytes().replace(b'"revision": 0', b'"revision": 0, "revision": 1'),

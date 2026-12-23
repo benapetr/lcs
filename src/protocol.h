@@ -70,6 +70,7 @@ typedef enum
     LCS_MSG_CONFIG_IMPORT_CHUNK = 46,
     LCS_MSG_CONFIG_FREEZE_QUERY = 47,
     LCS_MSG_CONFIG_FREEZE_REPLY = 48,
+    LCS_MSG_HOST_REMOVED = 49,         /* Answer to the HELLO of a host which was removed. */
 } lcs_msg_type_t;
 
 typedef struct

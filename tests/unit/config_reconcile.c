@@ -54,6 +54,9 @@ void lease_cancel_all_operations(void)
     if (freeze_mode) { freeze_cancellations++; return; }
     assert(generation_cancellations % 3 == 1); generation_cancellations++;
 }
+void peer_adopt_hosts(int epoll_fd, const lcs_config_t *previous)
+{ (void)epoll_fd; (void)previous; }
+
 void peer_close_all_for_config_reload(int epoll_fd)
 {
     (void)epoll_fd;
@@ -235,7 +238,7 @@ static void cleanup(void)
     assert(lcs_config_coordinator_can_close(&coordinator));
     assert(!lcs_config_reconcile_close(&reconcile));
     lcs_config_runtime_close(&runtime);
-    const char *names[] = {"activation.json", "agreement.json", "application.json", "barrier.json", "lock", ".application.json.tmp"};
+    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "barrier.json", "lock", ".application.json.tmp"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
         assert(!unlinkat(store.directory_fd, names[i], 0) || errno == ENOENT);
     lcs_config_store_close(&store); assert(!rmdir(directory));

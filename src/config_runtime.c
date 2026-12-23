@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "config_runtime.h"
+#include <jansson.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,6 +81,33 @@ bool lcs_config_runtime_activation_chosen(const lcs_config_runtime_t *runtime)
         !strcmp(runtime->requests.membership, runtime->activation.membership);
 }
 
+void lcs_config_runtime_sync_hosts(lcs_config_runtime_t *runtime)
+{
+    const lcs_config_value_t *committed = &runtime->agreement.committed;
+    if (!runtime->base || !committed->document || !committed->revision ||
+        runtime->base->hosts_revision == committed->revision) return;
+    lcs_config_t *snapshot = malloc(sizeof(*snapshot)); uint64_t revision; char error[256];
+    if (snapshot && !lcs_resource_config_decode(committed->document, committed->length, runtime->base, snapshot,
+        &revision, error, sizeof(error)))
+        lcs_resource_config_adopt_hosts(runtime->base, snapshot, revision);
+    free(snapshot);
+}
+
+/* The journals can only be validated as one of the current hosts, which are
+ * recorded in the journal itself. Its checksum is verified right afterwards. */
+static void adopt_recorded_hosts(lcs_config_store_t *store, lcs_config_t *cfg)
+{
+    char *text = NULL, error[256]; size_t length; json_error_t parse;
+    if (lcs_config_store_read(store, "agreement.json", &text, &length, LCS_CONFIG_JOURNAL_MAX, error, sizeof(error))) return;
+    json_t *root = json_loadb(text, length, JSON_REJECT_DUPLICATES, &parse);
+    json_t *snapshot = json_object_get(json_object_get(root, "committed"), "snapshot");
+    char *document = json_is_object(snapshot) ? json_dumps(snapshot, JSON_COMPACT) : NULL;
+    lcs_config_t *decoded = malloc(sizeof(*decoded)); uint64_t revision;
+    if (document && decoded && !lcs_resource_config_decode(document, strlen(document), cfg, decoded, &revision, error, sizeof(error)) &&
+        revision) lcs_resource_config_adopt_hosts(cfg, decoded, revision);
+    free(decoded); free(document); free(text); json_decref(root);
+}
+
 void lcs_config_runtime_close(lcs_config_runtime_t *runtime)
 {
     lcs_config_requests_close(&runtime->requests);
@@ -127,8 +155,12 @@ int lcs_config_runtime_open(lcs_config_runtime_t *runtime,
                 snprintf(err, err_len, "configuration recovery: out of memory retaining frozen base");
             return -1;
         }
-        int result = lcs_config_activation_open(&runtime->activation, store, cfg, runtime->base,
+        lcs_config_t *current = malloc(sizeof(*current));
+        /* The original identity must be taken before the list becomes the current one. */
+        if (current) { *current = *cfg; if (!lcs_config_agreement_bind_genesis(current)) adopt_recorded_hosts(store, current); }
+        int result = lcs_config_activation_open(&runtime->activation, store, current ? current : cfg, runtime->base,
                                                  false, err, err_len);
+        free(current);
         if (!result && runtime->activation.phase == LCS_CONFIG_ACTIVATION_FROZEN)
         {
             /* Freeze alone is not all-member initialization permission. Opening
@@ -158,6 +190,7 @@ int lcs_config_runtime_open(lcs_config_runtime_t *runtime,
             lcs_config_runtime_close(runtime);
             return -1;
         }
+        lcs_config_runtime_sync_hosts(runtime);
         runtime->requires_recovery = true;
         return 0;
     }

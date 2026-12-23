@@ -72,10 +72,10 @@ void cluster_update_recovery_state(void)
     if (!resources_startup_cleanup_complete())
         return;
 
-    uint32_t synchronized_votes = 1;
+    uint32_t synchronized_votes = lcs_config_host_votes(&g_state.cfg, (size_t)g_state.self_index) ? 1 : 0;
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        if ((int)i == g_state.self_index)
+        if ((int)i == g_state.self_index || !lcs_config_host_votes(&g_state.cfg, i))
             continue;
         if (g_state.peers[i].initial_sync_complete && cluster_node_is_online(i) &&
             (!g_state.resource_generation_enabled || g_state.peers[i].resource_generation_matches))
@@ -120,7 +120,7 @@ void cluster_recompute_votes(void)
         if (online)
         {
             membership_mask |= 1ull << i;
-            if (voting_ready)
+            if (voting_ready && lcs_config_host_votes(&g_state.cfg, i))
                 votes++;
         }
     }

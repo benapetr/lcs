@@ -225,6 +225,7 @@ int lcs_config_recovery_live_install(void *context, const lcs_config_reconcile_v
         g_state.lease_grants[i] = old->grants[previous];
     }
     free(old); g_state.cfg = *view->target;
+    peer_adopt_hosts(live->epoll_fd, view->old_config);
     if (!recovery->current_install)
         peer_hold_new_resources(runtime->application.applied.revision, view->plan->drain, recovery->verified);
     g_state.config_reload.active_generation++;
@@ -296,10 +297,11 @@ static int admit(void *context, const lcs_config_reconcile_view_t *view, char *e
     if (!g_state.resource_generation_admitted || g_state.config_application_remapping)
         return reject(err, err_len, "matching-generation restart sync lost admission");
     cluster_update_recovery_state(); cluster_recompute_votes();
-    uint32_t synchronized = 1, voters = cluster_local_voting_ready() ? 1 : 0;
+    uint32_t self = lcs_config_host_votes(&g_state.cfg, (size_t)g_state.self_index) ? 1 : 0;
+    uint32_t synchronized = self, voters = cluster_local_voting_ready() ? self : 0;
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        if ((int)i == g_state.self_index) continue;
+        if ((int)i == g_state.self_index || !lcs_config_host_votes(&g_state.cfg, i)) continue;
         const peer_runtime_t *peer = &g_state.peers[i];
         if (peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED || !peer->instance_id ||
             peer->protocol_version < LCS_PROTO_FEATURE_RESOURCE_GENERATION ||

@@ -50,6 +50,7 @@ int config_peer_receive_readiness(int epoll_fd, int node, uint16_t type,
                                    const void *payload, size_t length);
 /* True once every connected member has been sent the current stop claims. */
 bool config_peer_claims_announced(void);
+bool config_peer_announce_leave(int epoll_fd);
 int config_peer_receive_transaction(int epoll_fd, int node, uint16_t type,
                                      const void *payload, size_t length);
 

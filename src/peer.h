@@ -50,6 +50,8 @@ int peer_decode_resource_frame(int node_idx, const lcs_frame_header_t *wire, con
 /* Call at installation: withhold grants for resources newer than old_revision
  * when an unreachable member may still hold a lease for something it replaces. */
 void peer_hold_new_resources(uint64_t old_revision, uint32_t drained, bool verified);
+/* After g_state.cfg received the hosts of a newly installed snapshot. */
+void peer_adopt_hosts(int epoll_fd, const lcs_config_t *previous);
 int peer_install_resource_generation(int epoll_fd, const lcs_config_value_t *value);
 int peer_admit_resource_generation(void);
 void peer_broadcast_state_sync(int epoll_fd);

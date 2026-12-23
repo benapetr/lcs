@@ -47,6 +47,9 @@ void move_cancel_all(int epoll_fd, const char *reason)
 void lease_cancel_all_operations(void)
 { assert(live_cancellations % 3 == 1); live_cancellations++;
   if (live_cancel_bump) g_state.lease_grants[0].promised_epoch++; }
+void peer_adopt_hosts(int epoll_fd, const lcs_config_t *previous)
+{ (void)epoll_fd; (void)previous; }
+
 void peer_close_all_for_config_reload(int epoll_fd)
 {
     (void)epoll_fd; assert(live_cancellations % 3 == 2); live_cancellations++;
@@ -202,7 +205,7 @@ static void cleanup(lcs_config_startup_t *startup)
     assert(!lcs_config_startup_close(startup));
     forbid_io = false;
     lcs_config_runtime_close(&runtime);
-    const char *names[] = {"activation.json", "agreement.json", "application.json", "barrier.json", "requests.json", "lock", "hook.sh", "trace", "hook-pid"};
+    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "barrier.json", "requests.json", "lock", "hook.sh", "trace", "hook-pid"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) assert(!unlinkat(store.directory_fd, names[i], 0) || errno == ENOENT);
     lcs_config_store_close(&store); assert(!rmdir(directory));
     const char *env[] = {"LCS_STARTUP_FAIL_EVENT", "LCS_STARTUP_SLEEP_EVENT", "LCS_VIP_FAIL_DEL", "LCS_SYSTEMD_FAIL_STOP", "LCS_VIP_OP_DELAY_MS"};
@@ -589,7 +592,7 @@ static void test_recovery_manager_skew_and_repairs(void)
         stop_manager(&managers[i]);
     }
     lcs_config_runtime_close(&peer); forbid_io = false;
-    const char *names[] = {"activation.json", "agreement.json", "application.json", "barrier.json", "lock"};
+    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "barrier.json", "lock"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) assert(!unlinkat(peer_store.directory_fd, names[i], 0));
     lcs_config_store_close(&peer_store); assert(!rmdir(path));
     lcs_config_startup_t empty = {0}; cleanup(&empty);
@@ -953,7 +956,7 @@ static void test_concrete_recovery_tables(void)
     live_cancel_bump = false;
     close_admitted_manager(&managers[0]); stop_manager(&managers[1]);
     lcs_config_runtime_close(&peer); forbid_io = false;
-    const char *names[] = {"activation.json", "agreement.json", "application.json", "barrier.json", "lock"};
+    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "barrier.json", "lock"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) assert(!unlinkat(peer_store.directory_fd, names[i], 0));
     lcs_config_store_close(&peer_store); assert(!rmdir(path));
     recovery_projection_close();

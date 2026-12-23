@@ -50,6 +50,7 @@ typedef enum
 {
     LCS_NODE_FULL = 1,
     LCS_NODE_QUORUM_ONLY = 2,
+    LCS_NODE_JOINING = 3, /* Synchronizing; neither votes nor hosts resources. */
 } lcs_node_role_t;
 
 typedef enum

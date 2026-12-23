@@ -81,8 +81,9 @@ void lcs_metrics_handle_client(int fd)
     metrics_append(body, cap, &len, "# TYPE lcs_node_voting_ready gauge\n");
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        const char *role = g_state.cfg.nodes[i].role == LCS_NODE_FULL ?
-                           "full-member" : "quorum-only";
+        if (!lcs_config_host_present(&g_state.cfg, i)) continue;
+        const char *role = g_state.cfg.nodes[i].role == LCS_NODE_FULL ? "full-member" :
+                           g_state.cfg.nodes[i].role == LCS_NODE_JOINING ? "joining" : "quorum-only";
         metrics_append(body, cap, &len,
                        "lcs_node_online{cluster=\"%s\",node=\"%s\",role=\"%s\"} %u\n",
                        cluster, g_state.cfg.nodes[i].name, role,
@@ -113,6 +114,7 @@ void lcs_metrics_handle_client(int fd)
                        cluster, resource->name, type, lcs_resource_state_name(res->start_failed && res->owner_node < 0 ? LCS_RES_START_FAILED : res->state));
         for (size_t n = 0; n < g_state.cfg.node_count; n++)
         {
+            if (!lcs_config_host_present(&g_state.cfg, n)) continue;
             metrics_append(body, cap, &len,
                            "lcs_resource_owner{cluster=\"%s\",resource=\"%s\",type=\"%s\",node=\"%s\"} %u\n",
                            cluster, resource->name, type, g_state.cfg.nodes[n].name,

@@ -696,7 +696,8 @@ static void process_activation(void)
     uint32_t available = UINT32_C(1) << g_state.self_index;
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
         if (g_state.peers[i].fd >= 0 && g_state.peers[i].conn_state == LCS_PEER_ESTABLISHED &&
-            g_state.peers[i].instance_id && g_state.peers[i].protocol_version >= LCS_PROTO_FEATURE_CONFIG_TRANSACTIONS)
+            g_state.peers[i].instance_id && g_state.peers[i].protocol_version >= LCS_PROTO_FEATURE_CONFIG_TRANSACTIONS &&
+            lcs_config_host_votes(&g_state.cfg, i))
             available |= UINT32_C(1) << i;
     if (!lcs_config_agreement_has_quorum(&runtime->agreement, available)) return;
     lcs_config_transactions_t *transactions = &g_state.config_transactions;
@@ -774,6 +775,20 @@ void config_peer_process(int epoll_fd)
     }
 }
 
+/* This host was removed and stopped everything. Its former peers may proceed
+ * at once instead of waiting until they can no longer reach it. */
+bool config_peer_announce_leave(int epoll_fd)
+{
+    unsigned char payload[256]; size_t length;
+    lcs_config_stops_claim(&g_state.config_stops, g_state.config_runtime.removed_revision);
+    if (config_peer_refresh() || lcs_config_status_encode(&g_state.config_status, payload, sizeof(payload), &length)) return false;
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+        if ((int)i != g_state.self_index && g_state.peers[i].config_status_sent != g_state.config_status.serial &&
+            !peer_queue_config_status(epoll_fd, (int)i, payload, (uint32_t)length))
+            g_state.peers[i].config_status_sent = g_state.config_status.serial;
+    return config_peer_claims_announced();
+}
+
 int config_peer_receive(int node, const void *payload, size_t length)
 {
     if (node < 0 || (size_t)node >= g_state.cfg.node_count || node == g_state.self_index)
@@ -821,8 +836,6 @@ int config_peer_view(lcs_config_status_view_t *view)
     if (config_peer_refresh())
         return -1;
     memset(view, 0, sizeof(*view));
-    view->count = (uint16_t)g_state.cfg.node_count;
-    view->self = (uint16_t)g_state.self_index;
     if (g_state.config_runtime.activation.store && !g_state.config_runtime.activation.poisoned &&
         (g_state.config_runtime.activation.phase == LCS_CONFIG_ACTIVATION_FROZEN ||
          lcs_config_runtime_initialization_prepared(&g_state.config_runtime) ||
@@ -839,7 +852,9 @@ int config_peer_view(lcs_config_status_view_t *view)
         snprintf(view->error, sizeof(view->error), "%s", g_state.config_freeze_error);
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        lcs_config_status_node_t *node = &view->nodes[i];
+        if (!lcs_config_host_present(&g_state.cfg, i)) continue;
+        if ((int)i == g_state.self_index) view->self = view->count;
+        lcs_config_status_node_t *node = &view->nodes[view->count++];
         const peer_runtime_t *peer = &g_state.peers[i];
         memcpy(node->name, g_state.cfg.nodes[i].name, sizeof(node->name));
         node->role = (uint16_t)g_state.cfg.nodes[i].role;

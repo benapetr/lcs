@@ -54,7 +54,7 @@ int lcs_config_reconcile_start(lcs_config_reconcile_t *reconcile)
     int self = lcs_config_self_index(runtime->base);
     if (self < 0)
         return -1;
-    reconcile->quorum_only = runtime->base->nodes[self].role == LCS_NODE_QUORUM_ONLY;
+    reconcile->quorum_only = runtime->base->nodes[self].role != LCS_NODE_FULL;
     if (!reconcile->ops.install || !reconcile->ops.admit ||
         (!!reconcile->ops.cancel_admission != !!reconcile->ops.complete_admission) || (!reconcile->quorum_only &&
         (!reconcile->ops.quiesce || !reconcile->ops.drain || !reconcile->ops.owners)))

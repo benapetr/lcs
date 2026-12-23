@@ -922,6 +922,7 @@ static void test_application_background_durability(void)
     assert(lcs_resource_config_decode(large.document, large.length, &baseline, &proposed,
                                        &revision, error, sizeof(error)) == 0);
     lcs_config_value_clear(&large);
+    lcs_resource_config_adopt_hosts(&proposed, &active, 1);
     assert(lcs_resource_config_assign_identities(&active, 1, &proposed, &active, error, sizeof(error)) == 0);
     selected = configuration_value(&active, 2, "large-application");
     choose_identity_value(&selected, 64);

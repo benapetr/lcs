@@ -92,7 +92,7 @@ int lcs_config_startup_begin(lcs_config_startup_t *startup, const lcs_config_run
         clear_snapshots(&next);
         goto invalid;
     }
-    next.quorum_only = next.config->nodes[self].role == LCS_NODE_QUORUM_ONLY;
+    next.quorum_only = next.config->nodes[self].role != LCS_NODE_FULL;
     if (next.quorum_only || (!next.config->resource_count && !next.history[0].document))
         next.phase = LCS_CONFIG_STARTUP_DONE;
     *startup = next;

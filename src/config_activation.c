@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "config_activation.h"
 #include "config_barrier.h"
+#include "cluster_record.h"
 #include "config_requests.h"
 
 #include <jansson.h>
@@ -54,7 +55,7 @@ static int checksum(json_t *root, char hash[65])
 }
 
 static int persist(lcs_config_activation_t *activation, lcs_config_activation_phase_t phase,
-                     char *err, size_t err_len)
+                     const lcs_config_t *genesis, char *err, size_t err_len)
 {
     json_t *root = json_pack("{s:i,s:s,s:s,s:s,s:s,s:s}", "record_version",
         phase == LCS_CONFIG_ACTIVATION_FROZEN ? 3 : activation->requests_required ? 2 : 1,
@@ -67,7 +68,10 @@ static int persist(lcs_config_activation_t *activation, lcs_config_activation_ph
         text = json_dumps(root, JSON_SORT_KEYS | JSON_INDENT(2) | JSON_ENSURE_ASCII);
     json_decref(root);
     int result = -1;
-    if (text && strlen(text) <= LCS_CONFIG_ACTIVATION_MAX)
+    /* A frozen member must be able to restart without its [node] sections. */
+    if (genesis && lcs_cluster_record_save(activation->store, genesis, err, err_len))
+        ;
+    else if (text && strlen(text) <= LCS_CONFIG_ACTIVATION_MAX)
         result = lcs_config_store_write(activation->store, RECORD, text, strlen(text), err, err_len);
     else
         fail(err, err_len, "cannot encode bounded initialization record");
@@ -204,6 +208,10 @@ static int activation_open(lcs_config_activation_t *activation,
         else
         {
             result = no_history(store, err, err_len);
+            lcs_config_t *genesis = malloc(sizeof(*genesis));
+            if (genesis) *genesis = *cfg;
+            if (!result && (!genesis || lcs_config_agreement_bind_genesis(genesis)))
+                result = fail(err, err_len, "cannot bind the cluster identity");
             if (!result)
             {
                 char *document = NULL;
@@ -213,8 +221,9 @@ static int activation_open(lcs_config_activation_t *activation,
                     result = lcs_config_value_init(&next.baseline, cfg, "bootstrap", document, document_length, err, err_len);
                 free(document);
                 if (!result)
-                    result = persist(&next, freeze_only ? LCS_CONFIG_ACTIVATION_FROZEN : LCS_CONFIG_ACTIVATION_INITIALIZING, err, err_len);
+                    result = persist(&next, freeze_only ? LCS_CONFIG_ACTIVATION_FROZEN : LCS_CONFIG_ACTIVATION_INITIALIZING, genesis, err, err_len);
             }
+            free(genesis);
         }
     }
     free(text);
@@ -230,8 +239,10 @@ static int activation_open(lcs_config_activation_t *activation,
                                                  cfg, decoded, &revision, err, err_len);
         if (!result && decoded->resource_schema_version != LCS_RESOURCE_SCHEMA_VERSION)
             result = fail(err, err_len, "initialization must freeze the legacy schema");
+        if (!result && lcs_config_agreement_bind_genesis(decoded))
+            result = fail(err, err_len, "cannot bind the cluster identity");
         if (!result && next.phase == LCS_CONFIG_ACTIVATION_FROZEN && !freeze_only && allow_initialize)
-            result = persist(&next, LCS_CONFIG_ACTIVATION_INITIALIZING, err, err_len);
+            result = persist(&next, LCS_CONFIG_ACTIVATION_INITIALIZING, NULL, err, err_len);
     }
     if (result)
         lcs_config_activation_close(&next);
@@ -355,7 +366,7 @@ int lcs_config_activation_resume(lcs_config_activation_t *activation,
         lcs_config_requests_close(requests); free(requests);
         if (recovered) goto out;
     }
-    if (initializing && persist(activation, LCS_CONFIG_ACTIVATION_PREPARED, err, err_len))
+    if (initializing && persist(activation, LCS_CONFIG_ACTIVATION_PREPARED, NULL, err, err_len))
         goto out;
     *agreement = next_agreement;
     *application = next_application;

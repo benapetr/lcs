@@ -354,7 +354,7 @@ static void move_start_lease_acquire(int epoll_fd, move_runtime_t *move)
     }
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        if ((int)i == g_state.self_index)
+        if ((int)i == g_state.self_index || !lcs_config_host_votes(&g_state.cfg, i))
             continue;
         move->rpc_done[i] = false;
         move->rpc_status[i] = -1;

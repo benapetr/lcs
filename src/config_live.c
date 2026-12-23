@@ -166,7 +166,7 @@ int lcs_config_live_freeze_drain(int epoll_fd, char *err, size_t err_len)
         lease_cancel_all_operations();
     }
     bool pending = false;
-    bool quorum_only = g_state.cfg.nodes[g_state.self_index].role == LCS_NODE_QUORUM_ONLY;
+    bool quorum_only = g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_FULL;
     for (size_t i = 0; i < LCS_MAX_RESOURCES; i++)
     {
         resource_runtime_t *resource = &g_state.resources[i];
@@ -294,6 +294,7 @@ static int install(void *context, const lcs_config_reconcile_view_t *view, char 
     }
     free(old);
     g_state.cfg = *view->target;
+    peer_adopt_hosts(live->epoll_fd, view->old_config);
     g_state.config_application_drain_mask = fence;
     if (live->stops)
         peer_hold_new_resources(g_state.config_runtime.application.applied.revision, view->plan->drain, live->verified);
@@ -328,10 +329,11 @@ static int admit(void *context, const lcs_config_reconcile_view_t *view, char *e
     }
     g_state.config_application_remapping = false; /* Allow the new generation's restart state sync. */
     uint64_t now = lcs_now_ms();
-    uint32_t synchronized = 1, voters = cluster_local_voting_ready() ? 1 : 0;
+    uint32_t self = lcs_config_host_votes(&g_state.cfg, (size_t)g_state.self_index) ? 1 : 0;
+    uint32_t synchronized = self, voters = cluster_local_voting_ready() ? self : 0;
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        if ((int)i == g_state.self_index) continue;
+        if ((int)i == g_state.self_index || !lcs_config_host_votes(&g_state.cfg, i)) continue;
         const peer_runtime_t *peer = &g_state.peers[i];
         if (peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED || !peer->instance_id || !peer->online ||
             peer->protocol_version < LCS_PROTO_FEATURE_RESOURCE_GENERATION ||

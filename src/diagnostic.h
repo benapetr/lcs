@@ -71,6 +71,12 @@ enum {
     LCS_DIAG_INTERFACE_NOT_FOUND = 61,
     LCS_DIAG_START_FAILED = 62,
     LCS_DIAG_CONFIG_DISABLED = 63,
+    LCS_DIAG_HOST_EXISTS = 64,
+    LCS_DIAG_HOST_LIMIT = 65,
+    LCS_DIAG_LAST_HOST = 66,
+    LCS_DIAG_LOCAL_HOST = 67,
+    LCS_DIAG_HOST_NOT_READY = 68,
+    LCS_DIAG_WAITING = 69,
 };
 typedef struct {
     uint16_t code;
@@ -153,6 +159,12 @@ static inline const char *lcs_diagnostic_name(uint16_t code)
         case LCS_DIAG_INTERFACE_NOT_FOUND: return "interface-not-found";
         case LCS_DIAG_START_FAILED: return "start-failed";
         case LCS_DIAG_CONFIG_DISABLED: return "resource-disabled";
+        case LCS_DIAG_HOST_EXISTS: return "host-exists";
+        case LCS_DIAG_HOST_LIMIT: return "host-limit";
+        case LCS_DIAG_LAST_HOST: return "last-host";
+        case LCS_DIAG_LOCAL_HOST: return "local-host";
+        case LCS_DIAG_HOST_NOT_READY: return "host-not-ready";
+        case LCS_DIAG_WAITING: return "not-in-cluster";
         default: return "unknown-error";
     }
 }

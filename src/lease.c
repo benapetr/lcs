@@ -387,6 +387,8 @@ static uint16_t lease_op_message_type(lease_op_type_t type)
 
 static int lease_op_send_to_peer(int epoll_fd, lease_runtime_t *op, int node_idx)
 {
+    /* A joining host has no vote. */
+    if (!lcs_config_host_votes(&g_state.cfg, (size_t)node_idx)) return -1;
     unsigned char req[LCS_MAX_FRAME];
     size_t req_len = 0;
     if (lease_encode_msg(req, sizeof(req), &req_len, (uint16_t)op->resource_idx, (uint16_t)op->owner_idx, op->epoch, op->lease_id, g_state.cfg.lease_ms, g_state.instance_id) != 0)

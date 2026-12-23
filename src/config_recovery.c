@@ -59,8 +59,8 @@ int lcs_config_recovery_start(lcs_config_recovery_t *recovery,
             &coordinator->runtime->agreement, &coordinator->runtime->application)) return -1;
     recovery->coordinator = coordinator; recovery->stops = stops; recovery->instance = instance;
     recovery->install = install; recovery->context = context;
-    recovery->quorum_only = coordinator->runtime->base->nodes[lcs_config_self_index(coordinator->runtime->base)].role ==
-        LCS_NODE_QUORUM_ONLY;
+    recovery->quorum_only = coordinator->runtime->base->nodes[lcs_config_self_index(coordinator->runtime->base)].role !=
+        LCS_NODE_FULL;
     coordinator->application_owner = recovery;
     const lcs_config_runtime_t *runtime = coordinator->runtime;
     if (!runtime->application.pending.document && !lcs_config_value_equal(&runtime->application.applied, &runtime->agreement.committed))
