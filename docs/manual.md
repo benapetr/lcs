@@ -672,6 +672,8 @@ Resource and group definitions can be changed while a node is down, as long as t
 
 A full member which is reachable but cannot stop its old resource blocks the change until it is repaired; `lcs config status` names it.
 
+Broken or stalled storage does not affect a running cluster. Hosts stay connected, keep their resources, and moves and failover work. Only configuration changes on, or depending on, the affected host wait until its storage works again; `lcs config status` and the log report it. Starting `lcsd` needs working storage.
+
 ---
 
 # Conflict resolution

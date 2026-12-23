@@ -3,15 +3,38 @@
 
 #include "log.h"
 
+#include <errno.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <syslog.h>
 #include <time.h>
+#include <unistd.h>
+
+#define LINE_MAX_BYTES 2048
 
 static bool g_foreground;
 static bool g_syslog_enabled;
 static bool g_timestamp_enabled;
 static int g_verbosity;
+static char g_ident[32];
+static int g_syslog_fd = -1;
+static unsigned long g_lost;
+
+static void connect_syslog(void)
+{
+    struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = "/dev/log"};
+    if (g_syslog_fd >= 0)
+        close(g_syslog_fd);
+    g_syslog_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (g_syslog_fd >= 0 && connect(g_syslog_fd, (struct sockaddr *)&address, sizeof(address)) != 0)
+    {
+        close(g_syslog_fd);
+        g_syslog_fd = -1;
+    }
+}
 
 void lcs_log_open(const char *ident, bool foreground, int verbosity, bool syslog_enabled, bool timestamp_enabled)
 {
@@ -19,40 +42,95 @@ void lcs_log_open(const char *ident, bool foreground, int verbosity, bool syslog
     g_syslog_enabled = syslog_enabled;
     g_timestamp_enabled = timestamp_enabled;
     g_verbosity = verbosity;
+    snprintf(g_ident, sizeof(g_ident), "%s", ident);
     if (g_syslog_enabled)
-        openlog(ident, LOG_PID | LOG_NDELAY, LOG_DAEMON);
+        connect_syslog();
 }
 
 void lcs_log_close(void)
 {
-    if (g_syslog_enabled)
-        closelog();
+    if (g_syslog_fd >= 0)
+        close(g_syslog_fd);
+    g_syslog_fd = -1;
+}
+
+/* A log service waiting for a dead disk stops reading. The daemon renews leases
+ * in the same thread, so it must rather lose messages than wait. libc's syslog()
+ * and stdio would wait. */
+static bool send_syslog(int priority, const char *text)
+{
+    char line[LINE_MAX_BYTES + 128], when[32] = "";
+    time_t now = time(NULL);
+    struct tm tm_now;
+    if (localtime_r(&now, &tm_now))
+        strftime(when, sizeof(when), "%b %e %H:%M:%S", &tm_now);
+    int length = snprintf(line, sizeof(line), "<%d>%s %s[%ld]: %s", LOG_DAEMON | priority, when, g_ident, (long)getpid(), text);
+    if (length >= (int)sizeof(line))
+        length = (int)sizeof(line) - 1;
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+        if (g_syslog_fd >= 0 && send(g_syslog_fd, line, (size_t)length, MSG_DONTWAIT | MSG_NOSIGNAL) >= 0)
+            return true;
+        if (g_syslog_fd >= 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS))
+            return false;
+        connect_syslog(); /* The log service was restarted. */
+    }
+    return false;
+}
+
+static bool send_stderr(const char *label, const char *text)
+{
+    char line[LINE_MAX_BYTES + 64], when[16] = "";
+    if (g_timestamp_enabled)
+    {
+        time_t now = time(NULL);
+        struct tm tm_now;
+        if (!localtime_r(&now, &tm_now) || !strftime(when, sizeof(when), "%H:%M:%S: ", &tm_now))
+            snprintf(when, sizeof(when), "00:00:00: ");
+    }
+    int length = snprintf(line, sizeof(line), "%s%s: %s\n", when, label, text);
+    if (length >= (int)sizeof(line))
+    {
+        length = (int)sizeof(line) - 1;
+        line[length - 1] = '\n';
+    }
+    ssize_t sent = send(STDERR_FILENO, line, (size_t)length, MSG_DONTWAIT | MSG_NOSIGNAL);
+    if (sent < 0 && errno == ENOTSOCK)
+    {
+        /* A pipe reported as writable takes PIPE_BUF bytes at once. The flags of
+         * an inherited terminal or pipe belong to others too, so keep them. */
+        struct pollfd ready = {.fd = STDERR_FILENO, .events = POLLOUT};
+        if (poll(&ready, 1, 0) == 1 && (ready.revents & POLLOUT))
+            sent = write(STDERR_FILENO, line, (size_t)length);
+    }
+    return sent == length;
+}
+
+static void deliver(int priority, const char *label, const char *text, bool *lost)
+{
+    if (g_syslog_enabled && !send_syslog(priority, text))
+        *lost = true;
+    if (g_foreground && !send_stderr(label, text))
+        *lost = true;
 }
 
 static void log_v(int priority, const char *label, const char *fmt, va_list ap)
 {
-    va_list copy;
-    va_copy(copy, ap);
-    if (g_syslog_enabled)
-        vsyslog(priority, fmt, ap);
-
-    if (g_foreground)
+    char text[LINE_MAX_BYTES];
+    int saved_errno = errno;
+    bool lost = false;
+    vsnprintf(text, sizeof(text), fmt, ap);
+    deliver(priority, label, text, &lost);
+    if (lost)
+        g_lost++;
+    else if (g_lost)
     {
-        if (g_timestamp_enabled)
-        {
-            time_t now = time(NULL);
-            struct tm tm_now;
-            char time_buf[16] = "00:00:00";
-            if (localtime_r(&now, &tm_now))
-                strftime(time_buf, sizeof(time_buf), "%H:%M:%S", &tm_now);
-
-            fprintf(stderr, "%s: %s: ", time_buf, label);
-        } else
-            fprintf(stderr, "%s: ", label);
-        vfprintf(stderr, fmt, copy);
-        fputc('\n', stderr);
+        unsigned long count = g_lost;
+        g_lost = 0;
+        snprintf(text, sizeof(text), "%lu log messages were lost because the log did not accept them", count);
+        deliver(LOG_WARNING, "warn", text, &lost);
     }
-    va_end(copy);
+    errno = saved_errno;
 }
 
 void lcs_log_info(const char *fmt, ...)

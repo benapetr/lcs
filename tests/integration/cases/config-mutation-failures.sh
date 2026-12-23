@@ -78,23 +78,20 @@ for attempt in {1..20}; do
     grep -Eq 'busy|not admitted' "$TEST_TMP/storage-result.json" || die 'storage-test submission rejected'
     sleep .2
 done
-(( result == 3 )) || die "uncertain storage failure did not stay unknown (exit $result)"
+(( result == 3 )) || die "a change which cannot be saved did not stay unknown (exit $result)"
 python3 - "$TEST_TMP/storage-result.json" <<'PY'
 import json,sys
 s=json.load(open(sys.argv[1])); assert s['result']=='unknown' and s['committed_revision'] is None and s['applied_revision'] is None,s
-assert 'configuration store' in s['reason'] and 'Retain state' in s['reason'] and 'restart' in s['reason'],s
+assert s['code']=='storage-unavailable' and 'running resources are not affected' in s['reason'],s
 PY
-result=0
-"$LCS" -s "$(node_socket node1)" --json --request-id failed-storage resource update vip1 priority=88 >"$TEST_TMP/storage-retry.json" || result=$?
-(( result == 3 )) || die 'unusable history permitted retry execution'
-# Fatal storage failure shuts the daemon down; a subsequent disconnected retry
-# can only retain its ID and unknown result, not invent a readable history.
-python3 - "$TEST_TMP/storage-retry.json" <<'PYTHON'
-import json,sys
-s=json.load(open(sys.argv[1])); assert s['request_id']=='failed-storage' and s['result']=='unknown',s
-PYTHON
-cmp "$state/agreement.json" "$TEST_TMP/agreement-before.json" || die 'failed reservation reached PREPARE or changed agreement'
-for node in node1 node2 node3; do stop_node "$node"; done
+cmp "$state/agreement.json" "$TEST_TMP/agreement-before.json" || die 'a change was agreed before it was reserved'
+# The daemon keeps running and repeats the write until the cause is repaired.
+kill -0 "${LCS_PIDS[0]}" || die 'a failed write stopped the daemon'
+wait_for_quorum node1
 rm "$state/requests.json"
 mv "$TEST_TMP/requests-before.json" "$state/requests.json"
-log 'failed-stop pending diagnostics, verified restart repair and uncertain storage recovery diagnostics passed'
+wait_until 10 'the repeated write' grep -Fq 'configuration storage works again' "$TEST_TMP/logs/node1.log"
+wait_until 10 'the repaired status' bash -c "! '$LCS' -s '$(node_socket node1)' config status | grep -Fq 'cannot be saved'"
+"$LCS" -s "$(node_socket node1)" resource update vip1 priority=89 >/dev/null || die 'changes do not work after the repair'
+for node in node1 node2 node3; do stop_node "$node"; done
+log 'failed-stop pending diagnostics, verified restart repair and storage repair without a restart passed'

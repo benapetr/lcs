@@ -322,6 +322,11 @@ static void cli_server_queue_resource_control(int epoll_fd, int slot_idx, uint16
     {
         code = LCS_DIAG_DEFINITIONS_FENCED;
         snprintf(message, sizeof(message), "cluster configuration reload is in progress");
+    } else if (resource_idx >= 0 && !local_cleanup && resource_config_is_fenced(resource_idx))
+    {
+        /* The request would be lost when the new definition replaces this one. */
+        code = LCS_DIAG_DEFINITIONS_FENCED;
+        snprintf(message, sizeof(message), "this resource is being changed");
     } else if (!cluster_has_quorum() && !local_cleanup)
     {
         code = LCS_DIAG_NO_QUORUM;
@@ -437,7 +442,12 @@ static void cli_server_queue_config_status(int epoll_fd, int slot_idx, uint32_t 
         return;
     }
     config_manager_diagnostics(&view);
-    if (*view.error)
+    if (!*view.error && config_manager_storage_stalled())
+    {
+        snprintf(view.error, sizeof(view.error), "configuration cannot be saved; changes wait, running resources are not affected");
+        lcs_diagnostic_set(&view.diagnostic, LCS_DIAG_STORAGE_UNAVAILABLE, NULL, NULL, NULL);
+    }
+    else if (*view.error)
         lcs_diagnostic_set(&view.diagnostic, view.phase == LCS_CONFIG_DIAG_FAILED ? LCS_DIAG_RECOVERY_REQUIRED :
             view.phase == LCS_CONFIG_DIAG_FROZEN ? LCS_DIAG_DEFINITIONS_FENCED : LCS_DIAG_APPLICATION_BLOCKED, NULL, NULL, NULL);
     if (*view.error)
@@ -623,6 +633,8 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
             cli_server_reason(&diagnostic, LCS_DIAG_RECOVERY_REQUIRED, error, sizeof(error), "submission not admitted; configuration recovery required: %.120s. Retain state, repair and restart",
                 *g_state.config_coordinator.error ? g_state.config_coordinator.error : status.error);
         }
+        else if (config_manager_storage_stalled())
+            cli_server_reason(&diagnostic, LCS_DIAG_STORAGE_UNAVAILABLE, error, sizeof(error), "an earlier configuration write has not finished");
         else if (!cli_server_definitions_enabled() || config_manager_applying() ||
             g_state.config_application_remapping || config_reload_in_progress())
         {
@@ -717,6 +729,7 @@ static int cli_server_mutation_poll(int epoll_fd, int slot_idx, uint64_t now)
      * closes this client's bounded application wait. */
     if (now < client->deadline_ms && !config_manager_failed() && !g_state.config_coordinator.failed) return 0;
     char reason[256]; lcs_diagnostic_t diagnostic; cli_server_explain_request(&view, reason, &diagnostic);
+    if (config_manager_storage_stalled()) lcs_diagnostic_set(&diagnostic, LCS_DIAG_STORAGE_UNAVAILABLE, NULL, NULL, NULL);
     return cli_server_mutation_result(epoll_fd, slot_idx, client->mutation_seq, client->mutation_id,
         view.state == LCS_CONFIG_REQUEST_COMMITTED ? LCS_CONFIG_MUTATION_PENDING : LCS_CONFIG_MUTATION_UNKNOWN, reason, &diagnostic);
 }
@@ -732,12 +745,16 @@ static int cli_server_process_frame(int epoll_fd, int slot_idx, const lcs_frame_
     {
         char name[LCS_NAME_MAX + 1];
         int result = lcs_decode_resource_req(payload, hdr->length, name, sizeof(name)) || config_manager_retry_cleanup(name);
-        cli_server_queue_simple_response(epoll_fd, slot_idx, LCS_MSG_RESOURCE_STOP_RESP, hdr->seq,
-            result ? -1 : 0, result ? LCS_DIAG_DEFINITIONS_FENCED : LCS_DIAG_OK,
-            result ? "no matching retryable cleanup request" : "startup cleanup retry requested");
-        client->close_after_flush = true; return 0;
+        if (!result || config_manager_recovering() || config_manager_placement_paused())
+        {
+            cli_server_queue_simple_response(epoll_fd, slot_idx, LCS_MSG_RESOURCE_STOP_RESP, hdr->seq,
+                result ? -1 : 0, result ? LCS_DIAG_DEFINITIONS_FENCED : LCS_DIAG_OK,
+                result ? "no matching retryable cleanup request" : "startup cleanup retry requested");
+            client->close_after_flush = true; return 0;
+        }
     }
-    if ((g_state.config_runtime.requires_recovery || config_manager_applying() ||
+    /* A change which waits, perhaps for storage, must not stop ordinary operation. */
+    if ((g_state.config_runtime.requires_recovery || config_manager_placement_paused() ||
          (g_state.resource_generation_enabled && g_state.config_application_remapping)) &&
         hdr->type != LCS_MSG_STATUS_REQ && hdr->type != LCS_MSG_CONFIG_STATUS_REQ && hdr->type != LCS_MSG_CONFIG_EXPORT_REQ &&
         hdr->type != LCS_MSG_CONFIG_REQUEST_STATUS_REQ && hdr->type != LCS_MSG_CLUSTER_INIT_REQ)

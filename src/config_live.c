@@ -50,6 +50,7 @@ static int bind_attempt(lcs_config_live_t *live, const lcs_config_reconcile_view
     }
     live->bound = true; live->installed = live->synchronizing = false;
     live->attempt = view->attempt; live->revision = view->value->revision;
+    live->old_revision = g_state.config_runtime.application.applied.revision;
     memcpy(live->digest, view->value->digest, sizeof(live->digest));
     g_state.config_application_fenced = true;
     g_state.config_application_remapping = false;
@@ -112,7 +113,7 @@ static int drain(void *context, const lcs_config_reconcile_view_t *view, char *e
 {
     lcs_config_live_t *live = context;
     if (bind_attempt(live, view, err, length) ||
-        !definitions_equal(&g_state.cfg, view->old_config, g_state.config_runtime.application.applied.revision))
+        !definitions_equal(&g_state.cfg, view->old_config, live->old_revision))
         return -1;
     bool pending = false;
     for (size_t i = 0; i < view->old_config->resource_count; i++)
@@ -202,6 +203,16 @@ static int owners(void *context, const lcs_config_reconcile_view_t *view, char *
     lcs_config_live_t *live = context;
     if (bind_attempt(live, view, err, length))
         return -1;
+    if (g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_FULL)
+    {
+        if (!live->stops) return 1;
+        /* Stay in the old generation, and in its majority, until a full member
+         * is ready. A waiting change must not stop unrelated resources. Nothing
+         * runs here, and full members wait for a host which becomes a member. */
+        lcs_config_stops_claim(live->stops, view->value->revision);
+        return lcs_config_stops_check(live->stops, &g_state.cfg, view->target, (size_t)g_state.self_index,
+            view->value->revision, lcs_now_ms(), &live->verified, err, length) ? 1 : 0;
+    }
     int drained = drain(context, view, err, length);
     if (drained != 1)
         return drained;
@@ -219,23 +230,11 @@ static int install(void *context, const lcs_config_reconcile_view_t *view, char 
     if (projected != 1) return projected;
     if (live->installed)
         return definitions_equal(&g_state.cfg, view->target, view->value->revision) ? 1 : -1;
-    if (g_state.cfg.nodes[g_state.self_index].role == LCS_NODE_FULL)
-    {
-        /* Collection may have completed before a disconnect or cleanup fault.
-         * Recheck the owner provider at the final pre-install boundary. */
-        int safe = owners(context, view, err, length);
-        if (safe != 1)
-            return safe;
-    }
-    else if (live->stops)
-    {
-        /* Stay in the old generation, and in its majority, until a full member
-         * is ready. A waiting change must not stop unrelated resources. Nothing
-         * runs here, and full members wait for a host which becomes a member. */
-        lcs_config_stops_claim(live->stops, view->value->revision);
-        if (!lcs_config_stops_check(live->stops, &g_state.cfg, view->target, (size_t)g_state.self_index,
-            view->value->revision, lcs_now_ms(), &live->verified, err, length)) return 0;
-    }
+    /* Collection may have completed before a disconnect or cleanup fault.
+     * Recheck the owner provider at the final pre-install boundary. */
+    int safe = owners(context, view, err, length);
+    if (safe != 1)
+        return safe;
     if (live->stops)
     {
         /* Tell peers before closing sessions, so that they can follow at once. */
@@ -299,7 +298,7 @@ static int install(void *context, const lcs_config_reconcile_view_t *view, char 
     peer_adopt_hosts(live->epoll_fd, view->old_config);
     g_state.config_application_drain_mask = fence;
     if (live->stops)
-        peer_hold_new_resources(g_state.config_runtime.application.applied.revision, view->plan->drain, live->verified);
+        peer_hold_new_resources(live->old_revision, view->plan->drain, live->verified);
     g_state.config_reload.active_generation++;
     g_state.next_placement_ms = lcs_now_ms() + 500u;
     live->installed = true;

@@ -17,6 +17,9 @@ bool config_manager_recovering(void);
 /* Live transitions keep backend progress running while placement/CLI edits pause. */
 bool config_manager_applying(void);
 bool config_manager_failed(void);
+/* A write takes unusually long. Only configuration changes depend on it. */
+#define LCS_CONFIG_WRITER_STALL_MS 5000u
+bool config_manager_storage_stalled(void);
 /* The resource table shows everything which may run here. After a restart it does
  * so only once the previous daemon's resources are verified to be stopped. */
 bool config_manager_may_leave(void);

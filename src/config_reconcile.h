@@ -11,8 +11,8 @@ typedef enum
     LCS_CONFIG_RECONCILE_QUIESCE,
     LCS_CONFIG_RECONCILE_DRAIN,
     LCS_CONFIG_RECONCILE_OWNERS,
-    LCS_CONFIG_RECONCILE_INSTALL,
-    LCS_CONFIG_RECONCILE_FINISH,
+    LCS_CONFIG_RECONCILE_FINISH,  /* Recorded before it happens: storage must not */
+    LCS_CONFIG_RECONCILE_INSTALL, /* keep a member between two generations. */
     LCS_CONFIG_RECONCILE_ADMIT,
     LCS_CONFIG_RECONCILE_DONE,
     LCS_CONFIG_RECONCILE_BLOCKED,
@@ -43,7 +43,8 @@ typedef int (*lcs_config_reconcile_step_t)(void *context, const lcs_config_recon
  * applied state and generation/restart/lease admission. A completed step must
  * keep its guarantees until admission or shutdown; no timeouts imply success.
  * Callbacks must not reenter/mutate agreement, catalog, coordinator or reconciler.
- * Quorum-only members skip quiesce/drain/owners, but still install/admit metadata.
+ * Quorum-only members skip quiesce/drain. Their owners step, if any, waits until
+ * they may follow the full members.
  * All required callbacks must be supplied; no permissive production defaults. */
 typedef struct
 {

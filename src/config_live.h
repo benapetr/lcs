@@ -20,6 +20,7 @@ typedef struct
     bool bound, installed, synchronizing;
     bool managed_projection;
     lcs_config_projection_t projection;
+    uint64_t old_revision; /* Applied when this attempt began. */
     lcs_config_stops_t *stops; /* Production old-owner evidence; see config_stops.h. */
     bool verified;
 } lcs_config_live_t;

@@ -69,6 +69,8 @@ static int write_all(int fd, const void *data, size_t length)
     return 0;
 }
 
+bool lcs_config_agreement_worker_persistent;
+
 static int compare_fd(const void *a, const void *b)
 {
     int left = *(const int *)a, right = *(const int *)b;
@@ -104,6 +106,8 @@ static _Noreturn void execute_child(lcs_config_agreement_t *agreement,
     signal(SIGPIPE, SIG_DFL);
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent)
         _exit(1);
+    /* A projection is only a copy; its failure is reported and repaired by the daemon. */
+    lcs_config_store_persistent = lcs_config_agreement_worker_persistent && !(job && job->action == LCS_CONFIG_PROJECTION);
     worker_result_t result = {0};
     if (barrier_runtime)
     {

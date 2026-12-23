@@ -63,6 +63,8 @@ typedef struct
     lcs_config_barrier_t barrier_candidate; /* Unpublished until successful child exit. */
 } lcs_config_agreement_worker_t;
 
+/* Set by the daemon: workers repeat failing writes instead of reporting them. */
+extern bool lcs_config_agreement_worker_persistent;
 void lcs_config_agreement_worker_init(lcs_config_agreement_worker_t *worker);
 /* Same serialized writer as agreement/catalog jobs. Returns 1 while this worker
  * or an INI refresh is busy, -1 for preflight failure, 0 for started. Call ONLY

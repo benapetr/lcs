@@ -235,6 +235,7 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_IN_CLUSTER: return "this host already belongs to a cluster";
         case LCS_DIAG_CLUSTER_INIT_FAILED: return "the cluster could not be created";
         case LCS_DIAG_JOIN_FAILED: return "the host could not join";
+        case LCS_DIAG_STORAGE_UNAVAILABLE: return "configuration cannot be saved on this host, so changes wait; running resources are not affected. Check the disk and the daemon log";
         case LCS_DIAG_ONE_HOST: return "the cluster has quorum; remove one host at a time";
         default: return "unrecognized server error code; inspect daemon logs";
     }
@@ -1211,7 +1212,7 @@ static int cmd_config_status(const char *socket_path, bool json_output)
                 (unsigned long long)view.applied_revision, view.applied_digest);
             if (view.pending_revision) printf("Pending: %llu %s\n", (unsigned long long)view.pending_revision, view.pending_digest);
             else printf("Pending: none\n");
-            if (*view.error) printf("Recovery error: %s\n", view.error);
+            if (*view.error) printf("%s: %s\n", view.diagnostic.code == LCS_DIAG_STORAGE_UNAVAILABLE ? "Storage problem" : "Recovery error", view.error);
         }
         printf("Dynamic definition commands: %s\n", view.dynamic_commands ? "enabled" : "unavailable");
         printf("Prepared snapshots: %u/%u; matching local snapshot: %u/%u\n", prepared, view.count, matching, view.count);
@@ -1483,8 +1484,8 @@ static int submit_once(const char *socket_path, const lcs_config_mutation_t *req
 
 /* Returns -1 when the request does not fit. Otherwise response holds the
  * outcome, which stays unknown when the connection breaks. Members exchange
- * their state regularly; a request which arrives then is refused without any
- * effect, so repeat it for a moment. */
+ * their state regularly, and apply a change at slightly different times. A
+ * request which arrives then is refused without any effect; repeat it briefly. */
 int cli_submit(const char *socket_path, const lcs_config_mutation_t *request, const char *import_document,
                size_t import_length, lcs_config_mutation_result_t *response)
 {
@@ -1492,7 +1493,8 @@ int cli_submit(const char *socket_path, const lcs_config_mutation_t *request, co
     {
         int result = submit_once(socket_path, request, import_document, import_length, response);
         if (result || response->result != LCS_CONFIG_MUTATION_REJECTED || lcs_now_ms() >= deadline ||
-            (response->diagnostic.code != LCS_DIAG_COORDINATOR_BUSY && response->diagnostic.code != LCS_DIAG_PROPOSAL_NOT_ADMITTED))
+            (response->diagnostic.code != LCS_DIAG_COORDINATOR_BUSY && response->diagnostic.code != LCS_DIAG_PROPOSAL_NOT_ADMITTED &&
+             response->diagnostic.code != LCS_DIAG_DEFINITIONS_FENCED))
             return result;
     }
 }

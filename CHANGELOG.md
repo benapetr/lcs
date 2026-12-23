@@ -2,6 +2,7 @@
 
 ## v1.2.0
 
+- Broken or stalled storage no longer stops running hosts. Configuration changes wait until it works again; leases, moves and failover continue. The daemon also no longer waits for a stalled log.
 - The number of configuration changes is not limited. Each host remembers the latest 128 for retries and status queries.
 
 - Clusters no longer have to be described in the configuration file. With only `name` and optionally `secret` configured, `lcs cluster init` creates a cluster and `lcs host add/list/remove` manage its hosts at runtime, without interrupting running resources. Existing `[node]` sections are imported once after an upgrade.

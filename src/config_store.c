@@ -165,15 +165,8 @@ fail:
     return -1;
 }
 
-int lcs_config_store_write(lcs_config_store_t *store, const char *name,
-                           const void *data, size_t length,
-                           char *err, size_t err_len)
+static int write_once(lcs_config_store_t *store, const char *name, const void *data, size_t length, char *err, size_t err_len)
 {
-    if (!valid_name(name) || (!data && length))
-    {
-        errno = EINVAL;
-        return error(err, err_len, "invalid write parameters");
-    }
     /* Exclusive directory locking serializes writers. A leftover temporary
      * file is never interpreted as a committed record after a crash. */
     char temporary[NAME_MAX + 1];
@@ -233,4 +226,27 @@ fail:
         close(fd);
     unlinkat(store->directory_fd, temporary, 0);
     return -1;
+}
+
+bool lcs_config_store_persistent;
+void (*lcs_config_store_report)(const char *name, const char *problem);
+
+int lcs_config_store_write(lcs_config_store_t *store, const char *name,
+                           const void *data, size_t length,
+                           char *err, size_t err_len)
+{
+    if (!valid_name(name) || (!data && length))
+    {
+        errno = EINVAL;
+        return error(err, err_len, "invalid write parameters");
+    }
+    for (unsigned failures = 0;; failures++)
+    {
+        int result = write_once(store, name, data, length, err, err_len);
+        if (!result && failures && lcs_config_store_report) lcs_config_store_report(name, NULL);
+        if (!result || !lcs_config_store_persistent) return result;
+        /* Repeat the report about every five minutes. */
+        if (failures % 300 == 0 && lcs_config_store_report) lcs_config_store_report(name, strerror(errno));
+        sleep(1);
+    }
 }

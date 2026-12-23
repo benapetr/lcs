@@ -177,7 +177,7 @@ static void move_fail_immediate_cli_server(int epoll_fd, int cli_server_slot, ui
 
 static int move_validate_request(const void *payload, uint32_t len, int *resource_idx, int *target_idx, char *message, size_t message_len)
 {
-    if (g_state.config_application_fenced)
+    if (g_state.config_application_remapping)
     {
         snprintf(message, message_len, "cluster resource definitions are being reconciled; moves are temporarily fenced");
         return -LCS_DIAG_DEFINITIONS_FENCED;
@@ -195,6 +195,11 @@ static int move_validate_request(const void *payload, uint32_t len, int *resourc
     {
         snprintf(message, message_len, "unknown VIP or target node");
         return *resource_idx < 0 ? -LCS_DIAG_UNKNOWN_RESOURCE : -LCS_DIAG_UNKNOWN_NODE;
+    }
+    if (resource_config_is_fenced(*resource_idx))
+    {
+        snprintf(message, message_len, "this resource is being changed");
+        return -LCS_DIAG_DEFINITIONS_FENCED;
     }
     if (!cluster_has_quorum())
     {

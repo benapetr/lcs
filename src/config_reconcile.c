@@ -88,7 +88,8 @@ static int capture(lcs_config_reconcile_t *reconcile)
     }
     reconcile->attempt++;
     reconcile->completion = 0;
-    reconcile->phase = reconcile->quorum_only ? LCS_CONFIG_RECONCILE_INSTALL : LCS_CONFIG_RECONCILE_QUIESCE;
+    reconcile->phase = !reconcile->quorum_only ? LCS_CONFIG_RECONCILE_QUIESCE :
+        reconcile->ops.owners ? LCS_CONFIG_RECONCILE_OWNERS : LCS_CONFIG_RECONCILE_FINISH;
     return 0;
 }
 
@@ -106,8 +107,8 @@ static int catalog_job(lcs_config_reconcile_t *reconcile, bool finish)
             return capture(reconcile);
         if (coordinator->runtime->application.pending.document ||
             !lcs_config_value_equal(&reconcile->value, &coordinator->runtime->application.applied))
-            return recovery(reconcile, "applied catalog differs from installed target; recovery required");
-        reconcile->phase = LCS_CONFIG_RECONCILE_ADMIT;
+            return recovery(reconcile, "applied catalog differs from reconciled target; recovery required");
+        reconcile->phase = LCS_CONFIG_RECONCILE_INSTALL;
         return 0;
     }
     if (coordinator->phase != LCS_CONFIG_COORD_READY || coordinator->storage.pid > 0)
@@ -146,8 +147,9 @@ int lcs_config_reconcile_process(lcs_config_reconcile_t *reconcile)
     if (reconcile->phase == LCS_CONFIG_RECONCILE_ADMIT &&
         (coordinator->phase != LCS_CONFIG_COORD_READY || coordinator->storage.pid > 0))
         return 0;
-    if (reconcile->phase != LCS_CONFIG_RECONCILE_ADMIT &&
-        !lcs_config_value_equal(&application->pending, &reconcile->value))
+    if (reconcile->phase < LCS_CONFIG_RECONCILE_FINISH ? !lcs_config_value_equal(&application->pending, &reconcile->value) :
+        reconcile->phase == LCS_CONFIG_RECONCILE_INSTALL && (application->pending.document ||
+            !lcs_config_value_equal(&application->applied, &reconcile->value)))
         return recovery(reconcile, "pending cleanup target changed during reconciliation; recovery required");
     if (reconcile->phase == LCS_CONFIG_RECONCILE_ADMIT &&
         !lcs_config_value_equal(&application->applied, &coordinator->runtime->agreement.committed))

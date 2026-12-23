@@ -1,13 +1,9 @@
 # Dynamic distributed resource configuration migration plan
 
-Status: functional integration is implemented; the next phase is runtime
-availability under storage failure, before history-retention work and the wider
-fault matrix. The functional checklist was reconciled through implementation commit
-`6f4db5c` in `304cb2f`; the storage-isolation requirement below supersedes the earlier
-ordering of remaining priorities. Checked items describe implemented work, existing
-test coverage, or an explicitly agreed contract; unchecked items describe remaining
-implementation, policy or validation work.
-They do not imply that the feature is ready for release.
+Status: functional integration is implemented, and running clusters tolerate storage
+failure. Checked items describe implemented work, existing test coverage, or an
+explicitly agreed contract; unchecked items describe remaining implementation, policy
+or validation work. They do not imply that the feature is ready for release.
 
 Automatic INI-to-JSON activation, runtime resource/group commands, durable majority
 agreement, live application and supported restart/catch-up recovery are implemented.
@@ -16,13 +12,10 @@ migration and has matching definitions and healthy startup recovery. Activation
 then temporarily drains old resources before admitting the dynamic generation.
 See [resource-json.md](resource-json.md) for current behavior.
 
-The immediate priority is proving and enforcing that storage stalls cannot stop
-ordinary operation of the already-loaded cluster. Background persistence workers
-are implemented, but their existence alone does not establish this guarantee.
-After that phase, address history-capacity/retention, retained-INI/static-setting
-semantics, operator backup/recovery/rollback procedures and package lifecycle
-policy, then expand the partition/crash/storage-failure matrices. Lost-history
-transfer remains an implementation gap; unsupported recovery must fail closed.
+The remaining priorities are retained-INI/static-setting semantics, operator
+backup/recovery/rollback procedures and package lifecycle policy, then wider
+partition/crash matrices. Lost-history transfer remains an implementation gap;
+unsupported recovery must fail closed.
 
 The goal is to create, modify, and delete resources and groups through `lcs`
 while the cluster runs. The daemon distributes and persists their JSON
@@ -83,9 +76,8 @@ or require every member to remain online for subsequent majority-based edits.
 Activation and configuration synchronization must complete locally before a node
 can serve dynamic mutations or participate under the new configuration rules.
 
-## Next phase: runtime availability under storage failure
+## Runtime availability under storage failure
 
-This phase takes precedence over the remaining numbered implementation items.
 The cluster may depend on storage to load/recover configuration at startup and to
 persist changes to resource definitions or static cluster configuration. Once a
 valid configuration is loaded and admitted, network-storage I/O may stall for tens
@@ -114,75 +106,32 @@ conflicting ownership, unverified backend cleanup or invalid configuration proof
 still requires the appropriate safety fences. A storage delay/error alone is not
 proof of a network partition or loss of operational quorum.
 
-### Ordered implementation and acceptance steps
+Storage may therefore delay or refuse configuration changes for as long as it is
+broken. It must not make running hosts disconnect, fence themselves, exit, or lose
+resources.
 
-- [x] Agree on the architectural boundary above: storage may block persistent
-  configuration changes and startup recovery, but cannot be a dependency for
-  ordinary operation of the healthy, already-loaded cluster.
-- [ ] Audit the active event-loop and runtime paths before changing behavior.
-  Trace heartbeat/membership, operational quorum, leases, moves, configuration
-  writer failure/timeout, projection/outcome publication, logging and shutdown.
-  Classify storage operations and every transition to global/resource-specific
-  fences; distinguish actual proof loss from persistence unavailability.
-  Record which checks protect definitions being changed versus the already-valid
-  applied generation. Do not label existing behavior compliant without evidence.
-- [ ] Build test-only storage fault injection with explicit reached/release
-  synchronization. Pause selected read/write/fsync/rename/directory-sync workers
-  for 30 and 60 seconds, and inject errors separately. Cover existing storage
-  children and writer queues without sleeping in the production event loop or
-  making the whole test host unavailable. Artificial delays are test machinery,
-  not a normal daemon feature or deployment setting.
-- [ ] Establish baseline regressions under an unchanged admitted configuration:
-  storage unavailable, sustained heartbeats/lease renewals, CLI responsiveness,
-  an explicit existing-VIP move, and owner failure followed by takeover using
-  the surviving network quorum. Test loss/stall of storage on one node and on
-  all running nodes. Keep CPU, memory, network and built-in VIP backend available
-  so these tests isolate configuration-storage dependence.
-- [ ] Add in-flight configuration-change regressions with at least one unrelated
-  running VIP. Pause/fail reservation, agreement, catalog, projection and final
-  request-outcome writes at distinct boundaries. The new definition operation
-  may be pending/rejected/unknown as appropriate; unrelated VIP renewal, move
-  and failover must continue. Preserve the exact safety obligations for changed
-  backends and never report unpersisted changes as durably successful.
-- [ ] Separate configuration-writer failure/busy state from operational admission,
-  quorum and lease/move eligibility for the healthy applied generation. Replace
-  unnecessary global fences with the required transition-specific holds, and
-  keep runtime scheduling active while persistence is pending or unavailable.
-  Audit request-status/outcome bookkeeping too: failure to persist a client
-  receipt alone must not revoke an otherwise valid running configuration.
-- [ ] Isolate incidental blocking storage paths, particularly synchronous stderr
-  and syslog output. Define bounded, nonblocking/best-effort logging behavior under
-  backpressure; test a blocked sink independently of configuration writers.
-  Configuration durability must not depend on a log line being written.
-- [ ] Handle long-lived/stuck workers without blocking the event loop on reaping,
-  spawning competing writers, thawing uncertain configuration or replaying late
-  results against a newer attempt. Verify release/late completion after the stall,
-  continued operation during the stall, and safe retry/recovery afterward.
-- [ ] Measure heartbeat/renewal gaps and record operational quorum/owner timelines
-  during the injected stalls; a final healthy status alone is insufficient.
-  Assert no lease expiry, false peer loss or resource loss caused by storage
-  waits. During deliberate owner failure, allow only the expected failure-detection
-  and lease-expiry interval before takeover; check for duplicate VIP ownership.
-- [ ] Document the proven availability contract and any remaining dependencies,
-  update the implementation evidence, and complete the targeted regressions before
-  returning to history retention and the broader release-testing matrix.
+- [x] Agree on the boundary above.
+- [x] Keep storage out of ordinary operation. Heartbeats, leases, epochs, moves and
+  failover use memory only.
+- [x] Treat a failing write like a slow one: the storage worker repeats the same
+  write until it succeeds. Nothing is acknowledged to other members before that, the
+  outcome never becomes uncertain, and no recovery or restart is needed.
+- [x] Never wait for storage between two generations. The switch is recorded before
+  it is made; after a crash the previous definitions are still in the clean-up
+  history. Completed changes do not wait for their entry in the request history.
+- [x] While a change waits, only the resources it changes are fenced. Moves, start,
+  stop and failover of all others continue.
+- [x] Report it: `config status`, refused changes and the log say that the
+  configuration cannot be saved.
+- [x] Never wait for the log. Messages which stderr or syslog does not accept at once
+  are dropped and counted.
+- [x] Test failing and hanging writes on one host, on the owner and on all hosts,
+  during changes, moves and an owner's death (`storage-outage.sh`), and a log which
+  nobody reads (`log-stall.sh`).
 
-### Current audit leads, not completed fixes
-
-- [scheduler.c](../src/scheduler.c) continues ordinary runtime work during many
-  background jobs, but skips it while the configuration manager is recovering or
-  failed; inspect whether persistence-only failures can take those paths.
-- [config_manager.c](../src/config_manager.c) has a global failure path that clears
-  operational voting/admission, and application/outcome work depends on the shared
-  writer. Distinguish configuration safety failures from writer unavailability.
-- [cluster.c](../src/cluster.c) gates operational quorum/voting on configuration
-  remapping/admission flags; audit the provenance and lifetime of those flags.
-- [log.c](../src/log.c) calls stderr stdio and syslog synchronously. The current
-  child-based configuration writer does not isolate these logging calls.
-
-These are audit entry points, not a claim that every storage error currently
-stops VIPs. Existing asynchronous I/O and crash-boundary tests do not establish
-30–60-second storage-stall survival for heartbeats, operational quorum and moves.
+Known limits: starting a daemon and finishing a conversion from INI need working
+storage. Hook scripts and the `ip` VIP backend are programs on disk. If the disk which
+holds the daemon itself disappears, parts of it not in memory cannot be loaded.
 
 ## 1. Specify the contract before implementation
 
@@ -254,11 +203,9 @@ durable distributed configuration protocol.
 - [x] Integrate durable request reservations, learned-decision facts, originating
   client descriptors and local admitted/applied receipts with the transaction
   manager and public request-status/mutation results.
-- [ ] After runtime/storage isolation, define and implement safe request-history
-  retention/compaction or an explicit supported exhaustion policy. The current journal retains at most 128 identities
-  and refuses new IDs without eviction; retries remain readable/idempotent.
-  Capacity handling must preserve promises, accepted values, uncertain outcomes,
-  cleanup obligations and immutable retry identities.
+- [x] Limit the request history without limiting changes: it keeps the latest 128
+  entries and forgets the oldest finished one for each new one. It only serves
+  retries and status queries; agreement and clean-up do not depend on it.
 - [ ] Publish a consistent backup/restore and lost-state recovery procedure for
   agreement, application, activation, readiness and request history together.
 - [x] Add an explicit local request-fact journal core: bind member/membership,

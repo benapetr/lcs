@@ -388,8 +388,20 @@ static bool open_daemon_log(const daemon_options_t *opts)
 
 static bool g_first_start;
 
+/* Called in a storage worker. */
+static void report_storage(const char *name, const char *problem)
+{
+    if (problem)
+        lcs_log_error("cannot save %s: %s; configuration changes wait until storage works, running resources are not affected",
+                      name, problem);
+    else
+        lcs_log_info("configuration storage works again; saved %s", name);
+}
+
 static void initialize_daemon_state(void)
 {
+    lcs_config_agreement_worker_persistent = true;
+    lcs_config_store_report = report_storage;
     g_state.config_initialization_auto_resume = true;
     g_state.config_activation_auto_resume = true;
     lcs_vip_set_backend(g_state.cfg.vip_backend);

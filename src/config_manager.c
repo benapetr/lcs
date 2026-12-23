@@ -21,6 +21,8 @@ static struct
     lcs_config_reconcile_t application;
     lcs_config_live_t application_live;
     bool application_initialized, applying;
+    bool receipt_due; /* A completed change still has to be noted in the history. */
+    pid_t writer; uint64_t writer_since_ms;
     bool enabled, started, active, failed, stopping;
     lcs_config_recovery_phase_t logged_phase;
     lcs_config_reconcile_phase_t logged_application_phase;
@@ -83,14 +85,17 @@ bool config_manager_applying(void)
     return manager.enabled && manager.active && (manager.applying || runtime->application.pending.document ||
         !lcs_config_value_equal(&runtime->application.applied, &runtime->agreement.committed));
 }
-/* While a change waits for old owners, the old generation still runs. Keep
- * failing its unaffected resources over; fenced ones cannot be acquired. */
+/* While a change waits for storage or for old owners, the old generation still
+ * runs, with moves and failover. Resources being changed are fenced one by one. */
 bool config_manager_placement_paused(void)
 {
     lcs_config_reconcile_phase_t phase = manager.application.phase == LCS_CONFIG_RECONCILE_BLOCKED ?
         manager.application.blocked_phase : manager.application.phase;
-    return config_manager_applying() && (!manager.applying || g_state.config_application_remapping ||
-        phase < LCS_CONFIG_RECONCILE_DRAIN || phase > LCS_CONFIG_RECONCILE_INSTALL);
+    return manager.applying && (g_state.config_application_remapping || phase > LCS_CONFIG_RECONCILE_INSTALL);
+}
+bool config_manager_storage_stalled(void)
+{
+    return manager.writer > 0 && lcs_now_ms() - manager.writer_since_ms >= LCS_CONFIG_WRITER_STALL_MS;
 }
 bool config_manager_failed(void) { return manager.failed; }
 bool config_manager_may_leave(void)
@@ -176,6 +181,10 @@ static int record_admission(bool live_application)
         { fail("cannot durably record admitted request; retain decision and recover"); return -1; }
         manager.outcome_completion = 0; return 1;
     }
+    /* Another decision arrived while the writer was busy. The history then keeps
+     * this change as committed, without the note that it also ran here. */
+    if (!coordinator->storage.pid && !lcs_config_value_equal(&g_state.config_runtime.application.applied,
+        &g_state.config_runtime.agreement.committed)) return 1;
     lcs_config_request_admission_t receipt;
     int proof = live_application ? lcs_config_reconcile_admission_receipt(&manager.application, &receipt) :
         lcs_config_recovery_live_admission_receipt(&manager.live, &receipt);
@@ -201,6 +210,11 @@ static void process_application(uint64_t now)
     lcs_config_coordinator_t *coordinator = &g_state.config_coordinator;
     if (coordinator->failed || coordinator->closing)
     { fail(*coordinator->error ? coordinator->error : "live configuration coordinator lost eligibility"); return; }
+    if (manager.receipt_due)
+    {
+        if (record_admission(true) != 1) return;
+        manager.receipt_due = false;
+    }
     if (!manager.applying)
     {
         if (!config_manager_applying() && manager.verify_ms && now >= manager.verify_ms)
@@ -237,8 +251,8 @@ static void process_application(uint64_t now)
     }
     else if (manager.application.phase == LCS_CONFIG_RECONCILE_DONE)
     {
-        if (record_admission(true) != 1) return;
         manager.applying = false;
+        manager.receipt_due = true;
         schedule_verification();
         lcs_log_info("distributed resource application admitted revision=%llu; normal lease placement enabled",
             (unsigned long long)g_state.config_runtime.application.applied.revision);
@@ -306,6 +320,8 @@ void config_manager_process(int epoll_fd)
     attach_activation(epoll_fd);
     if (!manager.enabled || manager.failed || manager.stopping) return;
     lcs_config_runtime_t *runtime = &g_state.config_runtime;
+    pid_t writer = g_state.config_coordinator.storage.pid;
+    if (writer != manager.writer) { manager.writer = writer; manager.writer_since_ms = lcs_now_ms(); }
     if (manager.active)
     {
         process_application(lcs_now_ms());

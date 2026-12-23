@@ -106,8 +106,10 @@ static int step(void *context, const lcs_config_reconcile_view_t *view, char *er
     }
     else
     {
-        assert(lcs_config_value_equal(&runtime.application.pending, view->value));
-        assert(runtime.application.applied.revision < view->value->revision);
+        /* The switch is recorded before it is made, never the other way round. */
+        bool recorded = reconcile.phase == LCS_CONFIG_RECONCILE_INSTALL;
+        assert(lcs_config_value_equal(recorded ? &runtime.application.applied : &runtime.application.pending, view->value));
+        assert(recorded ? !runtime.application.pending.document : runtime.application.applied.revision < view->value->revision);
         if (reconcile.phase == LCS_CONFIG_RECONCILE_DRAIN && fail_drain)
         {
             snprintf(err, err_len, "backend stop failed; confirmed cleanup/fencing required");
@@ -383,13 +385,13 @@ static void test_uncertain_writes_and_shutdown(void)
     forbid_io = true;
     assert(!lcs_config_reconcile_start(&reconcile));
     until(LCS_CONFIG_RECONCILE_FINISH);
-    assert(installed == 1 && !admitted);
+    assert(!installed && !admitted);
     fail_sync = 2;
     assert(!tick()); fail_sync = 0;
     for (unsigned i = 0; i < 5000 && reconcile.phase != LCS_CONFIG_RECONCILE_RECOVERY; i++)
         tick();
     assert(reconcile.phase == LCS_CONFIG_RECONCILE_RECOVERY && coordinator.failed);
-    assert(runtime.application.applied.revision == 0 && runtime.application.pending.revision == 1 && !admitted);
+    assert(runtime.application.applied.revision == 0 && runtime.application.pending.revision == 1 && !installed && !admitted);
     assert(lcs_config_reconcile_retry(&reconcile) < 0);
     lcs_config_value_clear(&first); cleanup();
 
@@ -579,13 +581,15 @@ static void test_live_drain_and_incarnation_remap(void)
     invalid_owner_result = false; owners_ready = true;
     assert(!lcs_config_reconcile_retry(&reconcile));
     until(LCS_CONFIG_RECONCILE_FINISH);
+    /* However long this write takes, unaffected resources stay in operation. */
+    assert(!live.installed && !generation_cancellations && !g_state.config_application_remapping && !resource_config_is_fenced(2));
+    until(LCS_CONFIG_RECONCILE_ADMIT);
     assert(live.installed && generation_cancellations == 3 && g_state.cfg.resource_count == 4);
     assert(!memcmp(&kept, &g_state.resources[3], sizeof(kept)) && !memcmp(&grant, &g_state.lease_grants[3], sizeof(grant)));
     assert(g_state.resources[0].owner_node == -1 && !g_state.resources[0].epoch && !g_state.lease_grants[0].promised_epoch);
     assert(g_state.resources[1].owner_node == -1 && !g_state.resources[1].epoch && !g_state.lease_grants[1].promised_epoch);
     assert(g_state.resources[2].epoch == 11 && g_state.lease_grants[2].promised_epoch == 51);
     assert(g_state.config_application_drain_mask == 7 && g_state.config_application_remapping);
-    until(LCS_CONFIG_RECONCILE_ADMIT);
     live_synchronized(); /* Even apparently fresh cached flags must be discarded first. */
     assert(!tick() && g_state.resource_generation_admitted && !g_state.config_application_remapping);
     assert(!g_state.peers[1].initial_sync_complete && !g_state.voting_ready);
@@ -914,7 +918,7 @@ static void test_live_projection_at_install(bool quorum_only)
     live_mode = true; forbid_io = true;
     assert(!lcs_config_reconcile_start(&reconcile)); until(LCS_CONFIG_RECONCILE_INSTALL);
     /* Seed the old projection even on a quorum-only member, whose INSTALL is
-     * its first projection callback. Then learn a successor while still pending 1. */
+     * its first projection callback. Then learn a successor before installing 1. */
     (void)lcs_config_projection_step(&live.projection, &first, error, sizeof(error));
     projection_wait();
     assert(lcs_config_projection_step(&live.projection, &first, error, sizeof(error)) == 1);
@@ -922,22 +926,22 @@ static void test_live_projection_at_install(bool quorum_only)
     strcpy(checkpoint.parent_digest, first.digest);
     assert(!lcs_config_coordinator_start_checkpoint(&coordinator, &checkpoint, error, sizeof(error)));
     projection_wait();
-    assert(runtime.agreement.committed.revision == 2 && runtime.application.pending.revision == 1);
+    assert(runtime.agreement.committed.revision == 2 && runtime.application.applied.revision == 1);
     assert(!unlinkat(bootstrap.snapshots.directory_fd, "resources.json", 0));
     assert(!symlinkat("../agreement.json", bootstrap.snapshots.directory_fd, "resources.json"));
     assert(!tick() && !live.installed && coordinator.storage.pid > 0);
     projection_wait();
     assert(tick() < 0 && reconcile.phase == LCS_CONFIG_RECONCILE_BLOCKED && !live.installed);
-    assert(!generation_cancellations && runtime.application.applied.revision == 0 && !coordinator.failed);
+    assert(!generation_cancellations && !g_state.config_application_remapping && !coordinator.failed);
     assert(!unlinkat(bootstrap.snapshots.directory_fd, "resources.json", 0));
-    assert(!lcs_config_reconcile_retry(&reconcile)); until(LCS_CONFIG_RECONCILE_FINISH);
+    assert(!lcs_config_reconcile_retry(&reconcile)); until(LCS_CONFIG_RECONCILE_ADMIT);
     projection_matches(&bootstrap, &second);
-    assert(live.installed && generation_cancellations == 3 && runtime.application.pending.revision == 1);
+    assert(live.installed && generation_cancellations == 3 && runtime.application.applied.revision == 1);
     /* An exact install retry rechecks publication but does not close/remap twice. */
     lcs_config_reconcile_view_t view = {.old_config = &reconcile.configs[0], .target = &reconcile.configs[1],
         .plan = &reconcile.plan, .value = &reconcile.value, .attempt = reconcile.attempt};
     assert(lcs_config_live_ops()->install(&live, &view, error, sizeof(error)) == 1 && generation_cancellations == 3);
-    until(LCS_CONFIG_RECONCILE_ADMIT); until(LCS_CONFIG_RECONCILE_BEGIN);
+    until(LCS_CONFIG_RECONCILE_BEGIN);
     until(LCS_CONFIG_RECONCILE_ADMIT); assert(!tick()); live_synchronized(); until(LCS_CONFIG_RECONCILE_DONE);
     assert(runtime.application.applied.revision == 2 && generation_cancellations == 6);
     live_mode = false; memset(&g_state, 0, sizeof(g_state));
@@ -1069,7 +1073,7 @@ static void test_live_quorum_only_follows(void)
     assert(!lcs_config_live_init_with_stops(&live, -1, &coordinator, &bootstrap, &g_state.config_stops));
     lcs_config_reconcile_init(&reconcile, &coordinator, lcs_config_live_ops(), &live);
     live_mode = true; forbid_io = true;
-    assert(!lcs_config_reconcile_start(&reconcile)); until(LCS_CONFIG_RECONCILE_INSTALL);
+    assert(!lcs_config_reconcile_start(&reconcile)); until(LCS_CONFIG_RECONCILE_OWNERS);
     for (unsigned i = 0; i < 100; i++) assert(!tick());
     assert(!live.installed && !generation_cancellations && !g_state.config_application_remapping);
     lcs_config_claims_t claim = {.stopped = 1, .cleared = 1};
