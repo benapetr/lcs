@@ -8,7 +8,7 @@ prepare_cluster
 cat >"$TEST_TMP/stop-hook" <<'HOOK'
 #!/bin/sh
 printf '%s|%s|%s|%s|%s\n' "$LCS_NODE" "$LCS_EVENT" "$LCS_CONFIG_REVISION" "$LCS_RECOVERY" "$LCS_ADDRESS" >> "$LCS_RECOVERY_TRACE"
-if [ "$LCS_NODE" = node2 ] && [ -e "$LCS_RECOVERY_TRACE.block" ]; then exit 1; fi
+if [ "$LCS_NODE" = node2 ] && [ -e "$LCS_RECOVERY_TRACE.block" ]; then exit 75; fi # Temporary: retried automatically.
 HOOK
 chmod 0700 "$TEST_TMP/stop-hook"
 export LCS_RECOVERY_TRACE="$TEST_TMP/cleanup.trace"
@@ -66,7 +66,7 @@ assert s["state"] == "unknown" and s["history"] == "available" and s["base_revis
 if "$LCS" -s "$(node_socket node1)" resource start vip1 >"$TEST_TMP/mutation.log" 2>&1; then
     die 'recovery allowed a CLI mutation'
 fi
-grep -Fq 'recovery is active' "$TEST_TMP/mutation.log" || die 'missing recovery fence diagnostic'
+grep -Fq 'fenced during recovery, application or reload' "$TEST_TMP/mutation.log" || die 'missing recovery fence diagnostic'
 "$LCS" -s "$(node_socket node1)" --json config status >"$TEST_TMP/config-status.json"
 python3 - "$TEST_TMP/config-status.json" <<'PY'
 import json, sys

@@ -91,6 +91,7 @@ wait_for_socket node1
 wait_for_socket node2
 wait_for_socket node3
 wait_for_quorum node1
+wait_for_admission node1 node2 node3
 
 wait_until 15 "vip1 active" resource_active vip1 127.0.0.200/32
 wait_until 15 "vip2 active after vip1" resource_active vip2 127.0.0.201/32

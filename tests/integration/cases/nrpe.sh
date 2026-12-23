@@ -88,6 +88,7 @@ wait_for_socket node1
 wait_for_socket node2
 wait_for_socket node3
 wait_for_quorum node1
+wait_for_admission node1 node2 node3
 # Conversion installs generation-bound sessions before every peer has completed
 # its fresh synchronization. Wait for the healthy monitoring state to settle.
 wait_until 45 "all members healthy after automatic conversion" \

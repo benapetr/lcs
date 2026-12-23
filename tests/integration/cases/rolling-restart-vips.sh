@@ -71,6 +71,7 @@ stop_node node1
 cp "$TEST_TMP/logs/node1.log" "$TEST_TMP/logs/node1-before-restart.log"
 start_node node1
 wait_for_quorum node1
+wait_for_admission node1 node2 node3
 wait_until 12 "node1 restart recovery complete" \
     node_status_has node1 "node1 role=full-member state=online (self)"
 wait_for_both_vips node1 node2

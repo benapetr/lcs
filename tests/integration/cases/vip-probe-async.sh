@@ -21,6 +21,7 @@ wait_for_socket node1
 wait_for_socket node2
 wait_for_socket node3
 wait_for_quorum node1
+wait_for_admission node1
 
 wait_until 10 "delayed VIP probe to enter starting" \
     node_status_has node1 "vip1 127.0.0.200/32 dev=lo state=starting owner=node1"
