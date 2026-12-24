@@ -654,6 +654,9 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
                 !strcmp(request->argv[1], "enable") ? "true" : "false");
             snprintf(error, sizeof(error), "resource already has requested enabled policy; no transaction submitted");
         }
+        else if (g_state.self_index >= 0 && g_state.cfg.nodes[g_state.self_index].role == LCS_NODE_JOINING)
+            /* The others switch first, so host add may finish a moment earlier. */
+            cli_server_reason(&diagnostic, LCS_DIAG_DEFINITIONS_FENCED, error, sizeof(error), "this host is still joining the cluster");
         else if (g_state.self_index < 0 || g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_FULL)
             cli_server_reason(&diagnostic, LCS_DIAG_FULL_MEMBER_REQUIRED, error, sizeof(error), "quorum-only nodes cannot coordinate definition edits; submit on a full member");
         else if (config_manager_failed() || g_state.config_coordinator.failed)
