@@ -173,6 +173,7 @@ static void cleanup(void)
         for (size_t j = 0; j < sizeof(names) / sizeof(names[0]); j++)
             assert(!unlinkat(node->store.directory_fd, names[j], 0));
         assert(!unlinkat(node->store.directory_fd, ".requests.json.tmp", 0) || errno == ENOENT);
+        assert(!unlinkat(node->store.directory_fd, ".agreement.json.tmp", 0) || errno == ENOENT);
         lcs_config_store_close(&node->store);
         assert(!rmdir(node->directory));
     }
@@ -724,6 +725,32 @@ static void test_network_proposer(void)
     lcs_config_value_clear(&value);
     cleanup();
 
+}
+
+/* Two members propose at once, and the third is away. The higher ballot needs the
+ * vote of the other member, which must then drop its own attempt long before the
+ * deadline. A dropped attempt can be followed by a new one. */
+static void test_simultaneous_proposals(void)
+{
+    setup(); network_errors = 0;
+    uint64_t instances[LCS_MAX_NODES] = {100, 101, 0}, now = 1000;
+    lcs_config_value_t lower = candidate("lower-member"), higher = candidate("higher-member");
+    forbid_io = true;
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 5, &lower, now));
+    assert(!lcs_config_transactions_propose(&nodes[1].transactions, instances, 5, &higher, now));
+    unsigned idle = 0;
+    for (unsigned i = 0; i < 5000 && idle < 20; i++)
+    {
+        network_tick(now < 9000 ? now += 5 : now);
+        bool done = nodes[1].transactions.proposer.phase == LCS_CONFIG_PROPOSER_COMPLETE;
+        for (size_t j = 0; j < 2; j++)
+            done = done && lcs_config_value_equal(&nodes[j].runtime.agreement.committed, &higher) &&
+                nodes[j].coordinator.storage.pid <= 0 && nodes[j].coordinator.phase == LCS_CONFIG_COORD_READY;
+        idle = done ? idle + 1 : 0;
+    }
+    assert(idle == 20 && !network_errors);
+    assert(nodes[0].transactions.proposer.phase == LCS_CONFIG_PROPOSER_UNKNOWN);
+    lcs_config_value_clear(&lower); lcs_config_value_clear(&higher); cleanup();
 }
 
 static void test_proposal_reservation_order_and_timeout(void)
@@ -1310,6 +1337,7 @@ int main(void)
     parent = getpid();
     test_busy_and_reconnected_voter();
     test_network_proposer();
+    test_simultaneous_proposals();
     test_proposal_reservation_order_and_timeout();
     test_proposal_history_admission();
     test_accept_identity_durability();

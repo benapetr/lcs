@@ -692,6 +692,7 @@ static void process_checkpoint_sync(void)
         behind = true; sync->cursor = i;
         break;
     }
+    if (behind) lcs_config_transactions_abandon(&g_state.config_transactions);
     if (now < sync->next_ms && (!behind || now < sync->hurry_ms)) return;
     sync->next_ms = now + 1000u;
     sync->hurry_ms = now + 100u;

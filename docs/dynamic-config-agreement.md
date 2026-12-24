@@ -737,8 +737,17 @@ durable write. Failure or expiry before local durable learning reports unknown,
 even if a majority may already have accepted the value. A new attempt requires a
 strictly newer process-local transport ID, a fresh persistent request ID and a
 higher ballot. Reusing a reserved ID is a status/recovery case, not authorization
-to submit again. There is no automatic retry; the read-only local `config request-status` command
-reports journal facts, not final client success. Once local learning succeeds,
+to submit again. The read-only local `config request-status` command
+reports journal facts, not final client success.
+
+A proposer stops before its deadline once another decision for the same revision
+exists or is on its way: it promised a higher ballot, learned that revision, or a
+peer already announces stopped resources for it. Until then it could not fetch
+the decision and would hold up its application. The daemon tells the waiting
+client `overtaken` only after it learned that another request got this revision,
+which excludes this one forever, and after applying it. `lcs` then submits the
+change again as a new request, unless the user chose the request ID.
+ Once local learning succeeds,
 notification timeout cannot erase the known decision. Completion identifies the
 chosen value, which may belong to an earlier recovered request, and never means
 that resources have been applied or all members have received the decision.

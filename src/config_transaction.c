@@ -781,6 +781,15 @@ static int proposer_send(lcs_config_transactions_t *transactions, size_t node,
     return 1;
 }
 
+/* Another decision for this revision exists or is on its way. While this host
+ * still proposes, it cannot fetch that decision, and others may wait for it. */
+void lcs_config_transactions_abandon(lcs_config_transactions_t *transactions)
+{
+    lcs_config_network_proposal_t *proposer = &transactions->proposer;
+    if (proposer->phase == LCS_CONFIG_PROPOSER_PROMISES || proposer->phase == LCS_CONFIG_PROPOSER_ACKS)
+        proposer_phase(proposer, LCS_CONFIG_PROPOSER_UNKNOWN);
+}
+
 static void proposer_process(lcs_config_transactions_t *transactions, uint64_t now_ms,
                                lcs_config_tx_send_t send, void *context)
 {
@@ -802,6 +811,9 @@ static void proposer_process(lcs_config_transactions_t *transactions, uint64_t n
             LCS_CONFIG_PROPOSER_COMPLETE : LCS_CONFIG_PROPOSER_UNKNOWN);
         return; /* Never cancel or roll back a durable write on transport timeout. */
     }
+    if (agreement->committed.revision >= proposer->proposal.revision ||
+        (proposer->phase == LCS_CONFIG_PROPOSER_PROMISES && agreement->promised > proposer->proposal.ballot))
+        lcs_config_transactions_abandon(transactions);
     if (proposer->phase == LCS_CONFIG_PROPOSER_RESERVING)
     {
         if (coordinator->completed_requests < proposer->completion)

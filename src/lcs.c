@@ -236,6 +236,7 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_CLUSTER_INIT_FAILED: return "the cluster could not be created";
         case LCS_DIAG_JOIN_FAILED: return "the host could not join";
         case LCS_DIAG_STORAGE_UNAVAILABLE: return "configuration cannot be saved on this host, so changes wait; running resources are not affected. Check the disk and the daemon log";
+        case LCS_DIAG_OVERTAKEN: return "another change was made first and this one was not made; submit it again with a new request ID";
         case LCS_DIAG_ONE_HOST: return "the cluster has quorum; remove one host at a time";
         default: return "unrecognized server error code; inspect daemon logs";
     }
@@ -1485,25 +1486,38 @@ static int submit_once(const char *socket_path, const lcs_config_mutation_t *req
     return 0;
 }
 
+static void new_request_id(char id[LCS_CONFIG_REQUEST_MAX + 1])
+{ snprintf(id, LCS_CONFIG_REQUEST_MAX + 1, "cli-%016llx-%016llx", (unsigned long long)lcs_random_u64(), (unsigned long long)lcs_random_u64()); }
+
 /* Returns -1 when the request does not fit. Otherwise response holds the
  * outcome, which stays unknown when the connection breaks. Members exchange
  * their state regularly, and apply a change at slightly different times. A
- * request which arrives then is refused without any effect; repeat it briefly. */
-int cli_submit(const char *socket_path, const lcs_config_mutation_t *request, const char *import_document,
+ * request which arrives then is refused without any effect; repeat it briefly.
+ * Without a request ID this chooses one, and a change overtaken by another one
+ * is submitted again on top of it. */
+int cli_submit(const char *socket_path, lcs_config_mutation_t *request, const char *import_document,
                size_t import_length, lcs_config_mutation_result_t *response)
 {
-    for (uint64_t deadline = lcs_now_ms() + 2000u;; usleep(100000))
+    bool choose_id = !*request->id;
+    uint64_t start = lcs_now_ms(), deadline = start + 2000u;
+    if (choose_id) new_request_id(request->id);
+    for (;; usleep(100000))
     {
         int result = submit_once(socket_path, request, import_document, import_length, response);
-        if (result || response->result != LCS_CONFIG_MUTATION_REJECTED || lcs_now_ms() >= deadline ||
+        if (result || response->result != LCS_CONFIG_MUTATION_REJECTED) return result;
+        uint64_t now = lcs_now_ms();
+        if (response->diagnostic.code == LCS_DIAG_OVERTAKEN)
+        {
+            if (!choose_id || now - start >= 30000u) return result;
+            new_request_id(request->id);
+            deadline = now + 2000u;
+        }
+        else if (now >= deadline ||
             (response->diagnostic.code != LCS_DIAG_COORDINATOR_BUSY && response->diagnostic.code != LCS_DIAG_PROPOSAL_NOT_ADMITTED &&
              response->diagnostic.code != LCS_DIAG_DEFINITIONS_FENCED))
             return result;
     }
 }
-
-void cli_new_request_id(char id[LCS_CONFIG_REQUEST_MAX + 1])
-{ snprintf(id, LCS_CONFIG_REQUEST_MAX + 1, "cli-%016llx-%016llx", (unsigned long long)lcs_random_u64(), (unsigned long long)lcs_random_u64()); }
 
 static int cmd_definition_mutation(const char *socket_path, int argc, char **argv, const char *id,
                                      bool revision_set, uint64_t revision, const char *digest, bool json_output,
@@ -1537,7 +1551,6 @@ static int cmd_definition_mutation(const char *socket_path, int argc, char **arg
     if (id && (strlen(id) > LCS_CONFIG_REQUEST_MAX || !lcs_valid_name(id)))
     { free(request); fprintf(stderr, "lcs: invalid request ID\n"); return 2; }
     if (id) strcpy(request->id, id);
-    else cli_new_request_id(request->id);
     request->revision_set = revision_set; request->revision = revision;
     if (digest)
     {

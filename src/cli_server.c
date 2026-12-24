@@ -703,6 +703,7 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
             {
                 cli_server_runtime_t *client = &g_state.cli_servers[slot_idx];
                 client->mutation_waiting = true; strcpy(client->mutation_id, request->id); client->mutation_seq = hdr->seq;
+                client->mutation_base = revision; client->mutation_overtaken = false;
                 client->deadline_ms = lcs_now_ms() + 30000;
                 lcs_config_value_clear(&value); free(document); free(configs); free(request);
                 return cli_server_update_epoll(epoll_fd, slot_idx, client);
@@ -756,6 +757,14 @@ static int cli_server_mutation_poll(int epoll_fd, int slot_idx, uint64_t now)
         return cli_server_mutation_result(epoll_fd, slot_idx, client->mutation_seq, client->mutation_id,
             LCS_CONFIG_MUTATION_APPLIED, "decision durable and local configuration admission completed",
             &(lcs_diagnostic_t){.code = LCS_DIAG_APPLIED});
+    /* A revision is decided once. If another change got it, this one can never
+     * be made. Answer when the other is applied, so that a retry is accepted. */
+    const lcs_config_value_t *committed = &g_state.config_runtime.agreement.committed;
+    if (committed->revision == client->mutation_base + 1 && strcmp(committed->request_id, client->mutation_id))
+        client->mutation_overtaken = true;
+    if (client->mutation_overtaken && (!config_manager_applying() || now >= client->deadline_ms))
+        return cli_server_mutation_result(epoll_fd, slot_idx, client->mutation_seq, client->mutation_id,
+            LCS_CONFIG_MUTATION_REJECTED, "another change was made first", &(lcs_diagnostic_t){.code = LCS_DIAG_OVERTAKEN});
     /* Transport completion can precede request observation/admission, and a
      * timed-out transport can leave a durable worker still running. Neither
      * closes this client's bounded application wait. */

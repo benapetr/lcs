@@ -82,6 +82,7 @@ enum {
     LCS_DIAG_JOIN_FAILED = 72,
     LCS_DIAG_ONE_HOST = 73,
     LCS_DIAG_STORAGE_UNAVAILABLE = 74,
+    LCS_DIAG_OVERTAKEN = 75,
 };
 typedef struct {
     uint16_t code;
@@ -175,6 +176,7 @@ static inline const char *lcs_diagnostic_name(uint16_t code)
         case LCS_DIAG_JOIN_FAILED: return "join-failed";
         case LCS_DIAG_ONE_HOST: return "one-host-at-a-time";
         case LCS_DIAG_STORAGE_UNAVAILABLE: return "storage-unavailable";
+        case LCS_DIAG_OVERTAKEN: return "overtaken";
         default: return "unknown-error";
     }
 }

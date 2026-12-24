@@ -165,4 +165,7 @@ void lcs_config_transactions_process(lcs_config_transactions_t *transactions, ui
 void lcs_config_transactions_disconnect(lcs_config_transactions_t *transactions, size_t node);
 void lcs_config_transactions_observe(lcs_config_transactions_t *transactions, size_t node, uint64_t instance);
 void lcs_config_transactions_close(lcs_config_transactions_t *transactions);
+/* Stop waiting for votes because a newer decision was seen. The outcome of the
+ * own proposal stays unknown until that decision is learned. */
+void lcs_config_transactions_abandon(lcs_config_transactions_t *transactions);
 #endif

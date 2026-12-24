@@ -9,6 +9,7 @@
 - The number of configuration changes is not limited. Each host remembers the latest 128 for retries and status queries.
 
 - Clusters no longer have to be described in the configuration file. With only `name` and optionally `secret` configured, `lcs cluster init` creates a cluster and `lcs host add/list/remove` manage its hosts at runtime, without interrupting running resources. Existing `[node]` sections are imported once after an upgrade.
+- Changes submitted on two hosts at the same moment are both made, one after the other.
 - Hosts have permanent numbers and quorum follows the agreed list. A new host counts only once it is synchronized. Dead hosts can be removed, also without a majority (`--force`), and learn about it when they return.
 - Made matching resource enable/disable commands succeed without another configuration revision or runtime action.
 - Kept established peer connections during dynamic definition changes, using monotonic generation envelopes and fresh resource synchronization to fence stale messages. Lease acquisition and renewal skip recovering non-voting peers so their unanswered requests do not delay a healthy majority.

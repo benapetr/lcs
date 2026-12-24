@@ -18,9 +18,8 @@ const char *diagnostic_message(uint16_t code);
 void diagnostic_print(FILE *out, const lcs_diagnostic_t *diagnostic);
 void print_cli_response_json(bool ok, const char *message, const lcs_diagnostic_t *diagnostic);
 int decode_cli_simple(const void *payload, size_t length, int32_t *status, char *message, size_t cap, lcs_diagnostic_t *diagnostic);
-int cli_submit(const char *socket_path, const lcs_config_mutation_t *request, const char *import_document,
+int cli_submit(const char *socket_path, lcs_config_mutation_t *request, const char *import_document,
                size_t import_length, lcs_config_mutation_result_t *response);
-void cli_new_request_id(char id[LCS_CONFIG_REQUEST_MAX + 1]);
 /* NULL on failure. message is set unless the code says that no usable answer came. */
 char *cli_export(const char *socket_path, uint8_t selection, uint32_t *total, char message[256], lcs_diagnostic_t *diagnostic);
 int cli_host_states(const char *socket_path, cli_host_states_t *states);

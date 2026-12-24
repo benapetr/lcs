@@ -652,6 +652,13 @@ known retries return recorded facts immediately without another proposal:
 | `pending` | 2 | Exact commitment known; local admission incomplete. |
 | `unknown` | 3 | Outcome/descriptor unproven, or timeout/disconnect/invalid response; never an abort. |
 
+When two hosts submit changes at the same moment, one is made first. The daemon
+answers the other with `rejected` and code `overtaken`: it was not made and never
+will be. `lcs` then submits it again under a new request ID, on top of the first
+one, so both commands succeed. It does not do this for an ID given with
+`--request-id`; submit the change again with a new ID. `--expected-revision` and
+`--expected-digest` still apply, so a guarded change is refused instead.
+
 Usage errors retain exit 2. JSON responses include `scope: local`, `request_id`,
 `result`, `committed_revision`, `committed_digest`, `applied_revision` and `reason`;
 unproven values are null. Admission is historical and local, not current backend

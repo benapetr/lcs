@@ -302,6 +302,8 @@ typedef struct
     bool mutation_waiting;
     char mutation_id[LCS_CONFIG_REQUEST_MAX + 1];
     uint32_t mutation_seq;
+    uint64_t mutation_base; /* The revision which the change was made for. */
+    bool mutation_overtaken;
     char *export_document;
     size_t export_length, export_offset;
     uint64_t export_revision;

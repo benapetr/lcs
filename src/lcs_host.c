@@ -46,7 +46,6 @@ static int submit(const char *socket_path, int argc, const char *const *argv, lc
 {
     lcs_config_mutation_t *request = calloc(1, sizeof(*request));
     if (!request) return -1;
-    cli_new_request_id(request->id);
     request->argc = argc;
     for (int i = 0; i < argc; i++) request->argv[i] = argv[i];
     int result = cli_submit(socket_path, request, NULL, 0, response);
