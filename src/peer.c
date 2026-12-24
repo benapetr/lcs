@@ -2150,7 +2150,12 @@ void peer_adopt_hosts(int epoll_fd, const lcs_config_t *previous)
         /* Nothing observed from the previous occupant applies to this slot. */
         peer_runtime_t *peer = &g_state.peers[i];
         if (peer->fd >= 0)
-            peer_close_connection(epoll_fd, (int)i, false, "host list changed");
+        {
+            /* The slot may be beyond the new list, where peer_close_connection() does nothing. */
+            epoll_ctl(epoll_fd, EPOLL_CTL_DEL, peer->fd, NULL);
+            close(peer->fd);
+        }
+        peer_fail_inflight_rpcs(peer);
         peer_free_buffers(peer);
         memset(peer, 0, sizeof(*peer));
         peer->fd = -1;
