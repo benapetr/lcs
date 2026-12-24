@@ -181,9 +181,11 @@ static int record_admission(bool live_application)
         { fail("cannot durably record admitted request; retain decision and recover"); return -1; }
         manager.outcome_completion = 0; return 1;
     }
+    /* The next change may already occupy the writer. */
+    if (coordinator->phase != LCS_CONFIG_COORD_READY || coordinator->storage.pid > 0) return 0;
     /* Another decision arrived while the writer was busy. The history then keeps
      * this change as committed, without the note that it also ran here. */
-    if (!coordinator->storage.pid && !lcs_config_value_equal(&g_state.config_runtime.application.applied,
+    if (!lcs_config_value_equal(&g_state.config_runtime.application.applied,
         &g_state.config_runtime.agreement.committed)) return 1;
     lcs_config_request_admission_t receipt;
     int proof = live_application ? lcs_config_reconcile_admission_receipt(&manager.application, &receipt) :
