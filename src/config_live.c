@@ -93,6 +93,13 @@ static bool workers_busy(const resource_runtime_t *resource)
         resource->service.op || resource->service.next_op || resource->handoff_pending;
 }
 
+static bool any_worker_busy(void)
+{
+    for (size_t i = 0; i < LCS_MAX_RESOURCES; i++)
+        if (workers_busy(&g_state.resources[i])) return true;
+    return false;
+}
+
 static bool locally_owned(size_t index)
 {
     return g_state.resources[index].owner_node == g_state.self_index &&
@@ -134,10 +141,10 @@ static int drain(void *context, const lcs_config_reconcile_view_t *view, char *e
             if (!dependent_busy(view, i) && resource->state != LCS_RES_STOPPING)
                 resources_release_local((int)i, live->epoll_fd);
         }
-        if (workers_busy(resource))
-            pending = true;
     }
-    return pending ? 0 : 1;
+    /* The new table can only be installed while nothing runs. Wait for that in
+     * the old generation, where leases are renewed, and before others switch. */
+    return pending || any_worker_busy() ? 0 : 1;
 }
 
 int lcs_config_live_freeze_drain(int epoll_fd, char *err, size_t err_len)
@@ -252,6 +259,7 @@ static int install(void *context, const lcs_config_reconcile_view_t *view, char 
         if (view->plan->new_to_old[i] != previous)
         { snprintf(err, length, "runtime remapping plan does not match durable incarnation identities"); return -1; }
     }
+    if (any_worker_busy()) return 0;
     g_state.config_application_remapping = true;
     struct snapshot { resource_runtime_t resources[LCS_MAX_RESOURCES]; lease_grant_t grants[LCS_MAX_RESOURCES]; };
     struct snapshot *old = malloc(sizeof(*old));

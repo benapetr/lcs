@@ -4,6 +4,7 @@
 #include "systemd_service.h"
 #include "worker.h"
 #include "backend_result.h"
+#include "log.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -103,6 +104,16 @@ invalid:
     return -1;
 }
 
+/* The hooks of an earlier definition may be gone, together with the resource.
+ * The backend is confirmed stopped, and nothing could repair the hook. */
+static bool ignore_old_hook(const lcs_config_startup_t *startup, const char *event)
+{
+    if (!startup->snapshot) return false;
+    const lcs_resource_config_t *resource = &cleanup_config(startup)->resources[startup->index];
+    lcs_log_warn("%s hook of the earlier definition of resource %s failed; the resource is stopped, continuing", event, resource->name);
+    return true;
+}
+
 static int start_hook(lcs_config_startup_t *startup, const char *path, const char *event)
 {
     const lcs_config_t *cfg = cleanup_config(startup);
@@ -196,6 +207,8 @@ int lcs_config_startup_process(lcs_config_startup_t *startup, uint64_t now_ms)
             startup->pre_result = interrupted ? LCS_BACKEND_RETRY : result;
             startup->phase = LCS_CONFIG_STARTUP_BACKEND;
         }
+        else if (failed && startup->phase == LCS_CONFIG_STARTUP_POST_STOP && ignore_old_hook(startup, "post-stop"))
+            startup->phase = LCS_CONFIG_STARTUP_NEXT;
         else if (failed)
         {
             startup->backend_result = interrupted ? LCS_BACKEND_RETRY : result;
@@ -205,7 +218,7 @@ int lcs_config_startup_process(lcs_config_startup_t *startup, uint64_t now_ms)
             startup->phase = startup->phase == LCS_CONFIG_STARTUP_BACKEND ? LCS_CONFIG_STARTUP_POST_STOP : LCS_CONFIG_STARTUP_NEXT;
         if (startup->phase == LCS_CONFIG_STARTUP_NEXT)
         {
-            if (startup->pre_failed)
+            if (startup->pre_failed && !ignore_old_hook(startup, "pre-stop"))
             {
                 startup->backend_result = startup->pre_result;
                 return fail(startup, "startup pre-stop hook failed; backend removed but cleanup requires repair");
@@ -264,13 +277,17 @@ int lcs_config_startup_process(lcs_config_startup_t *startup, uint64_t now_ms)
         if (!*path)
         {
             if (pre) startup->phase = LCS_CONFIG_STARTUP_BACKEND;
-            else if (startup->pre_failed) { startup->backend_result = startup->pre_result; return fail(startup, "startup pre-stop hook failed; backend removed but cleanup requires repair"); }
+            else if (startup->pre_failed && !ignore_old_hook(startup, "pre-stop")) { startup->backend_result = startup->pre_result; return fail(startup, "startup pre-stop hook failed; backend removed but cleanup requires repair"); }
             else { *cleanup_completed(startup) |= UINT32_C(1) << startup->index; startup->phase = LCS_CONFIG_STARTUP_NEXT; }
             return 0;
         }
         if (start_hook(startup, path, pre ? "pre-stop" : "post-stop"))
         {
-            if (!pre) return fail(startup, "cannot start startup post-stop hook");
+            if (!pre)
+            {
+                startup->backend_result = LCS_BACKEND_RETRY;
+                return fail(startup, "cannot start startup post-stop hook");
+            }
             startup->pre_failed = true; startup->pre_result = LCS_BACKEND_RETRY;
             startup->phase = LCS_CONFIG_STARTUP_BACKEND;
             return 0;
