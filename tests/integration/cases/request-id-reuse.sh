@@ -24,12 +24,20 @@ add_host node1 node3 >/dev/null
 for node in node1 node2 node3; do wait_for_hosts "$node" '1:node1:online 2:node2:online 3:node3:online'; done
 
 log 'an unsuccessful change is submitted again on another host'
-kill -STOP "${LCS_PIDS[1]}" "${LCS_PIDS[2]}"
-timeout 40 "$LCS" -s "$(node_socket node1)" --request-id deploy-2 resource update one priority=7 >"$TEST_TMP/lost" 2>&1 & lost=$!
-sleep 12 # Longer than one attempt to reach the others lasts.
-kill -CONT "${LCS_PIDS[1]}" "${LCS_PIDS[2]}"
-if wait "$lost"; then die 'a change was made without the other hosts'; fi
-on node1 --json config request-status deploy-2 | grep -Eq '"state": *"reserved"' || die 'node1 does not remember the unsuccessful change'
+reserved() { on node1 --json config request-status deploy-2 2>/dev/null | grep -Eq '"state": *"reserved"'; }
+for attempt in 1 2 3; do
+    kill -STOP "${LCS_PIDS[1]}" "${LCS_PIDS[2]}"
+    timeout 40 "$LCS" -s "$(node_socket node1)" --request-id deploy-2 resource update one priority=7 >"$TEST_TMP/lost" 2>&1 & lost=$!
+    sleep 12 # Longer than one attempt to reach the others lasts.
+    kill -CONT "${LCS_PIDS[1]}" "${LCS_PIDS[2]}"
+    if wait "$lost"; then die 'a change was made without the other hosts'; fi
+    if reserved; then break; fi
+    # node1 was busy until it noticed the silence, and refused at once.
+    grep -Fq 'no quorum' "$TEST_TMP/lost" || die "unexpected answer: $(cat "$TEST_TMP/lost")"
+    for node in node1 node2 node3; do wait_for_hosts "$node" '1:node1:online 2:node2:online 3:node3:online'; done
+    sleep 2
+done
+reserved || die 'node1 does not remember the unsuccessful change'
 for node in node1 node2 node3; do wait_for_hosts "$node" '1:node1:online 2:node2:online 3:node3:online'; done
 change node2 resource update one priority=8
 timeout 40 "$LCS" -s "$(node_socket node2)" --request-id deploy-2 resource update one priority=9 >"$TEST_TMP/again" 2>&1 || true

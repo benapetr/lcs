@@ -16,7 +16,7 @@ SYSTEMD_DELAY_MS=1600
 
 prepare_cluster
 for node in node1 node2 node3; do
-    printf '\n[service app]\nsystemd_unit = app.service\n' >>"$(node_config "$node")"
+    printf '\n[service app]\nsystemd_unit = app.service\nhome_node = node1\n' >>"$(node_config "$node")"
 done
 export LCS_EXTRA_ENV_node1="LCS_SYSTEMD_DELAY_MS=$SYSTEMD_DELAY_MS"
 export LCS_EXTRA_ENV_node2="LCS_SYSTEMD_DELAY_MS=$SYSTEMD_DELAY_MS"

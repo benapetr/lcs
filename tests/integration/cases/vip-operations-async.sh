@@ -12,6 +12,8 @@ PEER_TIMEOUT_MS=500
 VIP_OP_DELAY_MS=1400
 
 prepare_cluster
+# Its delays make node1 recover last, so another host may start the VIP first.
+for node in node1 node2 node3; do echo "home_node = node1" >>"$(node_config "$node")"; done
 export LCS_EXTRA_ENV_node1="LCS_VIP_OP_DELAY_MS=$VIP_OP_DELAY_MS"
 
 start_node node1

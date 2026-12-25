@@ -16,6 +16,8 @@ write_bare_config node4; start_host node4; wait_until_waiting node4
 add_host node1 node4 >/dev/null
 wait_for_hosts node3 '1:node1:online 2:node2:online 3:node3:online 4:node4:online'
 vip1_started_times "$starts"
+# All four must have switched to the new list before one of them may fail.
+wait_for_admission node1 node2 node3 node4
 
 log 'members restart without their [node] sections'
 kill_host node2; write_bare_config node2; start_host node2
