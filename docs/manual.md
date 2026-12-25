@@ -315,6 +315,8 @@ Systemd service support is enabled by default on systems with `libsystemd` devel
 
 The managed unit should not be enabled to start independently on every node. LCS should be the actor that starts and stops it, otherwise systemd may run it outside the cluster lease.
 
+LCS also replaces `Restart=` in the unit: when the service ends, LCS cancels the waiting restart and starts the service again on an eligible node.
+
 ## Resource dependencies
 
 `depends_on` declares hard resource dependencies. A resource starts only after all
@@ -706,7 +708,7 @@ Grouped VIPs may override this default target selection:
 
 Before activating a VIP, a node must hold a valid majority lease and pass a same-L2 conflict check. `lcsd` sends ARP probes for IPv4 VIPs and Neighbor Discovery probes for IPv6 VIPs to detect whether another host on the segment already owns the address.
 
-Before activating a service resource, a node must hold a valid majority lease and successfully request `StartUnit` for the configured systemd unit over D-Bus. While the node owns the service, LCS periodically checks the unit `ActiveState`; if it is no longer active, LCS releases the resource so the cluster can place it again.
+Before activating a service resource, a node must hold a valid majority lease and successfully request `StartUnit` for the configured systemd unit over D-Bus. While the node owns the service, LCS periodically checks the unit `ActiveState`. A reloading unit counts as active. In any other state, LCS stops the unit and then releases the resource so the cluster can place it again.
 
 If a conflict is detected—even when quorum indicates this node should own the VIP—activation is blocked. The resource enters a conflict state, `lcsd` logs the condition, and the VIP remains inactive until an administrator investigates and resolves the conflict manually.
 

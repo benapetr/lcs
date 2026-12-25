@@ -1605,10 +1605,10 @@ void resources_process_service_operations(int epoll_fd)
             }
             if (res->owner_node == g_state.self_index && res->owner_instance_id == g_state.instance_id && res->state == LCS_RES_ACTIVE)
             {
-                lcs_log_warn("owned service %s is no longer active; releasing for failover", g_state.cfg.resources[i].name);
+                /* It may be restarting, so stop it before another host may start it. */
+                lcs_log_warn("owned service %s is no longer active; stopping it for failover", g_state.cfg.resources[i].name);
                 res->failover_pending = true;
-                lease_release_majority((int)i, g_state.self_index, res->epoch, res->lease_id, epoll_fd);
-                resources_clear_local_lease(res, resources_next_epoch(res->epoch));
+                resources_release_local_internal((int)i, epoll_fd, true);
                 peer_broadcast_state_sync(epoll_fd);
             }
             continue;
