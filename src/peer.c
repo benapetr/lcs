@@ -1185,6 +1185,7 @@ static void peer_clear_rpc(peer_rpc_runtime_t *rpc)
     memset(rpc, 0, sizeof(*rpc));
 }
 
+/* The operation no longer needs the answers; late ones are ignored. */
 void peer_detach_rpcs_by_context(void *callback_ctx)
 {
     if (!callback_ctx)
@@ -1194,15 +1195,8 @@ void peer_detach_rpcs_by_context(void *callback_ctx)
         for (size_t i = 0; i < LCS_MAX_PEER_RPC_INFLIGHT; i++)
         {
             peer_rpc_runtime_t *rpc = &g_state.peers[node].in_flight[i];
-            if (!rpc->active || rpc->callback_ctx != callback_ctx)
-                continue;
-            rpc->callback = NULL;
-            rpc->callback_ctx = NULL;
-            rpc->detached = true;
-            rpc->resp_payload = rpc->detached_resp;
-            rpc->resp_cap = sizeof(rpc->detached_resp);
-            rpc->detached_resp_len = 0;
-            rpc->resp_len = &rpc->detached_resp_len;
+            if (rpc->active && rpc->callback_ctx == callback_ctx)
+                peer_clear_rpc(rpc);
         }
     }
 }
@@ -1216,8 +1210,7 @@ static void peer_complete_rpc(peer_rpc_runtime_t *rpc, int status)
         uint32_t len = rpc->resp_len ? *rpc->resp_len : 0;
         rpc->callback(rpc->callback_ctx, status, rpc->resp_payload, len);
         peer_clear_rpc(rpc);
-    } else if (rpc->detached)
-        peer_clear_rpc(rpc);
+    }
 }
 
 static peer_rpc_runtime_t *peer_find_rpc_by_seq(peer_runtime_t *peer, uint32_t seq)
@@ -1748,6 +1741,12 @@ static int peer_process_frame(int epoll_fd, int node_idx, const lcs_frame_header
         if (cluster_apply_state(payload, hdr->length, node_idx) != 0)
             return -1;
         peer->initial_sync_complete = true;
+        return 0;
+    }
+
+    if (hdr->type == LCS_MSG_LEASE_ACK || hdr->type == LCS_MSG_OWNER_RELEASE_RESP || hdr->type == LCS_MSG_MOVE_RESP)
+    {
+        lcs_log_debug2("peer %s answered finished request seq=%u type=%u", g_state.cfg.nodes[node_idx].name, hdr->seq, hdr->type);
         return 0;
     }
 

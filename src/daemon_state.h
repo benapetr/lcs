@@ -25,7 +25,6 @@
 #define LCS_PEER_INBUF_SIZE   (LCS_FRAME_HEADER_SIZE + LCS_MAX_FRAME)
 #define LCS_PEER_OUTBUF_SIZE  ((LCS_FRAME_HEADER_SIZE + LCS_MAX_FRAME) * 4u)
 #define LCS_HANDSHAKE_MAX     (LCS_MAX_NODES * 2)
-#define LCS_MAX_PEER_RPC_INFLIGHT 8
 #define LCS_CLI_SERVER_MAX 32
 #define LCS_CLI_SERVER_INBUF_SIZE  LCS_PEER_INBUF_SIZE
 #define LCS_CLI_SERVER_OUTBUF_SIZE LCS_PEER_INBUF_SIZE
@@ -33,6 +32,8 @@
 #define LCS_MOVE_REQ_PAYLOAD_SIZE ((LCS_NAME_MAX + 1u) * 2u)
 #define LCS_MOVE_RESP_PAYLOAD_SIZE 256u
 #define LCS_LEASE_OP_MAX LCS_MAX_RESOURCES
+/* A lease operation or a move has at most one request to each peer. */
+#define LCS_MAX_PEER_RPC_INFLIGHT (LCS_LEASE_OP_MAX + LCS_MOVE_OP_MAX)
 #define LCS_LEASE_RESP_PAYLOAD_SIZE 256u
 #define LCS_PEER_ADDR_MAX 8
 
@@ -223,9 +224,6 @@ typedef struct
     uint32_t *resp_len;
     peer_rpc_callback_t callback;
     void *callback_ctx;
-    bool detached;
-    unsigned char detached_resp[LCS_LEASE_RESP_PAYLOAD_SIZE];
-    uint32_t detached_resp_len;
 } peer_rpc_runtime_t;
 
 typedef struct

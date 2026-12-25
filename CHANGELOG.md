@@ -2,6 +2,8 @@
 
 ## v1.2.0
 
+- A silent host no longer stops resources on the other hosts. Leases are taken and renewed as soon as a majority agrees.
+- One host can run all 32 resources. Previously renewals and releases failed above about 8.
 - Once a host has cluster state, only the `[cluster]` section of its configuration file counts. Leftover or invalid other sections no longer prevent a start.
 - The manual describes how to replace a host with damaged state, rebuild a lost cluster from an exported configuration, continue an upgrade without a lost node, and go back to 1.1. Each procedure is an automated test.
 

@@ -38,6 +38,8 @@ static uint64_t move_deadline_after_ms(int resource_idx)
 
 static void move_clear(move_runtime_t *move)
 {
+    for (size_t i = 0; i < LCS_MAX_NODES; i++)
+        peer_detach_rpcs_by_context(&move->rpc_ctx[i]);
     memset(move, 0, sizeof(*move));
     move->cli_server_slot = -1;
     move->source_node_idx = -1;
