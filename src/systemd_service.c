@@ -106,12 +106,15 @@ static int service_get_active_state(sd_bus *bus, const lcs_resource_config_t *re
     return 0;
 }
 
+/* systemd ends every job in the time which the unit allows (TimeoutStartSec=,
+ * TimeoutStopSec=). Without a job the state is final. */
 static int service_wait_state(sd_bus *bus, const lcs_resource_config_t *res, bool want_active)
 {
-    for (unsigned i = 0; i < 50; i++)
+    for (unsigned settled = 0; settled < 3;)
     {
         char *state = NULL;
-        if (service_get_active_state(bus, res, &state, NULL) != 0)
+        bool busy;
+        if (service_get_active_state(bus, res, &state, &busy) != 0)
             return -1;
         bool done = want_active ?
                     service_state_running(state) :
@@ -119,9 +122,10 @@ static int service_wait_state(sd_bus *bus, const lcs_resource_config_t *res, boo
         free(state);
         if (done)
             return 0;
+        settled = busy ? 0 : settled + 1;
         usleep(100000);
     }
-    lcs_log_warn("systemd service %s unit=%s did not reach %s state in time",
+    lcs_log_warn("systemd service %s unit=%s did not reach %s state",
                  res->name, res->systemd_unit, want_active ? "active" : "inactive");
     return -1;
 }
@@ -321,6 +325,7 @@ static int systemd_service_spawn_worker(const lcs_resource_config_t *res, system
         /* Do not keep daemon listeners or peer sockets alive if the parent
          * exits while this short-lived worker is waiting on systemd. */
         (void)close_range(3, ~0u, 0);
+        lcs_log_forget_descriptors();
         systemd_worker_test_delay();
         int result = -1;
         if (action == SYSTEMD_WORKER_START)

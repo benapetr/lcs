@@ -18,7 +18,8 @@ KillSignal=SIGTERM
 # Let lcsd handle SIGTERM first so VIP removal and hook helpers are not
 # killed before shutdown cleanup finishes; remaining processes are killed later.
 KillMode=mixed
-TimeoutStopSec=15s
+# A managed service may need its own TimeoutStopSec=, 90 s by default, to stop.
+TimeoutStopSec=120s
 
 # lcsd manages VIP addresses and sends ARP probes/announcements.
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW

@@ -6,6 +6,11 @@
 
 #include "daemon_state.h"
 
+/* How long a move waits for a service to stop: systemd's default limit is 90 s. */
+#define LCS_SERVICE_STOP_ALLOWANCE_MS 100000u
+/* How long a host which failed to start a resource is not used as a target. */
+#define LCS_START_TROUBLE_MS 300000u
+
 void resources_begin_startup_cleanup(void);
 void resources_progress_startup_cleanup(int epoll_fd);
 bool resources_startup_cleanup_complete(void);
@@ -28,6 +33,8 @@ void resources_drop_local(int resource_idx, int epoll_fd);
 void resources_begin_graceful_shutdown(int epoll_fd);
 void resources_progress_graceful_shutdown(int epoll_fd);
 bool resources_graceful_shutdown_complete(void);
+bool resources_service_stopping(void);
+bool resource_dependencies_active_locally(int resource_idx);
 void resources_finish_graceful_shutdown(void);
 int  resources_set_disabled(int resource_idx, bool disabled, int epoll_fd, char *message, size_t message_len);
 void resources_retry_failed_stops(int epoll_fd);

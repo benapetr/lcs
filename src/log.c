@@ -54,6 +54,11 @@ void lcs_log_close(void)
     g_syslog_fd = -1;
 }
 
+void lcs_log_forget_descriptors(void)
+{
+    g_syslog_fd = -1;
+}
+
 /* A log service waiting for a dead disk stops reading. The daemon renews leases
  * in the same thread, so it must rather lose messages than wait. libc's syslog()
  * and stdio would wait. */

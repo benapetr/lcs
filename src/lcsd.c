@@ -78,27 +78,14 @@ static void close_listener_fds(void)
 
 static void on_signal(int signo)
 {
-    static const char msg[] = "received signal - shutting down\n";
-    ssize_t written;
-
     if (signo == SIGHUP)
     {
         g_reload = 1;
         return;
     }
 
-    if (g_stop)
-        return;
-
-    if (signo != SIGTERM && signo != SIGINT)
-        return;
-
-    // we need to store the result here to suppress compiler warning
-    // other solution would be disabling the warn_unused_result flag
-    written = write(STDERR_FILENO, msg, sizeof(msg) - 1);
-    (void)written;
-
-    g_stop = 1;
+    if (signo == SIGTERM || signo == SIGINT)
+        g_stop = 1;
 }
 
 static int install_signal_handlers(void)
@@ -601,6 +588,8 @@ static void run_daemon_loop(int epoll_fd)
         if (scheduler_run_once(&sched) != 0 || config_manager_failed())
             break;
     }
+    if (g_stop)
+        lcs_log_info("received signal - shutting down");
 }
 
 /* Replace this process by a fresh one, which keeps its PID and terminal. The
@@ -614,7 +603,7 @@ static int restart_daemon(const daemon_options_t *opts)
     for (int i = 0; i < opts->verbosity && i < 4; i++) argv[argc++] = "--verbose";
     argv[argc] = NULL;
     execv("/proc/self/exe", argv);
-    fprintf(stderr, "lcsd: cannot restart: %s\n", strerror(errno));
+    lcs_log_error("cannot restart: %s", strerror(errno));
     return 1;
 }
 
@@ -642,7 +631,7 @@ static bool leave_cluster(bool drained)
     char error[256] = "local resources did not stop";
     if (drained && lcs_membership_discard(&g_state.config_bootstrap, error, sizeof(error)) == 0)
         return true;
-    fprintf(stderr, "lcsd: cannot leave the cluster yet: %s\n", error);
+    lcs_log_error("cannot leave the cluster yet: %s", error);
     return false;
 }
 
@@ -658,7 +647,8 @@ static bool shutdown_daemon(int epoll_fd)
     config_peer_stop();
     resources_begin_graceful_shutdown(epoll_fd);
     uint64_t shutdown_deadline_ms = lcs_now_ms() + ((uint64_t)g_state.cfg.hook_timeout_ms * 2u) + resources_service_operation_timeout_ms() + g_state.cfg.peer_timeout_ms + 100u;
-    while ((!resources_graceful_shutdown_complete() || (!config_peer_stopped() || !config_manager_stopped())) && lcs_now_ms() < shutdown_deadline_ms)
+    while ((!resources_graceful_shutdown_complete() || (!config_peer_stopped() || !config_manager_stopped())) &&
+        (lcs_now_ms() < shutdown_deadline_ms || resources_service_stopping()))
     {
         if (scheduler_run_shutdown_once(&sched) != 0)
             break;

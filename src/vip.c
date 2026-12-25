@@ -809,6 +809,7 @@ int lcs_vip_conflict_check_async(const lcs_config_t *cfg,
         (void)setpgid(0, 0);
         /* The probe needs no daemon listeners or peer connections. */
         (void)close_range(3, ~0u, 0);
+        lcs_log_forget_descriptors();
         vip_probe_test_delay();
         int result = vip_conflict_check_sync(cfg, vip);
         if (result == 0)
@@ -927,6 +928,7 @@ int lcs_vip_operation_async(const lcs_config_t *cfg,
         (void)setpgid(0, 0);
         /* Backend helpers must not retain daemon sockets while blocked. */
         (void)close_range(3, ~0u, 0);
+        lcs_log_forget_descriptors();
         vip_operation_test_delay();
         int rc = action == LCS_VIP_WORKER_ADD ? lcs_vip_add(vip) :
                  action == LCS_VIP_WORKER_DEL ? lcs_vip_del(vip) :

@@ -165,6 +165,7 @@ int scheduler_run_shutdown_once(const scheduler_t *sched)
     lease_process_operations(sched->epoll_fd);
     resources_process_vip_operations(sched->epoll_fd);
     resources_process_service_operations(sched->epoll_fd);
+    resources_retry_failed_stops(sched->epoll_fd);
     resources_progress_handoffs(sched->epoll_fd);
     resources_process_hooks(sched->epoll_fd);
     resources_progress_graceful_shutdown(sched->epoll_fd);

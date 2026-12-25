@@ -317,6 +317,8 @@ The managed unit should not be enabled to start independently on every node. LCS
 
 LCS also replaces `Restart=` in the unit: when the service ends, LCS cancels the waiting restart and starts the service again on an eligible node.
 
+The unit itself limits how long a start or a stop may take (`TimeoutStartSec=`, `TimeoutStopSec=`; 90 seconds by default). LCS waits for that and renews the lease meanwhile. `hook_timeout_ms` applies only to hooks. If a service may take longer than about 100 seconds to stop, also raise `TimeoutStopSec=` of `lcsd.service`, which is 120 seconds.
+
 ## Resource dependencies
 
 `depends_on` declares hard resource dependencies. A resource starts only after all

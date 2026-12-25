@@ -269,6 +269,7 @@ int lcs_config_startup_process(lcs_config_startup_t *startup, uint64_t now_ms)
         if (result)
             return fail(startup, "cannot start startup backend cleanup worker");
         if (timeout < 5000u) timeout = 5000u;
+        if (startup->service_worker) timeout = UINT64_MAX; /* systemd limits it. */
     }
     else
     {

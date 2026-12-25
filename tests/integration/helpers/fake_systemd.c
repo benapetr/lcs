@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Minimal systemd on a private D-Bus socket. Usage: fake_systemd SOCKET STATE LOG
 // STATE holds the unit state, and optionally the ID of its waiting job.
+// STATE.StartUnit and STATE.StopUnit, if present, hold the seconds which that takes.
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -41,7 +43,18 @@ static int handle(sd_bus_message *m, void *data, sd_bus_error *error)
     }
     else if (!strcmp(member, "StartUnit") || !strcmp(member, "StopUnit"))
     {
-        append(member); set_state(!strcmp(member, "StartUnit") ? "active" : "inactive");
+        bool start = !strcmp(member, "StartUnit");
+        char path[4096]; unsigned seconds = 0;
+        snprintf(path, sizeof(path), "%s.%s", state_path, member);
+        file = fopen(path, "r");
+        if (file) { if (fscanf(file, "%u", &seconds) != 1) seconds = 0; fclose(file); }
+        append(member);
+        if (seconds)
+        {
+            set_state(start ? "activating 1" : "deactivating 1");
+            if (!fork()) { sleep(seconds); set_state(start ? "active" : "inactive"); _exit(0); }
+        }
+        else set_state(start ? "active" : "inactive");
         sd_bus_reply_method_return(m, "o", "/job");
     }
     else return 0;

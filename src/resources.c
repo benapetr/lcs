@@ -146,6 +146,7 @@ static void resources_cancel_vip_operation(resource_runtime_t *res,
     res->vip.kill_sent = true;
 }
 
+/* Time for a check of a service. systemd itself limits starts and stops. */
 uint32_t resources_service_operation_timeout_ms(void)
 {
     uint32_t timeout = g_state.cfg.hook_timeout_ms;
@@ -176,10 +177,8 @@ static uint64_t resources_handoff_timeout_recursive(int resource_idx,
         }
     }
     visiting[resource_idx] = false;
-    uint64_t own = resources_service_operation_timeout_ms();
-    uint64_t vip_timeout = resources_vip_operation_timeout_ms();
-    if (vip_timeout > own)
-        own = vip_timeout;
+    uint64_t own = g_state.cfg.resources[resource_idx].type == LCS_RESOURCE_SERVICE ?
+        LCS_SERVICE_STOP_ALLOWANCE_MS : resources_vip_operation_timeout_ms();
     return own + child_max;
 }
 
@@ -245,7 +244,7 @@ static int resources_start_service_operation(int resource_idx, resource_service_
     res->service.pid = pid;
     res->service.op = type;
     res->service.next_op = LCS_SERVICE_OP_NONE;
-    res->service.deadline_ms = lcs_now_ms() + resources_service_operation_timeout_ms();
+    res->service.deadline_ms = type == LCS_SERVICE_OP_HEALTH ? lcs_now_ms() + resources_service_operation_timeout_ms() : 0;
     res->service.kill_sent = false;
     lcs_log_debug("started asynchronous systemd operation resource=%s op=%u pid=%ld", resource->name, (unsigned)type, (long)pid);
     return 0;
@@ -437,7 +436,7 @@ static bool resource_locally_owned_running(int resource_idx)
             res->state == LCS_RES_STOP_FAILED);
 }
 
-static bool resource_dependencies_active_locally(int resource_idx)
+bool resource_dependencies_active_locally(int resource_idx)
 {
     const lcs_resource_config_t *resource = &g_state.cfg.resources[resource_idx];
     for (size_t i = 0; i < resource->depends_on_count; i++)
@@ -1202,6 +1201,17 @@ bool resources_graceful_shutdown_complete(void)
             return false;
     }
     return true;
+}
+
+bool resources_service_stopping(void)
+{
+    for (size_t i = 0; i < g_state.cfg.resource_count; i++)
+    {
+        const resource_runtime_t *res = &g_state.resources[i];
+        if (res->state == LCS_RES_STOPPING && res->service.pid > 0)
+            return true;
+    }
+    return false;
 }
 
 void resources_finish_graceful_shutdown(void)
