@@ -371,6 +371,10 @@ priority = 100
 # REQUIRED: systemd unit name managed through D-Bus.
 systemd_unit = app.service
 
+# OPTIONAL, default false: kill the service if it still runs when its lease ended.
+# Hosts running 1.1 do not know this key.
+# force_kill = true
+
 # OPTIONAL: service resources use the same placement controls and hooks as VIPs.
 group = public
 priority = 50

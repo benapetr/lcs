@@ -49,13 +49,25 @@ static int handle(sd_bus_message *m, void *data, sd_bus_error *error)
         file = fopen(path, "r");
         if (file) { if (fscanf(file, "%u", &seconds) != 1) seconds = 0; fclose(file); }
         append(member);
-        if (seconds)
+        if (seconds && !strcmp(state, "deactivating") && !start) seconds = 0; /* The job exists. */
+        else if (seconds)
         {
             set_state(start ? "activating 1" : "deactivating 1");
-            if (!fork()) { sleep(seconds); set_state(start ? "active" : "inactive"); _exit(0); }
+            if (!fork())
+            {
+                sleep(seconds);
+                file = fopen(state_path, "r"); /* Unless the job was replaced or the unit killed. */
+                if (!file || fscanf(file, "%31s", state) != 1 || strcmp(state, start ? "activating" : "deactivating")) _exit(0);
+                set_state(start ? "active" : "inactive"); _exit(0);
+            }
         }
         else set_state(start ? "active" : "inactive");
         sd_bus_reply_method_return(m, "o", "/job");
+    }
+    else if (!strcmp(member, "KillUnit"))
+    {
+        append(member); set_state("failed");
+        sd_bus_reply_method_return(m, NULL);
     }
     else return 0;
     return 1;

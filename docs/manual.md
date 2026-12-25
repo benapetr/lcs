@@ -310,6 +310,7 @@ Service resources are systemd units managed over D-Bus. They use the same placem
 | Key | Required | Description |
 |-----|----------|-------------|
 | `systemd_unit` | yes | Systemd `.service` unit name, for example `nginx.service`. |
+| `force_kill` | no | `true` kills the service with SIGKILL if it still runs when its lease ended. Default `false`: only systemd decides. |
 
 Systemd service support is enabled by default on systems with `libsystemd` development headers installed. Build `lcsd` with `make WITH_SYSTEMD=0` to explicitly disable service operations. Without systemd support, service resources parse but cannot be started, stopped, or health-checked.
 
@@ -318,6 +319,14 @@ The managed unit should not be enabled to start independently on every node. LCS
 LCS also replaces `Restart=` in the unit: when the service ends, LCS cancels the waiting restart and starts the service again on an eligible node.
 
 The unit itself limits how long a start or a stop may take (`TimeoutStartSec=`, `TimeoutStopSec=`; 90 seconds by default). LCS waits for that and renews the lease meanwhile. `hook_timeout_ms` applies only to hooks. If a service may take longer than about 100 seconds to stop, also raise `TimeoutStopSec=` of `lcsd.service`, which is 120 seconds.
+
+A host which loses contact with the majority stops its services, and another host starts them about `renew_ms` after the lease ended. A service which needs longer to stop then runs on both hosts for a while. If that is worse than a hard end, for example with shared storage, set `force_kill`:
+
+```sh
+lcs resource update app force_kill=true
+```
+
+LCS then kills all processes of the unit when the lease ended, also if no other host is left to take over. Planned stops, moves and configuration changes are never cut short, because the other hosts wait for them. The change does not restart the service. In a configuration file, use the key only when no host runs 1.1 any more, which does not know it.
 
 ## Resource dependencies
 

@@ -527,8 +527,9 @@ and length restrictions. Groups require `type` (`keep-together` or
 (`vip` or `service`) and the existing backend-specific mandatory fields.
 
 Supported resource properties are `address`, `interface`, `systemd_unit`, `group`,
-`home_node`, `priority`, `depends_on`, `pre_start`, `post_start`, `pre_stop`, and
-`post_stop`. VIPs cannot specify `systemd_unit`; services cannot specify `address`
+`home_node`, `priority`, `depends_on`, `pre_start`, `post_start`, `pre_stop`,
+`post_stop`, and `force_kill`. VIPs cannot specify `systemd_unit` or `force_kill`,
+a boolean which defaults to false (see the [manual](manual.md#service-name)); services cannot specify `address`
 or `interface`. Hooks must be empty or absolute paths. `priority` is a positive
 32-bit integer; omission retains the existing sorted-order default.
 `depends_on` is an array of unique resource names; omission means no dependencies.

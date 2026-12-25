@@ -150,6 +150,7 @@ typedef struct
     uint64_t epoch;
     uint64_t lease_id;
     uint64_t next_health_ms;
+    uint64_t next_kill_ms;
     bool stop_post_hook;
     bool handoff;
     int handoff_source_node;

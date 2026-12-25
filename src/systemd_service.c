@@ -232,6 +232,29 @@ static int systemd_service_stop_sync(const lcs_resource_config_t *res)
     return service_call_unit_method(res, "StopUnit", false);
 }
 
+static int systemd_service_kill_sync(const lcs_resource_config_t *res)
+{
+    if (getenv("LCS_SYSTEMD_DRY_RUN"))
+    {
+        lcs_log_info("dry-run systemd kill service %s unit=%s", res->name, res->systemd_unit);
+        return 0;
+    }
+    sd_bus *bus = NULL;
+    if (sd_bus_open_system(&bus) < 0)
+        return -1;
+    /* The stop job, usually there already, prevents a restart by the unit. */
+    (void)sd_bus_call_method(bus, "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
+                             "StopUnit", NULL, NULL, "ss", res->systemd_unit, "replace");
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    int rc = sd_bus_call_method(bus, "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
+                                "KillUnit", &err, NULL, "ssi", res->systemd_unit, "all", (int32_t)SIGKILL);
+    if (rc < 0) /* Also when nothing was left to kill. */
+        lcs_log_debug("systemd KillUnit for service %s unit=%s: %s", res->name, res->systemd_unit, err.message ? err.message : "D-Bus call failed");
+    sd_bus_error_free(&err);
+    sd_bus_unref(bus);
+    return rc < 0 ? -1 : 0;
+}
+
 static int systemd_service_is_active_sync(const lcs_resource_config_t *res)
 {
     if (getenv("LCS_SYSTEMD_DRY_RUN"))
@@ -280,6 +303,12 @@ static int systemd_service_stop_sync(const lcs_resource_config_t *res)
     return LCS_BACKEND_PERMANENT;
 }
 
+static int systemd_service_kill_sync(const lcs_resource_config_t *res)
+{
+    (void)res;
+    return getenv("LCS_SYSTEMD_DRY_RUN") ? 0 : LCS_BACKEND_PERMANENT;
+}
+
 static int systemd_service_is_active_sync(const lcs_resource_config_t *res)
 {
     if (getenv("LCS_SYSTEMD_DRY_RUN"))
@@ -296,6 +325,7 @@ typedef enum
     SYSTEMD_WORKER_START = 1,
     SYSTEMD_WORKER_STOP,
     SYSTEMD_WORKER_CHECK,
+    SYSTEMD_WORKER_KILL,
 } systemd_worker_action_t;
 
 static void systemd_worker_test_delay(void)
@@ -326,12 +356,15 @@ static int systemd_service_spawn_worker(const lcs_resource_config_t *res, system
          * exits while this short-lived worker is waiting on systemd. */
         (void)close_range(3, ~0u, 0);
         lcs_log_forget_descriptors();
-        systemd_worker_test_delay();
+        if (action != SYSTEMD_WORKER_KILL)
+            systemd_worker_test_delay();
         int result = -1;
         if (action == SYSTEMD_WORKER_START)
             result = systemd_service_start_sync(res);
         else if (action == SYSTEMD_WORKER_STOP)
             result = systemd_service_stop_sync(res);
+        else if (action == SYSTEMD_WORKER_KILL)
+            result = systemd_service_kill_sync(res);
         else
             result = systemd_service_is_active_sync(res);
 
@@ -359,6 +392,11 @@ int lcs_systemd_service_stop_async(const lcs_resource_config_t *res, pid_t *pid)
 int lcs_systemd_service_check_async(const lcs_resource_config_t *res, pid_t *pid)
 {
     return systemd_service_spawn_worker(res, SYSTEMD_WORKER_CHECK, pid);
+}
+
+int lcs_systemd_service_kill_async(const lcs_resource_config_t *res, pid_t *pid)
+{
+    return systemd_service_spawn_worker(res, SYSTEMD_WORKER_KILL, pid);
 }
 
 int lcs_systemd_service_collect(pid_t pid, int *result)

@@ -95,7 +95,7 @@ static int decode_resource(const char *name, json_t *object,
 {
     static const char *const keys[] = {
         "type", "address", "interface", "systemd_unit", "group", "home_node",
-        "priority", "depends_on", "pre_start", "post_start", "pre_stop", "post_stop", "birth_revision", "enabled", "policy_revision", NULL
+        "priority", "depends_on", "pre_start", "post_start", "pre_stop", "post_stop", "force_kill", "birth_revision", "enabled", "policy_revision", NULL
     };
     char type[32] = "";
     if (!name_valid(name) || !keys_valid(object, keys) ||
@@ -141,6 +141,10 @@ static int decode_resource(const char *name, json_t *object,
 #undef GET
     if (resource->type == LCS_RESOURCE_VIP && json_object_get(object, "systemd_unit"))
         return -1;
+    json_t *force_kill = json_object_get(object, "force_kill");
+    if (force_kill && (resource->type != LCS_RESOURCE_SERVICE || !json_is_boolean(force_kill)))
+    { lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_OPTION, name, "force_kill", NULL); return -1; }
+    resource->force_kill = json_is_true(force_kill);
     if (resource->type == LCS_RESOURCE_SERVICE &&
         (json_object_get(object, "address") || json_object_get(object, "interface")))
         return -1;
@@ -390,6 +394,8 @@ static json_t *encode_resource(const lcs_resource_config_t *resource,
     PUT("pre_stop", pre_stop);
     PUT("post_stop", post_stop);
 #undef PUT
+    if (resource->force_kill && json_object_set_new(object, "force_kill", json_true()))
+        goto error;
     if (resource->priority_set &&
         json_object_set_new(object, "priority", json_integer(resource->priority)))
         goto error;
@@ -510,7 +516,7 @@ static int apply_options(json_t *object, int argc, const char *const *argv,
 {
     static const char *const resource_options[] = {
         "address", "interface", "systemd_unit", "group", "home_node", "priority",
-        "depends_on", "pre_start", "post_start", "pre_stop", "post_stop", NULL
+        "depends_on", "pre_start", "post_start", "pre_stop", "post_stop", "force_kill", NULL
     };
     static const char *const group_options[] = {"type", "mode", NULL};
     const char *const *allowed = group ? group_options : resource_options;
@@ -571,6 +577,15 @@ static int apply_options(json_t *object, int argc, const char *const *argv,
                 goto out;
             }
             field = json_integer((json_int_t)number);
+        }
+        else if (!group && !strcmp(key, "force_kill"))
+        {
+            if (strcmp(value, "true") && strcmp(value, "false"))
+            {
+                fail_code(diagnostic, LCS_DIAG_INVALID_OPTION, NULL, key, value, err, err_len, "force_kill must be true or false");
+                goto out;
+            }
+            field = json_boolean(!strcmp(value, "true"));
         }
         else if (!group && !strcmp(key, "depends_on"))
         {

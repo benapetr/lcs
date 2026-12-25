@@ -1540,9 +1540,43 @@ void resources_process_vip_operations(int epoll_fd)
     }
 }
 
+/* Another host may start the resource once its lease ended. While others wait
+ * for this host, as during a configuration change, systemd has all the time. */
+static bool resources_lease_lost(int resource_idx, uint64_t now)
+{
+    const resource_runtime_t *res = &g_state.resources[resource_idx];
+    if (!resource_locally_owned_running(resource_idx))
+        return false;
+    if (resource_config_is_fenced(resource_idx) &&
+        !g_state.config_coordinator.failed &&
+        (g_state.config_application_remapping ? g_state.config_freeze_draining : cluster_has_quorum()))
+        return false;
+    return res->lease_deadline_ms ? now >= res->lease_deadline_ms : !cluster_has_quorum();
+}
+
+static void resources_kill_services(uint64_t now)
+{
+    static pid_t workers[LCS_MAX_RESOURCES];
+    for (size_t i = 0; i < LCS_MAX_RESOURCES; i++)
+    {
+        int result;
+        if (workers[i] > 0 && lcs_systemd_service_collect(workers[i], &result) != 0)
+            workers[i] = 0;
+        if (workers[i] > 0 || i >= g_state.cfg.resource_count || !g_state.cfg.resources[i].force_kill ||
+            now < g_state.resources[i].service.next_kill_ms || !resources_lease_lost((int)i, now))
+            continue;
+        g_state.resources[i].service.next_kill_ms = now + 500u;
+        lcs_log_warn("service %s still runs although its lease ended; killing unit %s as configured",
+                     g_state.cfg.resources[i].name, g_state.cfg.resources[i].systemd_unit);
+        if (lcs_systemd_service_kill_async(&g_state.cfg.resources[i], &workers[i]) != 0)
+            workers[i] = 0;
+    }
+}
+
 void resources_process_service_operations(int epoll_fd)
 {
     uint64_t now = lcs_now_ms();
+    resources_kill_services(now);
     for (size_t i = 0; i < g_state.cfg.resource_count; i++)
     {
         resource_runtime_t *res = &g_state.resources[i];

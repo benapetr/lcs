@@ -238,6 +238,11 @@ section defines one managed systemd service resource.
 .TP
 .B systemd_unit
 Systemd `.service` unit name managed through D-Bus.
+.TP
+.B force_kill
+Optional, default false. If true, all processes of the unit are killed with
+SIGKILL when the service still runs although its lease ended, for example on a
+host which lost contact with the others. Planned stops are left to systemd.
 .PP
 Service resources use the same
 .BR group ,

@@ -509,6 +509,8 @@ static int apply_key(lcs_config_t *cfg, section_t sec, char *key, char *value, c
         {
             if (strcmp(key, "systemd_unit") == 0 || strcmp(key, "unit") == 0)
                 return set_string(resource->systemd_unit, sizeof(resource->systemd_unit), value);
+            if (strcmp(key, "force_kill") == 0)
+                return parse_bool(value, &resource->force_kill);
         }
     }
     set_err(err, err_len, line, "unknown key");
@@ -1150,6 +1152,8 @@ uint64_t lcs_config_full_fingerprint(const lcs_config_t *cfg)
         config_hash_string(&hash, resource->systemd_unit);
         config_hash_string(&hash, resource->address);
         config_hash_u64(&hash, resource->priority);
+        if (resource->force_kill) /* Unset, it must match 1.1, which does not know it. */
+            config_hash_string(&hash, "force_kill");
 
         /* Dependencies are a set. Hash them in canonical resource-name order. */
         config_hash_u64(&hash, resource->depends_on_count);

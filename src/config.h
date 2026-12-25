@@ -71,6 +71,7 @@ typedef struct
     uint32_t priority;
     bool priority_set;
     bool interface_normalized;
+    bool force_kill; /* Service only: SIGKILL if it still runs when its lease ended. */
     bool configured_disabled; /* Durable dynamic enabled=false policy. */
     uint64_t policy_revision; /* Last enabled-policy change; zero is default. */
     uint64_t birth_revision; /* Dynamic backend incarnation; zero for INI/bootstrap. */

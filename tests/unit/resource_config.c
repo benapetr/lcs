@@ -51,7 +51,7 @@ static void load_base(void)
         "group = web\npriority = 2\nhome_node = node1\n"
         "pre_start = /bin/true\npost_start = /bin/echo\n"
         "pre_stop = /usr/bin/true\npost_stop = /usr/bin/echo\n"
-        "[service app]\nsystemd_unit = app.service\ngroup = web\n"
+        "[service app]\nsystemd_unit = app.service\ngroup = web\nforce_kill = no\n"
         "priority = 1\ndepends_on = public\n", f) >= 0);
     assert(fclose(f) == 0);
     char err[256];
@@ -151,7 +151,8 @@ static void test_incarnations(void)
     assert(active.resources[0].birth_revision == 5);
     DYNAMIC_EDIT(5, "resource", "update", "aaa", "post_stop=/bin/true", "priority=9");
     assert(active.resources[0].birth_revision == 5); /* Policies/hooks do not replace backend. */
-    DYNAMIC_EDIT(6, "resource", "update", "app", "systemd_unit=other.service");
+    DYNAMIC_EDIT(6, "resource", "update", "app", "systemd_unit=other.service", "force_kill=true");
+    assert(active.resources[1].force_kill && !active.resources[0].force_kill);
     assert(active.resources[1].birth_revision == 7);
     assert(!active.resources[2].birth_revision); /* Untouched bootstrap VIP. */
     DYNAMIC_EDIT(7, "resource", "group", "update", "web", "mode=strict");
@@ -281,6 +282,8 @@ static void test_typed_validation(void)
         {{"resource", "update", "public", "depends_on=app"}, 4, LCS_DIAG_DEPENDENCY_CYCLE, "depends_on"},
         {{"resource", "update", "public", "priority=0"}, 4, LCS_DIAG_INVALID_PRIORITY, "priority"},
         {{"resource", "update", "public", "priority=3", "priority=4"}, 5, LCS_DIAG_DUPLICATE_OPTION, "priority"},
+        {{"resource", "update", "app", "force_kill=maybe"}, 4, LCS_DIAG_INVALID_OPTION, "force_kill"},
+        {{"resource", "update", "public", "force_kill=true"}, 4, LCS_DIAG_INVALID_OPTION, "force_kill"},
         {{"resource", "update", "public", "group=missing"}, 4, LCS_DIAG_UNKNOWN_GROUP, "group"},
         {{"resource", "group", "update", "missing", "mode=strict"}, 5, LCS_DIAG_UNKNOWN_GROUP, ""},
     };
