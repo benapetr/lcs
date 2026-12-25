@@ -1515,6 +1515,7 @@ void peer_close_connection(int epoll_fd, int node_idx, bool mark_offline, const 
     peer->outbound = false;
     peer->conn_state = LCS_PEER_DISCONNECTED;
     peer->start_failed_mask = 0;
+    peer->start_trouble_mask = 0;
     peer->connect_deadline_ms = 0;
     peer->hello_seq = 0;
     peer->in_len = 0;
@@ -2348,6 +2349,7 @@ int peer_decode_resource_frame(int node_idx, const lcs_frame_header_t *wire, con
                 peer->voting_ready = false;
                 peer->initial_sync_complete = false;
                 peer->start_failed_mask = 0;
+                peer->start_trouble_mask = 0;
                 peer->state_sync_pending = true;
                 peer->next_heartbeat_ms = 0;
             }

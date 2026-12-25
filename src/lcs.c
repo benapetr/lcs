@@ -237,6 +237,7 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_JOIN_FAILED: return "the host could not join";
         case LCS_DIAG_STORAGE_UNAVAILABLE: return "configuration cannot be saved on this host, so changes wait; running resources are not affected. Check the disk and the daemon log";
         case LCS_DIAG_OVERTAKEN: return "another change was made first and this one was not made; submit it again with a new request ID";
+        case LCS_DIAG_DEPENDENCY_ELSEWHERE: return "a resource it depends on does not run on the target node; move that resource, the others follow";
         case LCS_DIAG_ONE_HOST: return "the cluster has quorum; remove one host at a time";
         default: return "unrecognized server error code; inspect daemon logs";
     }

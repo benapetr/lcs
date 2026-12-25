@@ -285,6 +285,7 @@ static int install(void *context, const lcs_config_reconcile_view_t *view, char 
             {
                 g_state.resources[i].disabled = false; g_state.resources[i].start_failed = false;
                 g_state.resources[i].activation_result = 0; g_state.resources[i].activation_attempts = 0;
+                g_state.resources[i].start_trouble_until_ms = 0;
                 uint64_t now = lcs_now_ms();
                 g_state.resources[i].disabled_generation = now > g_state.resources[i].disabled_generation ?
                     now : g_state.resources[i].disabled_generation + 1;

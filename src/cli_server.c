@@ -276,13 +276,21 @@ static void cli_server_queue_clear_conflict(int epoll_fd, int slot_idx, uint32_t
         } else
         {
             resource_runtime_t *res = &g_state.resources[resource_idx];
-            if (res->state != LCS_RES_CONFLICT)
+            bool stop_failed = res->state == LCS_RES_STOP_FAILED;
+            if (stop_failed && res->owner_node >= 0 && cluster_node_is_online((size_t)res->owner_node))
+            {
+                code = LCS_DIAG_STOP_FAILED;
+                snprintf(message, sizeof(message), "the host where the stop failed is running; repair it there");
+            } else if (res->state != LCS_RES_CONFLICT && !stop_failed)
             {
                 status = 0;
                 code = LCS_DIAG_OK;
                 snprintf(message, sizeof(message), "VIP is not in conflict state");
             } else
             {
+                if (stop_failed)
+                    lcs_log_warn("administrator confirmed that %s no longer runs resource %s",
+                                 cluster_node_name_or_none(res->owner_node), g_state.cfg.resources[resource_idx].name);
                 res->epoch++;
                 res->owner_node = -1;
                 res->owner_instance_id = 0;

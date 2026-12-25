@@ -9,9 +9,35 @@
 #include "log.h"
 #include "move.h"
 
+/* A host which just returned gets its resources when it recovered. One which
+ * does not recover must not keep them stopped. */
+static bool group_node_recovers_soon(int node)
+{
+    uint64_t since = g_state.peers[node].recovering_since_ms;
+    return cluster_node_is_online((size_t)node) && since &&
+        lcs_now_ms() - since < (uint64_t)g_state.cfg.lease_ms + g_state.cfg.peer_timeout_ms + 2000u;
+}
+
+bool group_node_can_start(int resource_idx, int node)
+{
+    if (node < 0 || (size_t)node >= g_state.cfg.node_count || g_state.cfg.nodes[node].role != LCS_NODE_FULL ||
+        cluster_node_state((size_t)node) != LCS_NODE_ONLINE) return false;
+    const resource_runtime_t *own = &g_state.resources[resource_idx];
+    if (node == g_state.self_index ? own->start_failed || own->start_trouble_until_ms :
+        ((g_state.peers[node].start_failed_mask | g_state.peers[node].start_trouble_mask) >> resource_idx) & 1u) return false;
+    const lcs_resource_config_t *resource = &g_state.cfg.resources[resource_idx];
+    for (size_t i = 0; i < resource->depends_on_count; i++)
+    {
+        const resource_runtime_t *dependency = &g_state.resources[resource->depends_on_idx[i]];
+        if (dependency->owner_node != node || dependency->state != LCS_RES_ACTIVE) return false;
+    }
+    return true;
+}
+
 static bool group_node_available(int resource_idx, int node)
 {
-    if (node < 0 || !cluster_node_is_online((size_t)node) || g_state.cfg.nodes[node].role != LCS_NODE_FULL) return false;
+    if (node < 0 || g_state.cfg.nodes[node].role != LCS_NODE_FULL ||
+        (node != g_state.self_index && cluster_node_state((size_t)node) != LCS_NODE_ONLINE && !group_node_recovers_soon(node))) return false;
     return node == g_state.self_index ? !g_state.resources[resource_idx].start_failed :
         !(g_state.peers[node].start_failed_mask & (UINT32_C(1) << resource_idx));
 }
@@ -332,6 +358,7 @@ static int group_keep_together_rebalance(int epoll_fd, int group_idx)
             res->state != LCS_RES_ACTIVE ||
             res->owner_node < 0 ||
             res->owner_node == target ||
+            !group_node_can_start((int)i, target) ||
             group_resource_at_unblocked_home((int)i))
             continue;
 
@@ -364,7 +391,10 @@ static int group_anti_affinity_rebalance(int epoll_fd, int group_idx)
             group_active_member_count_on_node(group_idx, res->owner_node) < 2)
             continue;
 
-        int unused = group_first_unused_online_full_member((int)i);
+        int unused = -1;
+        for (size_t node = 0; node < g_state.cfg.node_count && unused < 0; node++)
+            if (group_node_can_start((int)i, (int)node) && !group_node_hosts_member((int)i, (int)node))
+                unused = (int)node;
         if (unused < 0)
             continue;
 

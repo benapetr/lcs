@@ -117,6 +117,10 @@ void cluster_recompute_votes(void)
                 lcs_log_info("peer %s offline", g_state.cfg.nodes[i].name);
             g_state.peers[i].online = false;
         }
+        if (!online || voting_ready)
+            g_state.peers[i].recovering_since_ms = 0;
+        else if (!g_state.peers[i].recovering_since_ms)
+            g_state.peers[i].recovering_since_ms = now;
         if (online)
         {
             membership_mask |= 1ull << i;
@@ -132,6 +136,10 @@ void cluster_recompute_votes(void)
     g_state.votes_seen = votes;
 }
 
+/* What happened on the sending host, whoever runs the resource now. */
+#define STATE_START_TROUBLE 0x40u
+#define STATE_START_FAILED  0x80u
+
 int cluster_encode_state(unsigned char *payload, size_t cap, size_t *len)
 {
     lcs_buf_writer_t w;
@@ -146,7 +154,9 @@ int cluster_encode_state(unsigned char *payload, size_t cap, size_t *len)
         if (lcs_buf_put_u16(&w, (uint16_t)i) != 0 ||
             lcs_buf_put_u16(&w, owner) != 0 ||
             lcs_buf_put_u64(&w, res->owner_instance_id) != 0 ||
-            lcs_buf_put_u8(&w, (uint8_t)(g_state.resource_generation_enabled && res->start_failed && res->owner_node < 0 ? LCS_RES_START_FAILED : res->state)) != 0 ||
+            lcs_buf_put_u8(&w, (uint8_t)((g_state.resource_generation_enabled && res->start_failed && res->owner_node < 0 ? LCS_RES_START_FAILED : res->state) |
+                (g_state.resource_generation_enabled && res->start_failed ? STATE_START_FAILED : 0) |
+                (g_state.resource_generation_enabled && res->start_trouble_until_ms ? STATE_START_TROUBLE : 0))) != 0 ||
             lcs_buf_put_u64(&w, res->epoch) != 0 ||
             lcs_buf_put_u64(&w, res->lease_id) != 0 ||
             lcs_buf_put_u64(&w, res->lease_deadline_ms > lcs_now_ms() ?
@@ -168,7 +178,7 @@ typedef struct
     uint16_t id;
     uint16_t owner;
     uint64_t owner_instance_id;
-    uint8_t state;
+    uint8_t state, start_flags;
     uint64_t epoch;
     uint64_t lease_id;
     uint64_t remaining_ms;
@@ -277,6 +287,11 @@ int cluster_apply_state(const void *payload, size_t len, int source_node_idx)
             lcs_buf_get_fixed_string(&r, entry.reason, sizeof(entry.reason), LCS_REASON_MAX + 1) != 0)
             return cluster_reject_state(source_node_idx, n, "truncated or malformed entry");
 
+        if (g_state.resource_generation_enabled)
+        {
+            entry.start_flags = entry.state & (STATE_START_FAILED | STATE_START_TROUBLE);
+            entry.state &= (uint8_t)~(STATE_START_FAILED | STATE_START_TROUBLE);
+        }
         const char *validation_error = cluster_validate_state_entry(&entry);
         if (validation_error)
             return cluster_reject_state(source_node_idx, n, validation_error);
@@ -299,8 +314,11 @@ int cluster_apply_state(const void *payload, size_t len, int source_node_idx)
         if (source_node_idx >= 0)
         {
             uint32_t mask = UINT32_C(1) << id;
-            if (entry->state == LCS_RES_START_FAILED) g_state.peers[source_node_idx].start_failed_mask |= mask;
-            else g_state.peers[source_node_idx].start_failed_mask &= ~mask;
+            peer_runtime_t *peer = &g_state.peers[source_node_idx];
+            if (entry->state == LCS_RES_START_FAILED || (entry->start_flags & STATE_START_FAILED)) peer->start_failed_mask |= mask;
+            else peer->start_failed_mask &= ~mask;
+            if (entry->start_flags & STATE_START_TROUBLE) peer->start_trouble_mask |= mask;
+            else peer->start_trouble_mask &= ~mask;
         }
         if (entry->state == LCS_RES_START_FAILED) entry->state = LCS_RES_STOPPED;
         resource_runtime_t *res = &g_state.resources[id];

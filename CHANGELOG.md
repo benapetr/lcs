@@ -4,6 +4,11 @@
 
 - A silent host no longer stops resources on the other hosts. Leases are taken and renewed as soon as a majority agrees.
 - One host can run all 32 resources. Previously renewals and releases failed above about 8.
+- Services may take as long to start and stop as their unit allows, instead of 5 seconds. Stopping `lcsd` waits for them; the packaged unit allows 120 seconds.
+- After a failed stop is repaired, or its host restarted, the resource runs again. `resource clear-conflict` confirms that a dead host is off.
+- Resources are no longer interrupted to move them to a host which cannot run them: one which is recovering, failed to start them, or lacks a resource they depend on. A recovering host no longer keeps resources stopped.
+- An administrative stop waits for the `pre_stop` hook.
+- `lcsd` can no longer hang on SIGTERM when nothing reads its log. Services also work with syslog enabled.
 - A service which systemd restarts by itself is stopped before another host starts it, so it no longer runs twice. A reloading service keeps running.
 - Once a host has cluster state, only the `[cluster]` section of its configuration file counts. Leftover or invalid other sections no longer prevent a start.
 - The manual describes how to replace a host with damaged state, rebuild a lost cluster from an exported configuration, continue an upgrade without a lost node, and go back to 1.1. Each procedure is an automated test.

@@ -301,7 +301,7 @@ For `keep-together` groups, a manual `lcs resource move` request for any group m
 | `pre_stop` | no | — | Absolute path to a script run before planned VIP removal. |
 | `post_stop` | no | — | Absolute path to a script run after planned VIP removal. |
 
-If `home_node` is set, LCS places and rebalances the VIP back to that node whenever the node is online. If `home_node` is not set, ungrouped VIPs keep the existing behavior and remain wherever they were last placed unless failover moves them. A manual `lcs resource move` away from the home node blocks automatic return for that VIP; a later manual move back to the configured home node clears the block.
+If `home_node` is set, LCS places and rebalances the VIP back to that node whenever the node is online. It does not move a running resource there while the node is recovering, while a resource it depends on runs elsewhere, or for 5 minutes after a start failed there. `resource start` on that node ends the 5 minutes. If `home_node` is not set, ungrouped VIPs keep the existing behavior and remain wherever they were last placed unless failover moves them. A manual `lcs resource move` away from the home node blocks automatic return for that VIP; a later manual move back to the configured home node clears the block.
 
 ## `[service NAME]`
 
@@ -349,7 +349,7 @@ Recovery uses saved applied and retained predecessor definitions with epoch/leas
 ID zero, since ownership is unknown. Retained stop-hook programs must remain
 usable and idempotent while recovery records reference them. A failing or missing hook of an earlier definition is only logged once the resource is confirmed stopped. See [startup cleanup](dynamic-config-application.md#explicit-startup-backend-cleanup).
 
-A hook must exit with status `0` to be considered successful. If `pre_start` fails or times out, activation is aborted and the lease is released. If `pre_stop` fails or times out, the failure is logged but the VIP is still removed. Hook execution runs asynchronously in the daemon event loop, so peer communication and lease renewal continue while a hook is running. If quorum is lost or the local lease expires during a hook, `lcsd` skips any remaining stop hooks and removes the VIP immediately.
+A hook must exit with status `0` to be considered successful. If `pre_start` fails or times out, activation is aborted and the lease is released. If `pre_stop` fails or times out, the failure is logged but the VIP is still removed. An administrative stop waits for `pre_stop`. Hook execution runs asynchronously in the daemon event loop, so peer communication and lease renewal continue while a hook is running. If quorum is lost or the local lease expires during a hook, `lcsd` skips any remaining stop hooks and removes the VIP immediately.
 
 ---
 
@@ -472,7 +472,7 @@ Commands:
 | `resource stop RESOURCE` | Administratively stop a resource in cluster memory and release it through the normal stop path, including hooks. The stop is not persisted across a full cluster restart. |
 | `resource enable RESOURCE` | Persistently enable a disabled dynamic definition and allow normal placement. Already enabled succeeds without changes; use `resource start` to clear runtime stops/failures. |
 | `resource disable RESOURCE` | Persistently disable a dynamic definition and drain it through normal stopping. Survives a full cluster restart. |
-| `resource clear-conflict RESOURCE` | Clear a resource conflict state after an administrator has inspected and fixed the underlying address conflict. |
+| `resource clear-conflict RESOURCE` | Clear a resource conflict state after an administrator has inspected and fixed the underlying address conflict. Also confirms that a host which is offline with a failed stop is really off. |
 
 `lcs status` shows how long the observed cluster membership has stayed in the current shape. This timer resets whenever any node changes between online and offline, including `3/3 -> 2/3`, `2/3 -> 3/3`, or `2/3` with one offline node changing to `2/3` with a different offline node.
 
@@ -687,7 +687,7 @@ The target node activates the VIP only after it holds a current majority lease f
 
 `lcs resource stop RESOURCE` sets an in-memory administrative stop flag for the resource and broadcasts it to the cluster. If the resource is active, the owner releases it using the same stop path as planned handoff and shutdown, including `pre_stop` and `post_stop` hooks. Automatic placement and rebalance skip the resource while the flag is set.
 
-If local removal fails, the owner enters `stop_failed` and keeps ownership visible instead of reporting a safe release. After fixing the local cause, run `lcs resource stop RESOURCE` again on that node to retry cleanup. If the resource cannot be proven stopped, fence or reboot the node before starting the resource elsewhere.
+If local removal fails, the owner enters `stop_failed` and keeps ownership visible instead of reporting a safe release. After fixing the local cause, run `lcs resource stop RESOURCE` again on that node to retry cleanup. If the resource cannot be proven stopped, fence or reboot the node. When it returns and has cleaned up, the resource starts again by itself. If the node stays off, run `lcs resource clear-conflict RESOURCE` on another node. **Do that only when the node is certainly off**, otherwise the resource may run twice. While the node is online the command is refused.
 
 `lcs resource start RESOURCE` clears that flag and allows normal placement to start the resource again. The flag is intentionally not persisted; if the whole cluster is restarted, resources start according to the persistent enabled policy and normal placement rules.
 

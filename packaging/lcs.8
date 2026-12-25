@@ -381,6 +381,8 @@ The stop is not persisted across a full cluster restart.
 Clear the conflict state for
 .I RESOURCE
 after an administrator has inspected and resolved the underlying IP conflict.
+Also confirms that a host which is offline with a failed stop is really off, so
+that the resource may start elsewhere. Refused while that host is online.
 .SH EXAMPLES
 .TP
 Show local cluster status:

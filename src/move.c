@@ -411,6 +411,14 @@ static void move_start_target(int epoll_fd, move_runtime_t *move)
         move_complete(epoll_fd, move);
         return;
     }
+    /* Check before the owner stops it. */
+    if (!cluster_local_voting_ready() || !resource_dependencies_active_locally(move->resource_idx))
+    {
+        move_set_failed(move, cluster_local_voting_ready() ? "a resource it depends on does not run on the target node" :
+            "target node is still recovering and cannot vote");
+        move_complete(epoll_fd, move);
+        return;
+    }
     move->old_owner_idx = res->owner_node;
     move->old_epoch = res->epoch;
     move->old_lease_id = res->lease_id;
@@ -512,7 +520,7 @@ int move_start_internal(int epoll_fd, int resource_idx, int target_idx, const ch
         return -1;
     if (!cluster_has_quorum() ||
         g_state.cfg.nodes[target_idx].role != LCS_NODE_FULL ||
-        !cluster_node_is_online((size_t)target_idx) ||
+        !group_node_can_start(resource_idx, target_idx) ||
         move_active_for_resource(resource_idx) ||
         lease_operation_active(resource_idx))
         return -1;
@@ -597,6 +605,14 @@ int move_start_cli_server(int epoll_fd, int cli_server_slot, uint32_t cli_server
                      g_state.cfg.resources[anchor_idx].name);
         resource_idx = anchor_idx;
     }
+    const lcs_resource_config_t *resource = &g_state.cfg.resources[resource_idx];
+    for (size_t i = 0; i < resource->depends_on_count; i++)
+        if (g_state.resources[resource->depends_on_idx[i]].owner_node != target_idx)
+        {
+            move_fail_immediate_cli_server(epoll_fd, cli_server_slot, cli_server_id, cli_server_seq, LCS_DIAG_DEPENDENCY_ELSEWHERE,
+                                           "a resource it depends on does not run on the target node");
+            return -1;
+        }
     unsigned char planned_req[LCS_MOVE_REQ_PAYLOAD_SIZE];
     size_t planned_req_len = 0;
     if (lcs_encode_move_req(planned_req, sizeof(planned_req), &planned_req_len,

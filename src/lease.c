@@ -151,7 +151,9 @@ int lease_accept_message(uint16_t type, const void *payload, size_t len, int sou
     uint64_t now = lcs_now_ms();
     lease_expire_grant(grant, now);
 
-    if (res->state == LCS_RES_CONFLICT || res->state == LCS_RES_STOP_FAILED)
+    bool repaired = type == LCS_MSG_LEASE_RELEASE && res->state == LCS_RES_STOP_FAILED && res->owner_node == (int)owner_node &&
+        res->owner_instance_id == sender_instance_id && res->epoch == epoch && res->lease_id == lease_id;
+    if (res->state == LCS_RES_CONFLICT || (res->state == LCS_RES_STOP_FAILED && !repaired))
         return -1;
     if (g_state.config_runtime.activation.store && !g_state.resource_generation_enabled &&
         (type == LCS_MSG_LEASE_REQ || (type == LCS_MSG_LEASE_RENEW &&

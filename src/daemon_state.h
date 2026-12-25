@@ -175,6 +175,7 @@ typedef struct
     bool home_blocked;
     bool disabled;
     bool start_failed;
+    uint64_t start_trouble_until_ms; /* A start failed here lately; running elsewhere is better. */
     int activation_result, cleanup_result;
     unsigned activation_attempts, cleanup_attempts;
     uint64_t next_cleanup_attempt_ms, last_failure_log_ms;
@@ -241,6 +242,8 @@ typedef struct
     uint64_t next_heartbeat_ms;
     bool state_sync_pending;
     uint32_t start_failed_mask;
+    uint32_t start_trouble_mask;
+    uint64_t recovering_since_ms;
     uint64_t connect_deadline_ms;
     uint32_t hello_seq;
     uint32_t backoff_ms;

@@ -176,6 +176,7 @@ presentation independently. The mnemonic is stable machine-facing output.
 | 73 | `one-host-at-a-time` |
 | 74 | `storage-unavailable` |
 | 75 | `overtaken` |
+| 76 | `dependency-elsewhere` |
 
 Ordinary local status format **1005** keeps the resource layout and uses its
 former disabled byte as flags: bit 0 runtime stop, bit 1 persistent disable,

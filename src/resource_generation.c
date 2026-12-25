@@ -71,6 +71,7 @@ int peer_install_resource_generation(int epoll_fd, const lcs_config_value_t *val
         /* Preserve the peer's monotonic generation observation across local
          * remapping. Resource RPCs were cancelled against the old table. */
         g_state.peers[i].start_failed_mask = 0;
+        g_state.peers[i].start_trouble_mask = 0;
         g_state.peers[i].resource_generation_matches = false;
     }
     return 0;
