@@ -886,10 +886,11 @@ selected value across an ACCEPT_RESERVING phase. The shared worker persists or
 checks that value's exact ID/base/fingerprint before a second worker persists
 acceptance. No positive ACK or vote completion is produced by reservation alone.
 Exact known identities are allowed for protocol retries and highest-accepted
-recovery; changing their fingerprint or exhausting space for a new identity
-rejects the vote without replacing an accepted value. Stale/rejected ballots do
-not consume history entries. Request checks and acceptance retain separate
-completion counters and exclude every other configuration writer between phases.
+recovery. A different record with the same ID, left by a use of that ID on this
+host only, is replaced. IDs are checked where a change is submitted; local
+history never refuses a vote. Stale/rejected ballots do not consume history
+entries. Request checks and acceptance retain separate completion counters and
+exclude every other configuration writer between phases.
 
 If reservation persistence is uncertain, both handles require recovery. If the
 later acceptance is uncertain, the durable request fact remains, but the agreement
@@ -915,10 +916,9 @@ learned durably; they do not wait for or imply history durability, application o
 client success. If observation fails or is cancelled, a known decision cannot
 become aborted/unknown merely because bookkeeping failed. The coordinator fences
 further configuration work and requires recovery; the durable agreement remains
-the source of the learned decision. Conflicting identities or insufficient space
-for a previously unseen learned request also fence progress without rolling the
-decision back. An exact duplicate LEARN can finish missing observation after a
-healthy disk recovery. Existing history alone is not proof of lifecycle readiness;
+the source of the learned decision. A different local record with the
+ID of a learned request is replaced, also when it is found at startup. An exact
+duplicate LEARN can finish missing observation after a healthy disk recovery. Existing history alone is not proof of lifecycle readiness;
 public definition commands additionally require activated JSON authority and local
 admission, as described in [runtime commands](resource-json.md#runtime-definition-commands).
 

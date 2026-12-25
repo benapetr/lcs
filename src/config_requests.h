@@ -76,6 +76,11 @@ int lcs_config_requests_reserve_client(lcs_config_requests_t *history, const lcs
                                          uint64_t expected_revision, const char *expected_digest,
                                          const lcs_config_value_t *requested, const char *client_digest,
                                          char *err, size_t err_len);
+/* Record a value which this host is about to accept. IDs are checked where a
+ * change is submitted; here a different record with the same ID is replaced,
+ * because local history must not refuse what the cluster agrees on. */
+int lcs_config_requests_accept(lcs_config_requests_t *history, const lcs_config_agreement_t *agreement,
+                               const lcs_config_value_t *value, char *err, size_t err_len);
 /* Hash exact ordered argv, request ID, static membership and normalized expected
  * base. Callers must resolve an omitted base to the original stored base for a
  * known ID, never to a later current revision. No journal I/O or retry authority.
@@ -90,7 +95,8 @@ int lcs_config_requests_import_client_digest(const lcs_config_t *base, const cha
                                                uint64_t expected_revision, const char *expected_digest,
                                                const char *document, size_t length,
                                                char digest[LCS_CONFIG_DIGEST_SIZE], char *err, size_t err_len);
-/* Only the current exact learned majority decision can become committed. No
+/* Only the current exact learned majority decision can become committed. It
+ * replaces a different local record with the same ID. No
  * acceptance/promise, revision comparison or timer proves commitment/admission. */
 int lcs_config_requests_observe(lcs_config_requests_t *history, const lcs_config_agreement_t *agreement,
                                   char *err, size_t err_len);
@@ -111,8 +117,8 @@ int lcs_config_requests_apply(lcs_config_requests_t *history, const lcs_config_a
 int lcs_config_requests_check_application(const lcs_config_requests_t *history,
                                             const lcs_config_application_t *application, char *err, size_t err_len);
 /* Same-host worker handoff, not network evidence. Import may append immutable
- * identities and advance committed/applied bits; it cannot drop/reorder/regress
- * history or change an existing descriptor, including its absence. */
+ * identities and advance committed/applied bits. One append may displace one
+ * record: the oldest of a full history, or the one with the same ID. */
 int lcs_config_requests_export(const lcs_config_requests_t *history, char **document, size_t *length, char *err, size_t err_len);
 int lcs_config_requests_import(lcs_config_requests_t *history, const char *document, size_t length, char *err, size_t err_len);
 #endif

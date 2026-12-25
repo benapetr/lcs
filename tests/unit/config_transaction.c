@@ -919,7 +919,7 @@ static void test_accept_identity_failures(void)
         lcs_config_value_clear(&value); cleanup();
     }
 }
-static void test_accept_history_conflicts_and_capacity(void)
+static void test_accept_despite_history(void)
 {
     for (unsigned mode = 0; mode < 3; mode++)
     {
@@ -950,18 +950,18 @@ static void test_accept_history_conflicts_and_capacity(void)
         assert(!send_control(1, &control)); await_operation(&nodes[1], 0);
         assert(!send_value(1, 2, LCS_CONFIG_TRANSFER_ACCEPT, 0, &value, 32));
         await_operation(&nodes[1], 1);
-        if (mode == 1)
+        if (mode < 2)
         {
-            /* A full history does not cost this member its vote. */
+            /* Neither a full history nor another use of the ID costs this member its vote. */
             assert(nodes[1].received.result == LCS_CONFIG_TX_OK && nodes[1].runtime.agreement.accepted.document);
-            assert(nodes[1].runtime.requests.count == LCS_CONFIG_REQUEST_HISTORY_MAX);
+            assert(nodes[1].runtime.requests.count == (mode ? LCS_CONFIG_REQUEST_HISTORY_MAX : 1u));
+            assert(!strcmp(lcs_config_requests_find(&nodes[1].runtime.requests, value.request_id)->value_digest, value.digest));
             lcs_config_value_clear(&value); cleanup();
             continue;
         }
         assert(nodes[1].received.result == LCS_CONFIG_TX_REJECTED && !nodes[1].coordinator.failed);
         assert(!nodes[1].runtime.agreement.accepted.document && !nodes[1].coordinator.accepting.document);
-        assert(nodes[1].coordinator.completed_requests == (mode == 2 ? 0u : 1u));
-        assert(nodes[1].runtime.requests.count == (mode == 0 ? 1u : 0u));
+        assert(!nodes[1].coordinator.completed_requests && !nodes[1].runtime.requests.count);
         lcs_config_value_clear(&value); cleanup();
     }
 }
@@ -1082,7 +1082,7 @@ static void test_learned_observation_failures(void)
         lcs_config_value_clear(&value); cleanup();
     }
 }
-static void test_learned_observation_rejections(void)
+static void test_learned_observation_replaces_history(void)
 {
     for (unsigned mode = 0; mode < 2; mode++)
     {
@@ -1109,20 +1109,10 @@ static void test_learned_observation_rejections(void)
         forbid_io = true;
         assert(!send_value(1, 1, LCS_CONFIG_TRANSFER_LEARN, 3, &value, 32));
         until_observing(&nodes[1]); until_history_finished(&nodes[1]);
-        if (mode)
-        {
-            /* A full history must not stop a member which learns a decision. */
-            assert(!nodes[1].coordinator.failed && nodes[1].coordinator.last_request_result == LCS_CONFIG_REQUEST_RECORDED);
-            assert(lcs_config_requests_find(&nodes[1].runtime.requests, "learned-identity")->committed);
-            lcs_config_value_clear(&value); cleanup();
-            continue;
-        }
-        assert(nodes[1].coordinator.failed && nodes[1].runtime.requests.poisoned);
-        assert(nodes[1].coordinator.completed_votes == 1 && nodes[1].coordinator.completed_requests == 1);
-        assert(nodes[1].coordinator.last_request_result == LCS_CONFIG_REQUEST_CONFLICT);
-        lcs_config_transactions_process(&nodes[1].transactions, 1000, receive, &nodes[1]);
-        assert(nodes[1].received.result == LCS_CONFIG_TX_OK && nodes[1].runtime.agreement.committed.revision == 1);
-        for (size_t i = 0; i < nodes[1].runtime.requests.count; i++) assert(!nodes[1].runtime.requests.records[i].committed);
+        /* Neither a full history nor another use of the ID stops a member which learns a decision. */
+        assert(!nodes[1].coordinator.failed && nodes[1].coordinator.last_request_result == LCS_CONFIG_REQUEST_RECORDED);
+        const lcs_config_request_record_t *record = lcs_config_requests_find(&nodes[1].runtime.requests, "learned-identity");
+        assert(record->committed && !strcmp(record->value_digest, value.digest));
         lcs_config_value_clear(&value); cleanup();
     }
 }
@@ -1342,11 +1332,11 @@ int main(void)
     test_proposal_history_admission();
     test_accept_identity_durability();
     test_accept_identity_failures();
-    test_accept_history_conflicts_and_capacity();
+    test_accept_despite_history();
     test_accept_cancellation_recovery();
     test_learned_observation_order();
     test_learned_observation_failures();
-    test_learned_observation_rejections();
+    test_learned_observation_replaces_history();
     test_proposer_observation_failure_retains_decision();
     test_checkpoint_sync();
     test_codecs_and_session_admission();

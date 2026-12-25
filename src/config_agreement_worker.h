@@ -24,6 +24,7 @@ typedef enum
     LCS_CONFIG_REQUEST_OBSERVE = 10,
     LCS_CONFIG_REQUEST_OPEN = 11,
     LCS_CONFIG_REQUEST_APPLY = 12,
+    LCS_CONFIG_REQUEST_ACCEPT = 13, /* RESERVE for a value to accept: replaces a different record. */
 } lcs_config_agreement_action_t;
 
 typedef struct

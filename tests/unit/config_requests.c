@@ -353,7 +353,7 @@ static void runtime_recovery(void)
     assert(!lcs_config_runtime_open(&runtime, &store, &base, error, sizeof(error)));
     assert(runtime.requests.count == 2 && runtime.requests.records[0].committed && !runtime.requests.records[1].committed);
     lcs_config_runtime_close(&runtime); forbid_sync = false;
-    for (unsigned mode = 0; mode < 5; mode++)
+    for (unsigned mode = 0; mode < 6; mode++)
     {
         lcs_config_requests_t *bad = malloc(sizeof(*bad)); assert(bad); *bad = history;
         if (mode == 0) bad->records[1].base_revision++;
@@ -361,12 +361,24 @@ static void runtime_recovery(void)
         if (mode == 2) memset(bad->records[1].value_digest, 'f', 64);
         if (mode == 3) memset(bad->records[0].value_digest, 'f', 64);
         if (mode == 4) bad->records[1].committed = true;
+        if (mode == 5) { bad->records[0].committed = false; memset(bad->records[0].value_digest, 'f', 64); }
         char *document; size_t size;
         assert(!lcs_config_requests_export(bad, &document, &size, error, sizeof(error))); free(bad);
         assert(!lcs_config_store_write(&store, "requests.json", document, size, error, sizeof(error)));
         forbid_sync = true;
-        assert(lcs_config_runtime_open(&runtime, &store, &base, error, sizeof(error)) < 0);
-        assert(strstr(error, "contradict") && !runtime.base && !runtime.requests.store);
+        if (mode == 2 || mode == 5)
+        {
+            /* Another use of the ID of the accepted or agreed change is only forgotten. */
+            assert(!lcs_config_runtime_open(&runtime, &store, &base, error, sizeof(error)));
+            assert(runtime.requests.count == 1);
+            assert(!strcmp(runtime.requests.records[0].id, mode == 2 ? "recovered-request" : "accepted-request"));
+            lcs_config_runtime_close(&runtime);
+        }
+        else
+        {
+            assert(lcs_config_runtime_open(&runtime, &store, &base, error, sizeof(error)) < 0);
+            assert(strstr(error, "contradict") && !runtime.base && !runtime.requests.store);
+        }
         forbid_sync = false;
         char *after; size_t after_size;
         assert(!lcs_config_store_read(&store, "requests.json", &after, &after_size, LCS_CONFIG_REQUEST_RECORD_MAX, error, sizeof(error)));

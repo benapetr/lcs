@@ -186,12 +186,15 @@ int lcs_config_requests_import(lcs_config_requests_t *history, const char *docum
     strcpy(next->member, history->member); strcpy(next->membership, history->membership);
     int result = load(next, document, length, err, err_len);
     if (!result && next->count < history->count) result = -1;
-    /* One new entry may have displaced one old entry of a full history. */
+    /* One new entry may have displaced an old one: of a full history, or with the same ID. */
     size_t skipped = 0;
     for (size_t i = 0; !result && i < history->count; i++)
     {
         const lcs_config_request_record_t *old = &history->records[i], *new = &next->records[i - skipped];
-        if (!skipped && history->count == LCS_CONFIG_REQUEST_HISTORY_MAX && !same_identity(new, old)) { skipped = 1; continue; }
+        const lcs_config_request_record_t *last = &next->records[next->count - 1];
+        bool replaced = !strcmp(last->id, old->id) && !same_identity(last, old);
+        if (!skipped && !same_identity(new, old) && (replaced || history->count == LCS_CONFIG_REQUEST_HISTORY_MAX))
+        { skipped = 1; continue; }
         if (!same_identity(new, old) || strcmp(new->client_digest, old->client_digest) ||
             (old->committed && !new->committed) || (old->applied && !new->applied)) result = -1;
     }
@@ -206,35 +209,36 @@ static bool bound(const lcs_config_requests_t *history, const lcs_config_agreeme
         history->store == agreement->store && history->base == agreement->base &&
         !strcmp(history->member, agreement->member) && !strcmp(history->membership, agreement->membership);
 }
-static int validate_agreement(const lcs_config_requests_t *history,
-                                 const lcs_config_agreement_t *agreement, char *err, size_t err_len)
+static void forget(lcs_config_requests_t *history, size_t index)
+{
+    history->count--;
+    memmove(&history->records[index], &history->records[index + 1], (history->count - index) * sizeof(history->records[0]));
+}
+/* The agreement decides. A different record with the ID of the agreed or
+ * accepted change remains from an ID which was used again on another host. */
+static int follow_agreement(lcs_config_requests_t *history,
+                            const lcs_config_agreement_t *agreement, char *err, size_t err_len)
 {
     if (!bound(history, agreement)) return fail(err, err_len, "history/agreement binding requires recovery");
-    for (size_t i = 0; i < history->count; i++)
+    const lcs_config_value_t *committed = &agreement->committed, *accepted = &agreement->accepted;
+    for (size_t i = history->count; i-- > 0;)
     {
         const lcs_config_request_record_t *r = &history->records[i];
-        const lcs_config_value_t *committed = &agreement->committed;
-        bool current_id = !strcmp(r->id, committed->request_id);
+        bool current = r->base_revision + 1 == committed->revision && !strcmp(r->id, committed->request_id) &&
+            !strcmp(r->base_digest, agreement->parent_digest) && !strcmp(r->value_digest, committed->digest);
         if (r->base_revision > committed->revision ||
             (r->base_revision == committed->revision &&
              (r->committed || strcmp(r->base_digest, committed->digest))) ||
-            ((current_id || (r->committed && r->base_revision + 1 == committed->revision)) &&
-             (r->base_revision + 1 != committed->revision ||
-              strcmp(r->id, committed->request_id) || strcmp(r->base_digest, agreement->parent_digest) ||
-              strcmp(r->value_digest, committed->digest))))
+            (r->committed && r->base_revision + 1 == committed->revision && !current))
         {
             if (err && err_len)
                 snprintf(err, err_len, "configuration recovery: request history contradicts the learned journal; recovery required");
             return -1;
         }
-        if (agreement->accepted.document && !strcmp(r->id, agreement->accepted.request_id) &&
-            (r->base_revision != committed->revision || strcmp(r->base_digest, committed->digest) ||
-             strcmp(r->value_digest, agreement->accepted.digest)))
-        {
-            if (err && err_len)
-                snprintf(err, err_len, "configuration recovery: accepted request contradicts its immutable identity; recovery required");
-            return -1;
-        }
+        if ((!strcmp(r->id, committed->request_id) && !current) ||
+            (accepted->document && !strcmp(r->id, accepted->request_id) &&
+             (r->base_revision != committed->revision || strcmp(r->value_digest, accepted->digest))))
+            forget(history, i);
     }
     return 0;
 }
@@ -253,7 +257,7 @@ int lcs_config_requests_recover(lcs_config_requests_t *history, const lcs_config
     if (!next) return fail(err, err_len, "cannot allocate recovered request history");
     int result = lcs_config_requests_open(next, agreement->store, agreement->base,
                                             allow_initialize && pristine, err, err_len);
-    if (!result) result = validate_agreement(next, agreement, err, err_len);
+    if (!result) result = follow_agreement(next, agreement, err, err_len);
     if (!result) *history = *next;
     free(next); return result;
 }
@@ -279,13 +283,13 @@ static int record(lcs_config_requests_t *history, const lcs_config_agreement_t *
                   const lcs_config_request_record_t *request, char *err, size_t err_len)
 {
     const lcs_config_request_record_t *existing = lcs_config_requests_find(history, request->id);
-    if (existing && !same_identity(existing, request)) return LCS_CONFIG_REQUEST_CONFLICT;
-    if (existing && (!request->committed || existing->committed) && (!request->applied || existing->applied))
+    bool replace = existing && !same_identity(existing, request);
+    if (existing && !replace && (!request->committed || existing->committed) && (!request->applied || existing->applied))
         return LCS_CONFIG_REQUEST_EXISTS;
     lcs_config_requests_t *next = malloc(sizeof(*next));
     if (!next) return fail(err, err_len, "cannot allocate request transition");
     *next = *history;
-    if (existing)
+    if (existing && !replace)
     {
         lcs_config_request_record_t *r = &next->records[(size_t)(existing - history->records)];
         /* Learning/admission carries no client evidence. Preserve the origin
@@ -294,12 +298,10 @@ static int record(lcs_config_requests_t *history, const lcs_config_agreement_t *
     }
     else
     {
-        if (next->count == LCS_CONFIG_REQUEST_HISTORY_MAX)
-        {
-            size_t oldest = oldest_forgettable(next, agreement);
-            memmove(&next->records[oldest], &next->records[oldest + 1], (next->count - oldest - 1) * sizeof(next->records[0]));
-            next->count--;
-        }
+        if (replace)
+            forget(next, (size_t)(existing - history->records));
+        else if (next->count == LCS_CONFIG_REQUEST_HISTORY_MAX)
+            forget(next, oldest_forgettable(next, agreement));
         next->records[next->count++] = *request;
     }
     int result = save(next, err, err_len);
@@ -340,6 +342,18 @@ int lcs_config_requests_reserve(lcs_config_requests_t *history, const lcs_config
 {
     return lcs_config_requests_reserve_client(history, agreement, expected_revision, expected_digest,
                                                 requested, "", err, err_len);
+}
+int lcs_config_requests_accept(lcs_config_requests_t *history, const lcs_config_agreement_t *agreement,
+                               const lcs_config_value_t *value, char *err, size_t err_len)
+{
+    if (!bound(history, agreement) || !value || !value->document ||
+        value->revision != agreement->committed.revision + 1 || !lcs_valid_name(value->request_id) ||
+        !digest_valid(value->digest))
+        return fail(err, err_len, "acceptable value and matching healthy agreement required");
+    lcs_config_request_record_t request = {.base_revision = agreement->committed.revision};
+    strcpy(request.id, value->request_id); strcpy(request.base_digest, agreement->committed.digest);
+    strcpy(request.value_digest, value->digest);
+    return record(history, agreement, &request, err, err_len);
 }
 int lcs_config_requests_client_digest(const lcs_config_t *base, const char *id,
                                         uint64_t expected_revision, const char *expected_digest,

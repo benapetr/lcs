@@ -194,10 +194,7 @@ int lcs_config_coordinator_start_vote(lcs_config_coordinator_t *coordinator,
         lcs_config_requests_t *history = &runtime->requests;
         if (!memchr(job->value->request_id, 0, sizeof(job->value->request_id)) ||
             !history->store || history->poisoned || coordinator->completed_requests == UINT64_MAX ||
-            !strcmp(job->value->request_id, runtime->agreement.committed.request_id) ||
-            (runtime->agreement.accepted.document &&
-             !strcmp(job->value->request_id, runtime->agreement.accepted.request_id) &&
-             !lcs_config_value_equal(job->value, &runtime->agreement.accepted)))
+            !strcmp(job->value->request_id, runtime->agreement.committed.request_id))
             return -1;
         int admissible = lcs_config_agreement_check_accept(&runtime->agreement,
             job->parent_digest, job->ballot, job->value, err, err_len);
@@ -207,9 +204,7 @@ int lcs_config_coordinator_start_vote(lcs_config_coordinator_t *coordinator,
             if (lcs_config_value_copy(&coordinator->accepting, job->value)) return -1;
             coordinator->accepting_ballot = job->ballot;
             memcpy(coordinator->accepting_parent, job->parent_digest, sizeof(coordinator->accepting_parent));
-            lcs_config_agreement_job_t reservation = {.action = LCS_CONFIG_REQUEST_RESERVE,
-                .revision = job->value->revision - 1, .value = &coordinator->accepting};
-            memcpy(reservation.parent_digest, job->parent_digest, sizeof(reservation.parent_digest));
+            lcs_config_agreement_job_t reservation = {.action = LCS_CONFIG_REQUEST_ACCEPT, .value = &coordinator->accepting};
             int result = lcs_config_agreement_worker_start_requests(&coordinator->storage, &runtime->agreement,
                 &runtime->requests, &reservation, err, err_len);
             if (result) clear_accept(coordinator);

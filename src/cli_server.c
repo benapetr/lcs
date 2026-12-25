@@ -703,7 +703,7 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
             {
                 cli_server_runtime_t *client = &g_state.cli_servers[slot_idx];
                 client->mutation_waiting = true; strcpy(client->mutation_id, request->id); client->mutation_seq = hdr->seq;
-                client->mutation_base = revision; client->mutation_overtaken = false;
+                client->mutation_base = revision; strcpy(client->mutation_value, value.digest); client->mutation_overtaken = false;
                 client->deadline_ms = lcs_now_ms() + 30000;
                 lcs_config_value_clear(&value); free(document); free(configs); free(request);
                 return cli_server_update_epoll(epoll_fd, slot_idx, client);
@@ -753,14 +753,14 @@ static int cli_server_mutation_poll(int epoll_fd, int slot_idx, uint64_t now)
     cli_server_runtime_t *client = &g_state.cli_servers[slot_idx];
     lcs_config_request_view_t view;
     if (lcs_config_requests_query(&g_state.config_runtime.requests, client->mutation_id, &view)) return -1;
-    if (view.state == LCS_CONFIG_REQUEST_APPLIED)
+    if (view.state == LCS_CONFIG_REQUEST_APPLIED && !strcmp(view.value_digest, client->mutation_value))
         return cli_server_mutation_result(epoll_fd, slot_idx, client->mutation_seq, client->mutation_id,
             LCS_CONFIG_MUTATION_APPLIED, "decision durable and local configuration admission completed",
             &(lcs_diagnostic_t){.code = LCS_DIAG_APPLIED});
     /* A revision is decided once. If another change got it, this one can never
      * be made. Answer when the other is applied, so that a retry is accepted. */
     const lcs_config_value_t *committed = &g_state.config_runtime.agreement.committed;
-    if (committed->revision == client->mutation_base + 1 && strcmp(committed->request_id, client->mutation_id))
+    if (committed->revision == client->mutation_base + 1 && strcmp(committed->digest, client->mutation_value))
         client->mutation_overtaken = true;
     if (client->mutation_overtaken && (!config_manager_applying() || now >= client->deadline_ms))
         return cli_server_mutation_result(epoll_fd, slot_idx, client->mutation_seq, client->mutation_id,

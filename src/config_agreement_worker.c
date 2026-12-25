@@ -215,6 +215,8 @@ static _Noreturn void execute_child(lcs_config_agreement_t *agreement,
     else if (job->action == LCS_CONFIG_REQUEST_RESERVE)
         result.result = lcs_config_requests_reserve_client(requests, agreement, job->revision,
             job->parent_digest, job->value, job->client_digest, result.error, sizeof(result.error));
+    else if (job->action == LCS_CONFIG_REQUEST_ACCEPT)
+        result.result = lcs_config_requests_accept(requests, agreement, job->value, result.error, sizeof(result.error));
     else if (job->action == LCS_CONFIG_REQUEST_OBSERVE)
         result.result = lcs_config_requests_observe(requests, agreement, result.error, sizeof(result.error));
     else if (job->action == LCS_CONFIG_PREPARE)
@@ -289,13 +291,14 @@ static int start(lcs_config_agreement_worker_t *worker,
 {
     if (worker->pid > 0)
         return 1;
-    bool request_job = job && (job->action == LCS_CONFIG_REQUEST_RESERVE ||
+    bool request_job = job && (job->action == LCS_CONFIG_REQUEST_RESERVE || job->action == LCS_CONFIG_REQUEST_ACCEPT ||
                                job->action == LCS_CONFIG_REQUEST_OBSERVE ||
                                job->action == LCS_CONFIG_REQUEST_OPEN || job->action == LCS_CONFIG_REQUEST_APPLY);
     if (request_job != (requests != NULL) || (requests &&
         (requests->poisoned || requests->store != agreement->store || requests->base != agreement->base ||
          strcmp(requests->member, agreement->member) || strcmp(requests->membership, agreement->membership) ||
          requests->count > LCS_CONFIG_REQUEST_HISTORY_MAX ||
+         (job->action == LCS_CONFIG_REQUEST_ACCEPT && !job->value) ||
          (job->action == LCS_CONFIG_REQUEST_RESERVE && (!job->value ||
           !memchr(job->parent_digest, 0, sizeof(job->parent_digest)) ||
           !memchr(job->client_digest, 0, sizeof(job->client_digest)))))))
@@ -416,7 +419,7 @@ int lcs_config_agreement_worker_start_requests(lcs_config_agreement_worker_t *wo
                                                const lcs_config_agreement_job_t *job,
                                                char *err, size_t err_len)
 {
-    if (!requests || !job || (job->action != LCS_CONFIG_REQUEST_RESERVE &&
+    if (!requests || !job || (job->action != LCS_CONFIG_REQUEST_RESERVE && job->action != LCS_CONFIG_REQUEST_ACCEPT &&
                               job->action != LCS_CONFIG_REQUEST_OBSERVE && job->action != LCS_CONFIG_REQUEST_APPLY))
         return fail(err, err_len, "request history and reserve/observe job are required");
     return start(worker, agreement, NULL, requests, job, NULL, NULL, false, NULL, err, err_len);
