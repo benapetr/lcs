@@ -51,6 +51,8 @@ int config_peer_receive_readiness(int epoll_fd, int node, uint16_t type,
 /* True once every connected member has been sent the current stop claims. */
 bool config_peer_claims_announced(void);
 bool config_peer_announce_leave(int epoll_fd);
+/* Whether all connected hosts count without this one, which was removed. */
+bool config_peer_left(void);
 /* An operator declares the missing majority permanently gone. The remaining
  * hosts are recorded as the voters; the others learn the decision from this one. */
 int config_peer_force(const lcs_config_t *next, const lcs_config_value_t *value);

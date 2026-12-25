@@ -1097,6 +1097,14 @@ static void test_automatic_activation_proposal(void)
     config_peer_process(-1); assert(!g_state.config_activation_attempt);
     g_state.config_application_fenced = true; g_state.cfg.nodes[0].role = LCS_NODE_QUORUM_ONLY;
     config_peer_process(-1); assert(!g_state.config_activation_attempt); g_state.cfg.nodes[0].role = LCS_NODE_FULL;
+    /* A host which finished the conversion still answers one which restarted during it. */
+    lcs_config_readiness_message_t late = query_message(); late.requester_instance = 200;
+    strcpy(late.membership, runtime->activation.membership); strcpy(late.baseline, runtime->activation.baseline.digest);
+    unsigned char payload[LCS_CONFIG_READINESS_MAX]; size_t length;
+    assert(!lcs_config_readiness_encode(&late, payload, sizeof(payload), &length));
+    reload_busy = true;
+    assert(!config_peer_receive_readiness(-1, 1, LCS_MSG_CONFIG_READINESS_QUERY, payload, length));
+    assert(last_ready[1].status == LCS_READINESS_READY); reload_busy = false;
     config_peer_process(-1);
     assert(g_state.config_activation_attempt == 1 && g_state.config_coordinator.storage.pid > 0);
     const lcs_config_value_t *requested = &g_state.config_transactions.proposer.proposal.requested;

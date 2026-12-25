@@ -74,8 +74,9 @@ bool lcs_config_runtime_activation_chosen(const lcs_config_runtime_t *runtime)
         (runtime->agreement.committed.revision > 1 ||
          !strcmp(runtime->agreement.parent_digest, runtime->activation.baseline.digest)) &&
         lcs_config_value_equal(&runtime->application.applied, &runtime->activation.baseline) &&
-        (!runtime->application.pending.document ||
-         lcs_config_value_equal(&runtime->application.pending, &runtime->agreement.committed)) &&
+        /* Another change may be agreed while the first one is still applied. */
+        (!runtime->application.pending.document || lcs_config_value_equal(&runtime->application.pending, &runtime->agreement.committed) ||
+         (runtime->application.pending.revision && runtime->application.pending.revision < runtime->agreement.committed.revision)) &&
         !runtime->application.history[0].document && !runtime->application.history[1].document &&
         runtime->requests.store == runtime->activation.store && runtime->requests.base == runtime->base &&
         !runtime->requests.poisoned &&

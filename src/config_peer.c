@@ -261,8 +261,13 @@ int config_peer_receive_readiness(int epoll_fd, int node, uint16_t type,
     const char *baseline = activation->store ? activation->baseline.digest : g_state.config_status.baseline;
     message.kind = LCS_READINESS_REPLY;
     message.responder_instance = g_state.instance_id;
+    /* A stored barrier proves that this host was ready. One which restarted
+     * during the conversion still has to collect that from the others. */
+    const lcs_config_runtime_t *runtime = &g_state.config_runtime;
+    bool ready = durable_readiness_available() || (runtime->base && lcs_config_barrier_valid(&runtime->barrier,
+        activation, &runtime->agreement, &runtime->application));
     message.status = strcmp(message.membership, membership) || strcmp(message.baseline, baseline) ?
-        LCS_READINESS_MISMATCH : durable_readiness_available() ? LCS_READINESS_READY : LCS_READINESS_NOT_READY;
+        LCS_READINESS_MISMATCH : ready ? LCS_READINESS_READY : LCS_READINESS_NOT_READY;
     unsigned char response[LCS_CONFIG_READINESS_MAX];
     size_t response_length;
     if (lcs_config_readiness_encode(&message, response, sizeof(response), &response_length))
@@ -822,6 +827,17 @@ bool config_peer_announce_leave(int epoll_fd)
             !peer_queue_config_status(epoll_fd, (int)i, payload, (uint32_t)length))
             g_state.peers[i].config_status_sent = g_state.config_status.serial;
     return config_peer_claims_announced();
+}
+
+bool config_peer_left(void)
+{
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+    {
+        const peer_runtime_t *peer = &g_state.peers[i];
+        if ((int)i != g_state.self_index && peer->online && peer->fd >= 0 && peer->conn_state == LCS_PEER_ESTABLISHED &&
+            peer->resource_generation_known && peer->resource_generation.revision < g_state.config_runtime.removed_revision) return false;
+    }
+    return true;
 }
 
 int config_peer_receive(int node, const void *payload, size_t length)

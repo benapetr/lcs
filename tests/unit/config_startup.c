@@ -1133,6 +1133,15 @@ static void test_chosen_activation_recovery(void)
     {
         setup_activation = true; setup(pending != 0, q != 0); setup_activation = false;
         assert(lcs_config_runtime_activation_chosen(&runtime));
+        if (pending)
+        {
+            /* Another change was agreed while the first one is applied. */
+            runtime.agreement.committed.revision++;
+            assert(lcs_config_runtime_activation_chosen(&runtime));
+            runtime.application.pending.revision += 2;
+            assert(!lcs_config_runtime_activation_chosen(&runtime));
+            runtime.application.pending.revision -= 2; runtime.agreement.committed.revision--;
+        }
         memset(&g_state, 0, sizeof(g_state)); g_state.cfg = *runtime.base;
         g_state.config_runtime = runtime; memset(&runtime, 0, sizeof(runtime));
         recovery_projection_open(); g_state.self_index = q ? 2 : 0; g_state.instance_id = q ? 902 : 900;

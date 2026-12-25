@@ -671,6 +671,11 @@ static bool shutdown_daemon(int epoll_fd)
         while (!config_peer_announce_leave(epoll_fd) && lcs_now_ms() < announce_until_ms)
             if (scheduler_run_shutdown_once(&sched) != 0)
                 break;
+        /* Their majority may still need the vote of this host. */
+        uint64_t vote_until_ms = lcs_now_ms() + (uint64_t)g_state.cfg.lease_ms + g_state.cfg.peer_timeout_ms + 5000u;
+        while (!config_peer_left() && lcs_now_ms() < vote_until_ms)
+            if (scheduler_run_shutdown_once(&sched) != 0)
+                break;
     }
     if (!resources_graceful_shutdown_complete())
         lcs_log_warn("graceful shutdown drain timed out; local resources are stopped where possible but release quorum was not confirmed");
