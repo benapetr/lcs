@@ -30,6 +30,7 @@ void resources_progress_graceful_shutdown(int epoll_fd);
 bool resources_graceful_shutdown_complete(void);
 void resources_finish_graceful_shutdown(void);
 int  resources_set_disabled(int resource_idx, bool disabled, int epoll_fd, char *message, size_t message_len);
+void resources_retry_failed_stops(int epoll_fd);
 void resources_auto_place(int epoll_fd);
 void resources_home_rebalance(int epoll_fd);
 void resources_maintain_owned_leases(int epoll_fd);

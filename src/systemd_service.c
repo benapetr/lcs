@@ -2,8 +2,10 @@
 // Copyright (C) 2026 Petr Bena <petr@bena.rocks>
 
 #include "systemd_service.h"
+#include "backend_result.h"
 
 #include "log.h"
+#include "worker.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -23,11 +25,19 @@ static bool systemd_test_stop_failed(void)
 #include <systemd/sd-bus.h>
 #include <unistd.h>
 
-static int service_get_active_state(sd_bus *bus, const lcs_resource_config_t *res, char **state)
+static bool service_state_running(const char *state)
+{
+    return !strcmp(state, "active") || !strcmp(state, "reloading") || !strcmp(state, "refreshing");
+}
+
+/* busy, if given, tells that systemd is about to change the state. */
+static int service_get_active_state(sd_bus *bus, const lcs_resource_config_t *res, char **state, bool *busy)
 {
     sd_bus_error err = SD_BUS_ERROR_NULL;
     sd_bus_message *reply = NULL;
     char *unit_path = NULL;
+    if (busy)
+        *busy = false;
     int rc = sd_bus_call_method(bus,
                                 "org.freedesktop.systemd1",
                                 "/org/freedesktop/systemd1",
@@ -81,6 +91,16 @@ static int service_get_active_state(sd_bus *bus, const lcs_resource_config_t *re
         sd_bus_error_free(&err);
         return -1;
     }
+    if (busy)
+    {
+        uint32_t job = 1;
+        reply = NULL;
+        if (sd_bus_get_property(bus, "org.freedesktop.systemd1", unit_path, "org.freedesktop.systemd1.Unit",
+                                "Job", NULL, &reply, "(uo)") >= 0)
+            (void)sd_bus_message_read(reply, "(uo)", &job, NULL);
+        sd_bus_message_unref(reply);
+        *busy = job != 0;
+    }
     free(unit_path);
     sd_bus_error_free(&err);
     return 0;
@@ -91,10 +111,10 @@ static int service_wait_state(sd_bus *bus, const lcs_resource_config_t *res, boo
     for (unsigned i = 0; i < 50; i++)
     {
         char *state = NULL;
-        if (service_get_active_state(bus, res, &state) != 0)
+        if (service_get_active_state(bus, res, &state, NULL) != 0)
             return -1;
         bool done = want_active ?
-                    strcmp(state, "active") == 0 :
+                    service_state_running(state) :
                     (strcmp(state, "inactive") == 0 || strcmp(state, "failed") == 0);
         free(state);
         if (done)
@@ -135,9 +155,13 @@ static int service_call_unit_method(const lcs_resource_config_t *res, const char
         lcs_log_warn("systemd %s failed for service %s unit=%s: %s",
                      method, res->name, res->systemd_unit,
                      err.message ? err.message : "D-Bus call failed");
+        bool absent = sd_bus_error_has_name(&err, "org.freedesktop.systemd1.NoSuchUnit");
+        bool permanent = absent || sd_bus_error_has_name(&err, "org.freedesktop.systemd1.UnitMasked") ||
+            sd_bus_error_has_name(&err, "org.freedesktop.DBus.Error.AccessDenied") ||
+            sd_bus_error_has_name(&err, "org.freedesktop.DBus.Error.InvalidArgs");
         sd_bus_error_free(&err);
         sd_bus_unref(bus);
-        return -1;
+        return absent && !wait_active ? 0 : permanent ? LCS_BACKEND_PERMANENT : LCS_BACKEND_RETRY;
     }
     (void)sd_bus_message_read(reply, "o", &job);
     lcs_log_info("systemd %s requested for service %s unit=%s job=%s",
@@ -185,8 +209,10 @@ static int systemd_service_stop_sync(const lcs_resource_config_t *res)
                      res->name, res->systemd_unit, rc);
         return -1;
     }
-    rc = service_get_active_state(bus, res, &state);
-    if (rc == 0 &&
+    bool busy = false;
+    rc = service_get_active_state(bus, res, &state, &busy);
+    /* A waiting restart would start it again; StopUnit cancels that. */
+    if (rc == 0 && !busy &&
         (strcmp(state, "inactive") == 0 || strcmp(state, "failed") == 0))
     {
         lcs_log_info("systemd service %s unit=%s already stopped state=%s",
@@ -216,13 +242,13 @@ static int systemd_service_is_active_sync(const lcs_resource_config_t *res)
         return -1;
     }
 
-    rc = service_get_active_state(bus, res, &state);
+    rc = service_get_active_state(bus, res, &state, NULL);
     if (rc < 0)
     {
         sd_bus_unref(bus);
         return -1;
     }
-    bool active = strcmp(state, "active") == 0;
+    bool active = service_state_running(state);
     free(state);
     sd_bus_unref(bus);
     return active ? 1 : 0;
@@ -236,18 +262,18 @@ static int systemd_service_start_sync(const lcs_resource_config_t *res)
         return 0;
     lcs_log_warn("cannot start service %s unit=%s: built without systemd D-Bus support",
                  res->name, res->systemd_unit);
-    return -1;
+    return LCS_BACKEND_PERMANENT;
 }
 
 static int systemd_service_stop_sync(const lcs_resource_config_t *res)
 {
     if (systemd_test_stop_failed())
-        return -1;
+        return LCS_BACKEND_RETRY;
     if (getenv("LCS_SYSTEMD_DRY_RUN"))
         return 0;
     lcs_log_warn("cannot stop service %s unit=%s: built without systemd D-Bus support",
                  res->name, res->systemd_unit);
-    return -1;
+    return LCS_BACKEND_PERMANENT;
 }
 
 static int systemd_service_is_active_sync(const lcs_resource_config_t *res)
@@ -256,7 +282,7 @@ static int systemd_service_is_active_sync(const lcs_resource_config_t *res)
         return 1;
     lcs_log_warn("cannot inspect service %s unit=%s: built without systemd D-Bus support",
                  res->name, res->systemd_unit);
-    return -1;
+    return LCS_BACKEND_PERMANENT;
 }
 
 #endif
@@ -284,11 +310,13 @@ static int systemd_service_spawn_worker(const lcs_resource_config_t *res, system
 {
     if (!res || !pid)
         return -1;
+    pid_t parent = getpid();
     pid_t child = fork();
     if (child < 0)
         return -1;
     if (child == 0)
     {
+        lcs_worker_bind_parent(parent);
         (void)setpgid(0, 0);
         /* Do not keep daemon listeners or peer sockets alive if the parent
          * exits while this short-lived worker is waiting on systemd. */
@@ -296,9 +324,9 @@ static int systemd_service_spawn_worker(const lcs_resource_config_t *res, system
         systemd_worker_test_delay();
         int result = -1;
         if (action == SYSTEMD_WORKER_START)
-            result = systemd_service_start_sync(res) == 0 ? 0 : -1;
+            result = systemd_service_start_sync(res);
         else if (action == SYSTEMD_WORKER_STOP)
-            result = systemd_service_stop_sync(res) == 0 ? 0 : -1;
+            result = systemd_service_stop_sync(res);
         else
             result = systemd_service_is_active_sync(res);
 
@@ -306,7 +334,7 @@ static int systemd_service_spawn_worker(const lcs_resource_config_t *res, system
             _exit(1);
         if (result == 0)
             _exit(0);
-        _exit(2);
+        _exit(action == SYSTEMD_WORKER_CHECK ? 2 : (int)lcs_backend_exit(result) + 1);
     }
     (void)setpgid(child, child);
     *pid = child;
@@ -348,7 +376,7 @@ int lcs_systemd_service_collect(pid_t pid, int *result)
         return 1;
     }
     int code = WEXITSTATUS(status);
-    *result = code == 0 ? 0 : code == 1 ? 1 : -1;
+    *result = code == 0 ? 0 : code == 1 ? 1 : lcs_backend_from_exit((unsigned)code - 1u);
     return 1;
 }
 

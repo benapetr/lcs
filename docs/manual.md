@@ -4,6 +4,117 @@ LCS is a lightweight high-availability daemon that manages resources such as vir
 
 `lcsd` is the cluster daemon. `lcs` is the CLI used to query and control the local daemon.
 
+The daemon prepares a local JSON resource snapshot while the cluster uses INI
+authority. Once every configured member supports wire 6 and advertises matching
+definitions, it automatically locks the baseline, drains old resources, collects
+readiness and agrees on JSON activation. Admitted full members then resume hosting
+and allow dynamic resource commands. Mixed-version clusters retain INI operation.
+See [resource JSON and storage](resource-json.md) for
+the current implementation stage, build dependencies, state paths, and recovery
+behavior. Use `lcs config status` or `lcs --json config status` to inspect
+prepared definitions across members. Matching snapshots do not enable dynamic
+authority. Already
+activated durable catalogs can resume through fenced startup recovery, as
+described in [activated startup recovery](resource-json.md#activated-startup-recovery).
+For those catalogs, `lcs config status` also shows local durable committed,
+applied and pending revisions/digests, recovery state, admission and cleanup
+errors. Peer entries remain advisory preparation metadata. Dynamic definition
+commands are available on admitted JSON full members with healthy request history;
+see [runtime definition commands](resource-json.md#runtime-definition-commands).
+Use `resource create/update/delete`, `resource group add/remove/delete` and group
+policy updates with `--request-id` and optional expected-base checks. Mutation
+results use exits 0 applied, 1 rejected, 2 pending and 3 unknown.
+Daemon responses carry stable diagnostic codes and context; the CLI supplies
+human explanations and relevant examples. In JSON, use `code`/`error_code` for
+scripts rather than matching `reason` text. See [CLI diagnostic codes](cli-diagnostics.md).
+Coordinated initialization now seals required request history before preparation.
+A format-2 prepared intent with missing/corrupt history fails before listeners;
+retain/recover its state. Automatic upgrade activation uses this history after
+all-member capability, definition, freeze and readiness checks. See [initialization history](resource-json.md#required-request-history-during-initialization).
+
+Automatic initiation also waits for every member's legacy startup cleanup and
+lease-voting recovery to complete. A failed startup cleanup can retry before
+migration locks and resource-frame fences are installed.
+
+A node restarting from a durable resource freeze can rejoin wire-6 coordination
+with voting, resource placement and mutations fenced. It restores the retained
+baseline before startup cleanup, reports `application_state: frozen` in
+`lcs --json config status`, and exports that baseline through `lcs config export`.
+Later valid INI resource edits do not replace it. Existing durable freezes resume
+local initialization after fresh confirmations from every configured member,
+including quorum-only voters. Pristine prepared nodes retain their journals and
+resource fences across restart. Ordinary INI startup now initiates durable locking
+after all-member capability and matching-definition checks; local preparation
+alone does not enable dynamic commands.
+
+After local preparation of an existing durable freeze, the scheduler automatically
+collects readiness from every configured member and persists its barrier.
+`config status` can report `all-member readiness persisted; awaiting activation`
+while retaining frozen INI authority and resource/mutation fences. A valid barrier
+over revision-zero history also permits recovery of retained promises, request
+reservations and an accepted activation value with its exact request identity,
+without rewriting records or inferring commitment. In-memory
+collection timeouts can retry; uncertain persistence requires disk recovery.
+A learned revision-one activation can resume initial application after restart
+or on a running frozen node without restarting,
+using retained baseline cleanup, old-owner proof and fresh sync/quorum before
+admission. During baseline cleanup, local diagnostic format 6 reports JSON
+authority with committed revision 1, applied revision 0 and admission disabled;
+cleanup failures remain visible as blocked. After an existing durable freeze
+reaches readiness, a full member automatically
+proposes the unchanged baseline's schema-2 activation through majority agreement.
+Retries use fresh request IDs and higher ballots, preserving unknown reservations
+and recovering accepted values. Quorum-only members never initiate proposals.
+Ordinary INI startup now starts durable locking automatically once every
+configured member supports wire 6 and advertises matching complete definitions.
+
+An explicit durable freeze of a running INI generation blocks new acquisitions.
+Every member, including quorum-only voters, must confirm its durable reload lock
+before owners drain. Existing unexpired leases may renew while those confirmations
+are collected. The subsequent drain uses the retained hooks and dependency order;
+a lock confirmation alone cannot authorize initialization.
+FROZEN acknowledgements and local initialization wait for cleanup, workers and
+lease state to drain. Failed cleanup remains frozen and is reported by
+`config status`; repair/restart retains the baseline. Quorum-only nodes execute
+no backends. Automatic first-freeze initiation includes quorum-only members in the capability
+and definition checks; offline, unknown or older members block it. See [the live drain contract](dynamic-config-agreement.md#draining-a-running-ini-generation-after-freezing).
+
+Use `lcs config request-status ID` or `lcs --json config request-status ID` to
+inspect a request's published local reservation/commit/admission facts. `committed` means
+its consensus decision was recorded, not resource application or final client
+success. `applied` records that this node actually completed configuration admission
+and persisted its receipt; it is historical completion, not current resource health
+or an acknowledgement from every peer. `reserved` leaves its eventual outcome unknown; `unknown` is not rejection,
+abort or permission to reuse the ID. Missing/poisoned history is identified
+explicitly. This read-only query remains available during recovery and transitions;
+see [request facts](resource-json.md#inspecting-a-requests-local-facts).
+Mutation failure reasons include the bound cleanup/projection or storage error
+when available, with repair instructions. Commitment with blocked admission stays
+pending; uncertain persistence stays unknown. An older/newer request's failure
+cannot change a recorded historical applied result. See
+[mutation failure diagnostics](resource-json.md#mutation-failure-diagnostics).
+Use `lcs config export` to save locally committed resource/group JSON, or
+`lcs config export applied` for locally applied definitions. With INI authority
+both export effective running definitions at revision zero. Export is read-only
+and available during recovery and blocked application; `--json` gives the same
+document. See [export details](resource-json.md#exporting-definitions).
+Use `lcs --request-id ID [--expected-revision N] config import FILE|-` for an
+atomic complete resource/group replacement on an admitted JSON full member.
+Import validates the whole document and assigns the next revision/identities;
+missing definitions are deleted. Retry requires the exact original file bytes.
+See [atomic bulk import](resource-json.md#atomic-bulk-import).
+Use `lcs --config /path/node.conf config validate FILE` for offline validation
+against that cluster's static context, or omit `--config` to use `/etc/lcs/lcs.conf`.
+`FILE` may be `-` for stdin; `--json` reports validity, revision and counts or an
+error. This checks document validity without contacting the daemon, running
+resources/hooks or changing state. It does not establish live transaction
+eligibility. See [validation details](resource-json.md#validating-a-document-offline).
+After startup recovery, activated nodes apply newly learned definitions live.
+Local mutations and automatic placement pause during that transition while
+backend, hook, lease and peer work continue. Projection/transport failures retain
+fences for retry; failed backend cleanup requires repair and verified restart
+cleanup. See [live application](resource-json.md#activated-startup-recovery).
+
 ---
 
 # Node roles
@@ -18,16 +129,119 @@ Quorum is calculated as `floor(voting_members / 2) + 1`. In a 3-node cluster any
 
 ---
 
+# Hosts
+
+A host with neither `[node]` sections nor saved cluster state is *waiting*: it does not vote or run anything, and answers only requests to create or join a cluster.
+
+| Command | Effect |
+|---------|--------|
+| `lcs cluster init [address=ADDRESS]` | Create a cluster with this host as its only member. `address` is needed only when other hosts use `peers_only`. |
+| `lcs host add ADDRESS [port=PORT] [role=full-member\|quorum-only]` | Add the waiting host at `ADDRESS`, a name or IP which all other members can reach. Run it on a full member. |
+| `lcs host list` | Show all hosts with their permanent number, role, state and address. |
+| `lcs host remove NAME` | Remove a host. Run it on another full member. |
+
+The cluster `name` and `secret` must be the same on both sides when a host is added. Afterwards a random cluster UUID identifies the cluster. A new host takes its lease timing from the cluster, not from its file. Its name is `node` from its file, or else its fully qualified host name.
+
+A new host first copies the configuration and counts for quorum only once it is connected and up to date. If `lcs host add` is interrupted, run it again. Running resources are not interrupted by adding hosts, nor by removing hosts which do not run them.
+
+Hosts are changed one at a time and need quorum. Mind how it changes with the size of the cluster:
+
+| Voting hosts | Votes needed | Hosts that may fail |
+|--------------|--------------|---------------------|
+| 1 | 1 | 0 |
+| 2 | 2 | 0 |
+| 3 | 2 | 1 |
+| 4 | 3 | 1 |
+| 5 | 3 | 2 |
+
+Two hosts are therefore less available than one. Add a third one, `quorum-only` if it should not run resources.
+
+## Removing a dead host
+
+`lcs host remove NAME` also works when the host is down. Resources it ran start elsewhere after its last lease expired. If it comes back later, the other hosts tell it that it was removed: it stops everything and waits. It keeps its old state in the `removed` subdirectory of the state directory. Add it again with `lcs host add`; it gets a new number.
+
+A reinstalled host, or one whose state directory was lost, is a new host. Remove the old entry first, then add it.
+
+## Lost majority
+
+If so many hosts are permanently lost that no quorum is left, name all of them on one remaining host:
+
+```
+lcs host remove server1 server2 --force
+```
+
+Run this on one host only, and only if the removed hosts are really down: hosts which still run and see each other would continue as a second cluster and could activate the same addresses.
+
+## Clusters upgraded from 1.1
+
+Hosts from `[node]` sections are imported in alphabetical order and get the numbers 1, 2, 3 and so on. All commands above work once every node was upgraded. From then on only the `[cluster]` section of `lcs.conf` counts. All other sections may be deleted; leftovers are ignored, even invalid ones. Only `address` and `port` in the `[node]` section of an original host are still used, by the node whose file contains them. Lease timing also belongs to the cluster now; different values in a file are ignored and mentioned in the log.
+
+---
+
+# Recovery
+
+With the packaged configuration file, a host keeps its cluster state in `/var/lib/lcs` and a readable copy of the resources in `/etc/lcs/resources.json`. With another file `/path/x.conf` these are `/path/x.conf.state` and `/path/x.conf.resources.json`.
+
+**Do not restore `/var/lib/lcs` from a backup or snapshot, and do not copy it to another host.** It contains what this host has promised to the others. Clear it instead and add the host again, as described below. What is worth backing up is the exported configuration:
+
+```
+lcs config export > lcs-backup.json
+```
+
+To *clear the state* of a host means, while `lcsd` is stopped there:
+
+```
+rm -rf /var/lib/lcs/* /etc/lcs/resources.json
+```
+
+## One host does not start, or lost its state
+
+`lcsd` refuses to start with missing or damaged state instead of guessing. The other hosts keep running. Replace the host:
+
+1. On another host: `lcs host remove NAME`. Use `--force` if there is no quorum, for example in a cluster of two.
+2. On the affected host: stop `lcsd` and clear its state. Delete all sections except `[cluster]` from `lcs.conf`.
+3. Make sure that it does not run anything of the cluster any more, since `lcsd` no longer knows what it ran: no virtual IP in `ip addr`, no managed service. Rebooting is the simplest way.
+4. Start `lcsd`, then run `lcs host add ADDRESS` on another host.
+
+## All hosts lost their state
+
+1. On every host: stop `lcsd`, clear the state, delete all sections except `[cluster]`, check that nothing of the cluster is still running, and start `lcsd`.
+2. On one host: `lcs cluster init`, then `lcs host add` for each other host. Use the same host names as before if resources have a `home_node`.
+3. On the same host: `lcs config import lcs-backup.json`.
+
+## A host is lost during the upgrade from 1.1
+
+The conversion after the last node was upgraded needs every node listed in the files. If one is lost at that moment, the others wait for it: `lcs config status` keeps showing `Resource configuration: INI`, and resources may be stopped or run without failover. Normally bring that node back; the conversion then continues by itself. If it is lost for good:
+
+1. Stop `lcsd` on all remaining nodes.
+2. On each of them clear the state and delete the `[node]` section of the lost node, and references to it, from `lcs.conf`.
+3. Start `lcsd` on all of them. They convert without the lost node, which can be added later with `lcs host add`.
+
+## Going back to 1.1
+
+Before the last node is upgraded, simply install the old version again on the upgraded nodes. Nothing was converted yet.
+
+Afterwards all nodes have to go back together, because the versions no longer work with each other:
+
+1. Save the configuration with `lcs config export`.
+2. Stop `lcsd` on all nodes.
+3. Check `lcs.conf` on every node. Version 1.1 knows only what is in this file, and upgrading does not change it. Add the hosts and resources which were created or changed with commands, and remove settings which 1.1 does not know, such as `allow_from` and `peers_only`.
+4. Install the old version on all nodes and start it.
+
+Before upgrading again, clear the state on every node. Otherwise the hosts continue with the configuration from before the downgrade.
+
+---
+
 # Configuration
 
-Configuration uses an INI-style file. The same format is used on every node; only the `node` key in the `[cluster]` section differs per host. Comments starting with `#` or `;` may be whole-line comments or inline comments after values.
+Configuration uses an INI-style file. New clusters need only `name` and optionally `secret` in the `[cluster]` section, the same on every host; see [Hosts](#hosts). `[node]`, `[group]`, `[vip]` and `[service]` sections describe a whole cluster in the file. They are imported once, when all listed nodes run version 1.2 or newer, and ignored afterwards. Comments starting with `#` or `;` may be whole-line comments or inline comments after values.
 
 ## `[cluster]`
 
 | Key | Required | Default | Description |
 |-----|----------|---------|-------------|
 | `name` | yes | — | Cluster name. Must be identical on all nodes. |
-| `node` | yes | — | Local node name. Must match one `[node NAME]` section. |
+| `node` | with `[node]` sections | fully qualified host name | Local node name, at most 63 characters. Must match one `[node NAME]` section if there are any. |
 | `bind` | no | *(all addresses)* | Local bind address for daemon-to-daemon TCP. |
 | `allow_from` | no | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Comma-separated source CIDRs accepted on the peer TCP listener. `0.0.0.0/0` disables filtering for both IPv4 and IPv6. Changes require restart. |
 | `peers_only` | no | `false` | Additionally require an incoming source to match a configured remote node IP, and HELLO's claimed node to match that source. Requires an explicit numeric `address` for every node. Changes require restart. |
@@ -101,6 +315,8 @@ Systemd service support is enabled by default on systems with `libsystemd` devel
 
 The managed unit should not be enabled to start independently on every node. LCS should be the actor that starts and stops it, otherwise systemd may run it outside the cluster lease.
 
+LCS also replaces `Restart=` in the unit: when the service ends, LCS cancels the waiting restart and starts the service again on an eligible node.
+
 ## Resource dependencies
 
 `depends_on` declares hard resource dependencies. A resource starts only after all
@@ -119,6 +335,17 @@ self-dependencies, and dependency cycles.
 Hook scripts are executed directly with `exec`, not through a shell. The following environment variables are provided to each hook:
 
 `LCS_CLUSTER`, `LCS_NODE`, `LCS_RESOURCE`, `LCS_RESOURCE_TYPE`, `LCS_SYSTEMD_UNIT`, `LCS_VIP`, `LCS_ADDRESS`, `LCS_INTERFACE`, `LCS_EVENT`, `LCS_EPOCH`, `LCS_LEASE_ID`, `LCS_HOOK_TIMEOUT_MS`
+
+Hooks must be foreground programs that wait for their work to finish. A process
+group supervisor cancels the hook and its foreground child commands on timeout,
+cancellation or daemon exit. Hook workers do not keep daemon sockets/storage
+open. Stop hooks should be idempotent because cleanup may need to repeat them.
+
+The startup cleanup runner for an already-activated durable catalog also
+sets `LCS_RECOVERY=1` and `LCS_CONFIG_REVISION` to the last-applied revision.
+Recovery uses saved applied and retained predecessor definitions with epoch/lease
+ID zero, since ownership is unknown. Retained stop-hook programs must remain
+usable and idempotent while recovery records reference them. See [startup cleanup](dynamic-config-application.md#explicit-startup-backend-cleanup).
 
 A hook must exit with status `0` to be considered successful. If `pre_start` fails or times out, activation is aborted and the lease is released. If `pre_stop` fails or times out, the failure is logged but the VIP is still removed. Hook execution runs asynchronously in the daemon event loop, so peer communication and lease renewal continue while a hook is running. If quorum is lost or the local lease expires during a hook, `lcsd` skips any remaining stop hooks and removes the VIP immediately.
 
@@ -195,7 +422,7 @@ Set `pidfile` in the configuration if you want `lcsd` to write a pidfile in this
 
 # Local CLI
 
-`lcs` communicates with the local `lcsd` through the configured Unix domain socket (default `/run/lcs/lcsd.sock`). All `lcs` commands target the local daemon and do not connect directly to cluster TCP ports on other nodes.
+`lcs` communicates with the local `lcsd` through the configured Unix domain socket (default `/run/lcs/lcsd.sock`). Only `lcs host add` also connects to another host, to the TCP port of the host being added.
 
 ## `lcs` command line
 
@@ -206,10 +433,16 @@ lcs [--version]
 lcs [-s SOCKET|--socket SOCKET] status
 lcs [-s SOCKET|--socket SOCKET] nrpe
 lcs [-s SOCKET|--socket SOCKET] reload
+lcs [-s SOCKET|--socket SOCKET] cluster init [address=ADDRESS]
+lcs [-s SOCKET|--socket SOCKET] host add ADDRESS [port=PORT] [role=full-member|quorum-only]
+lcs [-s SOCKET|--socket SOCKET] host list
+lcs [-s SOCKET|--socket SOCKET] host remove NAME [--force]
 lcs [-s SOCKET|--socket SOCKET] resource list
 lcs [-s SOCKET|--socket SOCKET] resource move RESOURCE NODE
 lcs [-s SOCKET|--socket SOCKET] resource start RESOURCE
 lcs [-s SOCKET|--socket SOCKET] resource stop RESOURCE
+lcs [-s SOCKET|--socket SOCKET] resource enable RESOURCE
+lcs [-s SOCKET|--socket SOCKET] resource disable RESOURCE
 lcs [-s SOCKET|--socket SOCKET] resource clear-conflict RESOURCE
 ```
 
@@ -220,6 +453,7 @@ Options:
 | `-s SOCKET`, `--socket SOCKET` | Connect to this local `lcsd` Unix socket instead of `/run/lcs/lcsd.sock`. Useful for tests, multiple local daemons, or non-default packaging paths. |
 | `--version`, `-V` | Print the CLI version and exit. |
 | `--no-colors` | Disable terminal colors. |
+| `-v`, `--verbose` | Show request IDs, committed values and permanent start-failure explanations. `-vv` is also accepted. JSON diagnostics are always complete. |
 | `--help`, `-h` | Print usage information and exit. |
 
 Commands:
@@ -229,10 +463,13 @@ Commands:
 | `status` | Print cluster quorum, node status, VIP state, ownership, epochs, group metadata, and conflict details as seen by the local daemon. |
 | `nrpe` | Print one monitoring-plugin style line and exit with Nagios-compatible status codes. |
 | `reload` | Refresh cached peer DNS addresses and ask the local daemon to begin the same coordinated resource-configuration reload as `SIGHUP`. DNS failures retain the previous cache. |
+| `cluster init`, `host add`, `host list`, `host remove` | Create a cluster and manage its hosts, see [Hosts](#hosts). |
 | `resource list` | Print a compact resource-only view. |
 | `resource move RESOURCE NODE` | Request a controlled cluster-level handoff of `RESOURCE` to `NODE`. The target must be an online `full-member`. |
-| `resource start RESOURCE` | Clear an administrative stop and allow normal placement again. |
+| `resource start RESOURCE` | Clear a runtime administrative stop and retry a local permanent start failure. Persistent policy must be enabled. |
 | `resource stop RESOURCE` | Administratively stop a resource in cluster memory and release it through the normal stop path, including hooks. The stop is not persisted across a full cluster restart. |
+| `resource enable RESOURCE` | Persistently enable a disabled dynamic definition and allow normal placement. Already enabled succeeds without changes; use `resource start` to clear runtime stops/failures. |
+| `resource disable RESOURCE` | Persistently disable a dynamic definition and drain it through normal stopping. Survives a full cluster restart. |
 | `resource clear-conflict RESOURCE` | Clear a resource conflict state after an administrator has inspected and fixed the underlying address conflict. |
 
 `lcs status` shows how long the observed cluster membership has stayed in the current shape. This timer resets whenever any node changes between online and offline, including `3/3 -> 2/3`, `2/3 -> 3/3`, or `2/3` with one offline node changing to `2/3` with a different offline node.
@@ -343,6 +580,8 @@ before HELLO is processed, and HELLO's claimed identity must match that same IP.
 IPv4-mapped IPv6 addresses match their IPv4 equivalents. Ports do not identify
 peers for this check, and multiple nodes may share an IP.
 
+Hosts added with `lcs host add` are checked against the address given there, also when it is a name. The first host is known to the others only if it was created with `lcs cluster init address=ADDRESS`.
+
 This is an additional check: `allow_from` must also permit the source. Setting
 `allow_from = 0.0.0.0/0` does not disable `peers_only`. Configure the source IP
 actually seen by the receiving node; multihomed routing or NAT can otherwise
@@ -374,7 +613,7 @@ Before recovery can complete, a full-member also removes every configured VIP
 and stops every configured systemd service locally. This prevents a resource
 left running by a crashed daemon or enabled unit from overlapping a later
 cluster owner. If shutdown cannot be verified, the node remains `recovering`,
-advertises the resource as `stop_failed`, and retries cleanup. The failure must
+advertises the resource as `stop_failed`, and retries temporary cleanup failures with capped backoff. Permanent failures wait for a manual `resource stop RESOURCE` after repair. The failure must
 be corrected locally or the node must be fenced before the cluster will use the
 resource again. Quorum-only nodes do not perform resource cleanup.
 
@@ -448,7 +687,7 @@ The target node activates the VIP only after it holds a current majority lease f
 
 If local removal fails, the owner enters `stop_failed` and keeps ownership visible instead of reporting a safe release. After fixing the local cause, run `lcs resource stop RESOURCE` again on that node to retry cleanup. If the resource cannot be proven stopped, fence or reboot the node before starting the resource elsewhere.
 
-`lcs resource start RESOURCE` clears that flag and allows normal placement to start the resource again. The flag is intentionally not persisted; if the whole cluster is restarted, resources start according to the configuration and normal placement rules.
+`lcs resource start RESOURCE` clears that flag and allows normal placement to start the resource again. The flag is intentionally not persisted; if the whole cluster is restarted, resources start according to the persistent enabled policy and normal placement rules.
 
 ---
 
@@ -469,7 +708,7 @@ Grouped VIPs may override this default target selection:
 
 Before activating a VIP, a node must hold a valid majority lease and pass a same-L2 conflict check. `lcsd` sends ARP probes for IPv4 VIPs and Neighbor Discovery probes for IPv6 VIPs to detect whether another host on the segment already owns the address.
 
-Before activating a service resource, a node must hold a valid majority lease and successfully request `StartUnit` for the configured systemd unit over D-Bus. While the node owns the service, LCS periodically checks the unit `ActiveState`; if it is no longer active, LCS releases the resource so the cluster can place it again.
+Before activating a service resource, a node must hold a valid majority lease and successfully request `StartUnit` for the configured systemd unit over D-Bus. While the node owns the service, LCS periodically checks the unit `ActiveState`. A reloading unit counts as active. In any other state, LCS stops the unit and then releases the resource so the cluster can place it again.
 
 If a conflict is detected—even when quorum indicates this node should own the VIP—activation is blocked. The resource enters a conflict state, `lcsd` logs the condition, and the VIP remains inactive until an administrator investigates and resolves the conflict manually.
 
@@ -485,6 +724,12 @@ After successful activation, `lcsd` announces the VIP with a gratuitous ARP repl
 
 The cluster remains operational whenever majority quorum is available. In a standard 3-node deployment any single node can be down and the cluster continues to manage VIPs normally. No single node is a point of failure.
 
+Resource and group definitions can be changed while a node is down, as long as the cluster has quorum. Running resources which the change does not affect are not interrupted. If an unreachable full member could still run something the change replaces or removes, changed and new resources start only after its last lease must have expired (`lease_ms + peer_timeout_ms`, 10 seconds by default). When that member returns, it stops its old resources and applies all missed changes before it can vote or host resources.
+
+A full member which is reachable but cannot stop its old resource blocks the change until it is repaired; `lcs config status` names it.
+
+Broken or stalled storage does not affect a running cluster. Hosts stay connected, keep their resources, and moves and failover work. Only configuration changes on, or depending on, the affected host wait until its storage works again; `lcs config status` and the log report it. Starting `lcsd` needs working storage.
+
 ---
 
 # Conflict resolution
@@ -492,3 +737,66 @@ The cluster remains operational whenever majority quorum is available. In a stan
 Automatic placement is deterministic. In a healthy cluster with synchronized state, all nodes should calculate the same target full-member for a stopped resource, so only that selected node attempts to acquire the lease. Group placement and rebalance use deterministic rules as well, with a single coordinator selected from the first online full-member by sorted node name.
 
 If two nodes still race for the same resource because of simultaneous manual moves, transient state divergence, or unstable connectivity, lease epochs and majority quorum prevent both from winning. A node that fails to obtain a majority releases any partial grants and retries later. Retry scheduling includes randomized jitter, so contenders are unlikely to keep retrying in lockstep forever.
+
+
+## Persistent enable policy and runtime failures
+
+On an admitted dynamic JSON cluster, `lcs resource disable NAME` commits
+`enabled: false` and initiates stopping, including dependency draining and hooks.
+`lcs resource enable NAME` commits enabled policy, clears runtime administrative
+stops and local start-failure latches when transitioning from disabled to enabled,
+and allows normal placement. Repeating enable/disable when persistent policy
+already matches returns `done` without a new revision, storage write, request
+record or resource action. It still checks admission, quorum, expected revision
+and known request-ID conflicts. Use `resource start NAME` to retry runtime stops
+or start failures on an already enabled resource.
+Both commands use the same quorum, request IDs and revision guards as definition
+edits. They are unavailable in legacy INI mode. Enabling does not bypass cleanup,
+quorum, dependency or conflict checks and does not guarantee immediate activation.
+
+Enabled/disabled is configuration policy, independent of the runtime states
+`stopped`, `starting`, `active`, `stopping`, `conflict`, `start_failed` and
+`stop_failed`. JSON status distinguishes `enabled`, `runtime_stopped`,
+`start_failed` and `cleanup_retryable`.
+
+A permanent start failure latches `start_failed` on the affected node/resource.
+Other eligible nodes may host it; dynamic members advertise their local failure
+so placement can avoid that node. Repair the cause and run `lcs resource start
+NAME` on the affected node. A transition from persistently disabled to enabled
+also clears start-failure latches cluster-wide. Failure latches and retry timers live only in RAM; they do not
+silently change enabled policy. Changing the resource backend resets its runtime
+identity. A daemon restart also retries through startup cleanup.
+
+Transient backend failures retry after 1, 2, 4, 8, 16 and then 30 seconds, capped
+at 30 seconds. Permanent failures, such as a missing configured interface,
+malformed VIP address, missing/masked systemd unit or a typed permission denial,
+require repair and a manual retry. Unknown errors and timeouts are treated
+conservatively as transient. A failed pre-start hook or startup cleanup hook is
+permanent unless it exits 75
+(`EX_TEMPFAIL`); a signal is transient. Runtime pre-stop failures still attempt
+backend cleanup; runtime post hooks remain advisory. Startup recovery retains its
+requirement for successful cleanup hooks.
+
+A start failure that may have left an active backend must complete rollback
+before becoming a safely stopped start failure. Unconfirmed cleanup remains
+`stop_failed`, with ownership/recovery fences retained. Run `resource stop NAME`
+on the affected node after repair. Retrying locally owned failed cleanup is allowed
+even without quorum; starting and persistent policy edits still require quorum.
+The stop also retains a runtime administrative stop when startup recovery
+completes. Neither permanent
+classification nor lease expiry is proof that a backend stopped.
+
+VIP cleanup checks actual local addresses. A missing interface is harmless when
+the address is absent everywhere locally. If the address exists elsewhere or
+inspection fails, cleanup must not claim success. A successful delete is checked
+again, including when a wrong prefix prevented removal. Runtime failure handling
+adds no disk journal or storage dependency to leases, heartbeats or VIP moves.
+
+
+Dynamic definition application keeps established peer TCP connections open.
+Resource messages carry a membership, revision and digest envelope; a newer
+revision requires fresh state synchronization before resource voting resumes.
+Old resource RPCs are cancelled against their old table, while configuration
+traffic and partially transmitted bytes remain intact. Late old resource frames
+are ignored, and conflicting digests or membership identities are rejected.
+Initial legacy migration still uses its existing freeze and drain safeguards.

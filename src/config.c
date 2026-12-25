@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Petr Bena <petr@bena.rocks>
 
 #include "config.h"
+#include "diagnostic.h"
 
 #include "util.h"
 
@@ -17,6 +18,7 @@
 typedef enum
 {
     SEC_NONE,
+    SEC_IGNORED,
     SEC_CLUSTER,
     SEC_NODE,
     SEC_GROUP,
@@ -206,6 +208,7 @@ static int parse_section(lcs_config_t *cfg, char *name, section_t *sec, char *er
         int idx = (int)cfg->node_count++;
         cfg->nodes[idx].port = cfg->port;
         set_string(cfg->nodes[idx].name, sizeof(cfg->nodes[idx].name), node_name);
+        cfg->nodes[idx].local = true;
         sec->type = SEC_NODE;
         sec->index = idx;
         return 0;
@@ -535,7 +538,8 @@ static int compare_vip_config(const void *a, const void *b)
 
 static void sort_config(lcs_config_t *cfg)
 {
-    qsort(cfg->nodes, cfg->node_count, sizeof(cfg->nodes[0]), compare_node_config);
+    if (!cfg->dynamic_hosts) /* Agreed slots never move. */
+        qsort(cfg->nodes, cfg->node_count, sizeof(cfg->nodes[0]), compare_node_config);
     qsort(cfg->groups, cfg->group_count, sizeof(cfg->groups[0]), compare_group_config);
     qsort(cfg->resources, cfg->resource_count, sizeof(cfg->resources[0]), compare_vip_config);
 }
@@ -552,7 +556,9 @@ static void strip_inline_comment(char *line)
     }
 }
 
-int lcs_config_load(const char *path, lcs_config_t *cfg, char *err, size_t err_len)
+/* Without cluster_only every line counts. With it, the state directory describes
+ * the cluster, and only [cluster] and usable [node] addresses matter. */
+static int load(const char *path, lcs_config_t *cfg, bool cluster_only, char *err, size_t err_len)
 {
     lcs_config_init_defaults(cfg);
     FILE *f = fopen(path, "r");
@@ -573,6 +579,19 @@ int lcs_config_load(const char *path, lcs_config_t *cfg, char *err, size_t err_l
         if (*line == '\0' || *line == '#' || *line == ';')
             continue;
 
+        if (cluster_only && *line == '[' && strchr(line, ']'))
+        {
+            char body[sizeof(line_buf)];
+            snprintf(body, sizeof(body), "%s", line);
+            if (parse_section(cfg, body, &sec, NULL, 0, line_no) != 0 || (sec.type != SEC_CLUSTER && sec.type != SEC_NODE))
+            {
+                sec = (section_t){ SEC_IGNORED, -1 };
+                cfg->ignored_sections++;
+            }
+            continue;
+        }
+        if (sec.type == SEC_IGNORED && *line != '[')
+            continue;
         if (*line == '[')
         {
             if (parse_section(cfg, line, &sec, err, err_len, line_no) != 0)
@@ -583,6 +602,15 @@ int lcs_config_load(const char *path, lcs_config_t *cfg, char *err, size_t err_l
             continue;
         }
         char *eq = strchr(line, '=');
+        if (sec.type == SEC_NODE && cluster_only)
+        {
+            char *node_value = eq ? lcs_trim(eq + 1) : line;
+            if (eq)
+                *eq = '\0';
+            if (eq && *node_value)
+                (void)apply_key(cfg, sec, lcs_trim(line), node_value, NULL, 0, line_no);
+            continue;
+        }
         if (!eq)
         {
             set_err(err, err_len, line_no, "expected key = value");
@@ -608,17 +636,59 @@ int lcs_config_load(const char *path, lcs_config_t *cfg, char *err, size_t err_l
         }
     }
     fclose(f);
+    cfg->self_named = *cfg->self_name != 0;
+    if (!cluster_only)
+        return lcs_config_finalize(cfg, err, err_len);
+    /* Judge the cluster section alone, then keep what is usable of the rest. */
+    size_t listed = cfg->node_count;
+    cfg->node_count = cfg->group_count = cfg->resource_count = 0;
+    memset(cfg->groups, 0, sizeof(cfg->groups));
+    memset(cfg->resources, 0, sizeof(cfg->resources));
+    if (lcs_config_finalize(cfg, err, err_len) != 0)
+        return -1;
+    for (size_t i = 0; i < listed; i++)
+    {
+        lcs_node_config_t node = cfg->nodes[i];
+        if ((node.address_set && !valid_ip_or_host(node.address)) || !node.port)
+            continue;
+        cfg->nodes[cfg->node_count++] = node;
+    }
+    memset(&cfg->nodes[cfg->node_count], 0, (LCS_MAX_NODES - cfg->node_count) * sizeof(cfg->nodes[0]));
+    return 0;
+}
+
+int lcs_config_load(const char *path, lcs_config_t *cfg, char *err, size_t err_len)
+{ return load(path, cfg, false, err, err_len); }
+
+int lcs_config_load_cluster(const char *path, lcs_config_t *cfg, char *err, size_t err_len)
+{ return load(path, cfg, true, err, err_len); }
+
+int lcs_config_finalize(lcs_config_t *cfg, char *err, size_t err_len)
+{ return lcs_config_finalize_diagnostic(cfg, err, err_len, NULL); }
+
+int lcs_config_finalize_diagnostic(lcs_config_t *cfg, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
+{
+    lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_DEFINITION, NULL, NULL, NULL);
+    if (cfg->node_count > LCS_MAX_NODES || cfg->group_count > LCS_MAX_GROUPS ||
+        cfg->resource_count > LCS_MAX_RESOURCES)
+    {
+        set_err(err, err_len, 0, "configuration exceeds compiled collection limits");
+        return -1;
+    }
     sort_config(cfg);
-    return lcs_config_validate(cfg, err, err_len);
+    return lcs_config_validate_diagnostic(cfg, err, err_len, diagnostic);
 }
 
 int lcs_config_self_index(const lcs_config_t *cfg)
 {
+    /* Another host may have been added under this name after this one was removed. */
+    if (cfg->dynamic_hosts && cfg->self_id) return lcs_config_host_by_id(cfg, cfg->self_id);
     return lcs_config_node_index(cfg, cfg->self_name);
 }
 
 int lcs_config_node_index(const lcs_config_t *cfg, const char *name)
 {
+    if (!*name) return -1;
     for (size_t i = 0; i < cfg->node_count; i++)
     {
         if (strcmp(cfg->nodes[i].name, name) == 0)
@@ -632,7 +702,7 @@ bool lcs_config_source_is_peer(const lcs_config_t *cfg, const struct sockaddr *s
     for (size_t i = 0; i < cfg->node_count; i++)
     {
         const lcs_node_config_t *node = &cfg->nodes[i];
-        if (strcmp(node->name, cfg->self_name) != 0 &&
+        if (*node->name && strcmp(node->name, cfg->self_name) != 0 &&
             lcs_source_same_ip(source, (const struct sockaddr *)&node->numeric_address))
             return true;
     }
@@ -659,12 +729,13 @@ int lcs_config_resource_index(const lcs_config_t *cfg, const char *name)
     return -1;
 }
 
-static int validate_dependency_dfs(const lcs_config_t *cfg, int resource_idx, uint8_t *visiting, uint8_t *visited, char *err, size_t err_len)
+static int validate_dependency_dfs(const lcs_config_t *cfg, int resource_idx, uint8_t *visiting, uint8_t *visited, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {
     if (visited[resource_idx])
         return 0;
     if (visiting[resource_idx])
     {
+        lcs_diagnostic_set(diagnostic, LCS_DIAG_DEPENDENCY_CYCLE, cfg->resources[resource_idx].name, "depends_on", NULL);
         set_err(err, err_len, 0, "resource dependency cycle detected");
         return -1;
     }
@@ -676,10 +747,11 @@ static int validate_dependency_dfs(const lcs_config_t *cfg, int resource_idx, ui
         int dep_idx = resource->depends_on_idx[i];
         if (dep_idx < 0 || (size_t)dep_idx >= cfg->resource_count)
         {
+            lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_DEPENDENCY, resource->name, "depends_on", resource->depends_on_names[i]);
             set_err(err, err_len, 0, "resource references unknown dependency");
             return -1;
         }
-        if (validate_dependency_dfs(cfg, dep_idx, visiting, visited, err, err_len) != 0)
+        if (validate_dependency_dfs(cfg, dep_idx, visiting, visited, err, err_len, diagnostic) != 0)
             return -1;
     }
     visiting[resource_idx] = 0;
@@ -687,7 +759,7 @@ static int validate_dependency_dfs(const lcs_config_t *cfg, int resource_idx, ui
     return 0;
 }
 
-static int validate_resource_dependencies(lcs_config_t *cfg, char *err, size_t err_len)
+static int validate_resource_dependencies(lcs_config_t *cfg, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {
     for (size_t i = 0; i < cfg->resource_count; i++)
     {
@@ -697,11 +769,13 @@ static int validate_resource_dependencies(lcs_config_t *cfg, char *err, size_t e
             int dep_idx = lcs_config_resource_index(cfg, resource->depends_on_names[j]);
             if (dep_idx < 0)
             {
+                lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_DEPENDENCY, resource->name, "depends_on", resource->depends_on_names[j]);
                 set_err(err, err_len, 0, "resource references unknown dependency");
                 return -1;
             }
             if (dep_idx == (int)i)
             {
+                lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_DEPENDENCY, resource->name, "depends_on", resource->name);
                 set_err(err, err_len, 0, "resource cannot depend on itself");
                 return -1;
             }
@@ -713,25 +787,27 @@ static int validate_resource_dependencies(lcs_config_t *cfg, char *err, size_t e
     uint8_t visited[LCS_MAX_RESOURCES] = {0};
     for (size_t i = 0; i < cfg->resource_count; i++)
     {
-        if (validate_dependency_dfs(cfg, (int)i, visiting, visited, err, err_len) != 0)
+        if (validate_dependency_dfs(cfg, (int)i, visiting, visited, err, err_len, diagnostic) != 0)
             return -1;
     }
     return 0;
 }
 
-static int validate_groups_and_assign_resources(lcs_config_t *cfg, char *err, size_t err_len)
+static int validate_groups_and_assign_resources(lcs_config_t *cfg, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {
     for (size_t i = 0; i < cfg->group_count; i++)
     {
         const lcs_group_config_t *group = &cfg->groups[i];
         if (group->type != LCS_GROUP_KEEP_TOGETHER && group->type != LCS_GROUP_ANTI_AFFINITY)
         {
+            lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_GROUP_POLICY, group->name, "type", NULL);
             set_err(err, err_len, 0, "group type is required");
             return -1;
         }
         if (group->mode != LCS_GROUP_MODE_STRICT &&
             group->mode != LCS_GROUP_MODE_BEST_EFFORT)
         {
+            lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_GROUP_POLICY, group->name, "mode", NULL);
             set_err(err, err_len, 0, "group mode is required");
             return -1;
         }
@@ -747,6 +823,7 @@ static int validate_groups_and_assign_resources(lcs_config_t *cfg, char *err, si
             int group_idx = lcs_config_group_index(cfg, resource->group_name);
             if (group_idx < 0)
             {
+                lcs_diagnostic_set(diagnostic, LCS_DIAG_UNKNOWN_GROUP, resource->name, "group", resource->group_name);
                 set_err(err, err_len, 0, "resource references unknown group");
                 return -1;
             }
@@ -758,13 +835,21 @@ static int validate_groups_and_assign_resources(lcs_config_t *cfg, char *err, si
         if (*resource->home_node_name)
         {
             int node_idx = lcs_config_node_index(cfg, resource->home_node_name);
+            if (node_idx < 0 && cfg->dynamic_hosts && cfg->resource_schema_version != 2)
+            {
+                /* The frozen baseline may name a host which was removed later. */
+                resource->home_node_idx = -1;
+                continue;
+            }
             if (node_idx < 0)
             {
+                lcs_diagnostic_set(diagnostic, LCS_DIAG_UNKNOWN_NODE, resource->name, "home_node", resource->home_node_name);
                 set_err(err, err_len, 0, "resource references unknown home node");
                 return -1;
             }
             if (cfg->nodes[node_idx].role != LCS_NODE_FULL)
             {
+                lcs_diagnostic_set(diagnostic, LCS_DIAG_FULL_MEMBER_REQUIRED, resource->name, "home_node", resource->home_node_name);
                 set_err(err, err_len, 0, "resource home node must be a full-member");
                 return -1;
             }
@@ -785,18 +870,23 @@ static int validate_groups_and_assign_resources(lcs_config_t *cfg, char *err, si
             const lcs_resource_config_t *b = &cfg->resources[j];
             if (a->group_idx == b->group_idx && a->priority == b->priority)
             {
+                lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_PRIORITY, a->name, "priority", NULL);
                 set_err(err, err_len, 0, "duplicate resource priority in group");
                 return -1;
             }
         }
     }
-    if (validate_resource_dependencies(cfg, err, err_len) != 0)
+    if (validate_resource_dependencies(cfg, err, err_len, diagnostic) != 0)
         return -1;
     return 0;
 }
 
 int lcs_config_validate(lcs_config_t *cfg, char *err, size_t err_len)
+{ return lcs_config_validate_diagnostic(cfg, err, err_len, NULL); }
+
+int lcs_config_validate_diagnostic(lcs_config_t *cfg, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {
+    lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_DEFINITION, NULL, NULL, NULL);
     if (lcs_source_allowlist_parse(&cfg->source_allowlist, cfg->allow_from) != 0)
     {
         set_err(err, err_len, 0, "allow_from must contain 1 to 16 comma-separated IPv4/IPv6 CIDRs (maximum 255 characters)");
@@ -807,17 +897,21 @@ int lcs_config_validate(lcs_config_t *cfg, char *err, size_t err_len)
         set_err(err, err_len, 0, "cluster name is required and must be a valid name");
         return -1;
     }
-    if (!*cfg->self_name)
+    /* Without any members or definitions the node learns them from its state
+     * directory, or waits for a cluster. */
+    bool bare = !cfg->node_count && !cfg->group_count && !cfg->resource_count;
+    if (!*cfg->self_name && !bare)
     {
         set_err(err, err_len, 0, "cluster node is required");
         return -1;
     }
-    if (cfg->node_count == 0)
+    if (cfg->node_count == 0 && !bare)
     {
         set_err(err, err_len, 0, "at least one node is required");
         return -1;
     }
-    if (lcs_config_self_index(cfg) < 0)
+    /* An agreed list may no longer, or not yet, contain this node. */
+    if (lcs_config_self_index(cfg) < 0 && !cfg->dynamic_hosts && !bare)
     {
         set_err(err, err_len, 0, "cluster node does not match any node section");
         return -1;
@@ -848,13 +942,15 @@ int lcs_config_validate(lcs_config_t *cfg, char *err, size_t err_len)
     for (size_t i = 0; i < cfg->node_count; i++)
     {
         lcs_node_config_t *node = &cfg->nodes[i];
-        if (node->role != LCS_NODE_FULL && node->role != LCS_NODE_QUORUM_ONLY)
+        if (cfg->dynamic_hosts && !*node->name) continue;
+        if (node->role != LCS_NODE_FULL && node->role != LCS_NODE_QUORUM_ONLY &&
+            !(cfg->dynamic_hosts && node->role == LCS_NODE_JOINING))
         {
             set_err(err, err_len, 0, "node role is required");
             return -1;
         }
         int numeric = lcs_source_parse_ip(node->address, &node->numeric_address);
-        if (cfg->peers_only && (!node->address_set || numeric != 0))
+        if (cfg->peers_only && !cfg->dynamic_hosts && (!node->address_set || numeric != 0))
         {
             if (err && err_len)
                 snprintf(err, err_len, "peers_only requires an explicit numeric IPv4/IPv6 address for every node; check node %s", node->name);
@@ -877,22 +973,33 @@ int lcs_config_validate(lcs_config_t *cfg, char *err, size_t err_len)
             return -1;
         }
     }
-    if (validate_groups_and_assign_resources(cfg, err, err_len) != 0)
+    if (validate_groups_and_assign_resources(cfg, err, err_len, diagnostic) != 0)
         return -1;
 
     for (size_t i = 0; i < cfg->resource_count; i++)
     {
         const lcs_resource_config_t *resource = &cfg->resources[i];
+        if (!valid_pidfile_path(resource->pre_start) ||
+            !valid_pidfile_path(resource->post_start) ||
+            !valid_pidfile_path(resource->pre_stop) ||
+            !valid_pidfile_path(resource->post_stop))
+        {
+            lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_HOOK, resource->name, "hooks", NULL);
+            set_err(err, err_len, 0, "resource hook paths must be empty or absolute");
+            return -1;
+        }
         switch (resource->type)
         {
             case LCS_RESOURCE_SERVICE:
                 if (!valid_systemd_unit_name(resource->systemd_unit))
                 {
+                    lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_SERVICE_UNIT, resource->name, "systemd_unit", resource->systemd_unit);
                     set_err(err, err_len, 0, "service systemd_unit must be a valid .service unit name");
                     return -1;
                 }
                 if (*resource->address || *resource->interface)
                 {
+                    lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_OPTION, resource->name, "address/interface", NULL);
                     set_err(err, err_len, 0, "service resources cannot set address or interface");
                     return -1;
                 }
@@ -900,24 +1007,19 @@ int lcs_config_validate(lcs_config_t *cfg, char *err, size_t err_len)
             case LCS_RESOURCE_VIP:
                 if (!valid_vip_cidr(resource->address))
                 {
+                    lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_ADDRESS, resource->name, "address", resource->address);
                     set_err(err, err_len, 0, "vip address must be IPv4/IPv6 CIDR");
                     return -1;
                 }
                 if (!valid_interface_name(resource->interface))
                 {
+                    lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_INTERFACE, resource->name, "interface", resource->interface);
                     set_err(err, err_len, 0, "vip interface is invalid or too long");
-                    return -1;
-                }
-                if (!valid_pidfile_path(resource->pre_start) ||
-                    !valid_pidfile_path(resource->post_start) ||
-                    !valid_pidfile_path(resource->pre_stop) ||
-                    !valid_pidfile_path(resource->post_stop))
-                {
-                    set_err(err, err_len, 0, "vip hook paths must be empty or absolute");
                     return -1;
                 }
                 break;
             default:
+                lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_RESOURCE_TYPE, resource->name, "type", NULL);
                 set_err(err, err_len, 0, "resource type is invalid");
                 return -1;
         }
@@ -935,9 +1037,27 @@ int lcs_config_validate(lcs_config_t *cfg, char *err, size_t err_len)
     return 0;
 }
 
+size_t lcs_config_host_count(const lcs_config_t *cfg)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < cfg->node_count; i++)
+        if (cfg->nodes[i].name[0]) count++;
+    return count;
+}
+
 uint32_t lcs_config_quorum(const lcs_config_t *cfg)
 {
-    return (uint32_t)(cfg->node_count / 2u) + 1u;
+    size_t voters = 0;
+    for (size_t i = 0; i < cfg->node_count; i++)
+        if (lcs_config_host_votes(cfg, i)) voters++;
+    return (uint32_t)(voters / 2u) + 1u;
+}
+
+int lcs_config_host_by_id(const lcs_config_t *cfg, uint32_t id)
+{
+    for (size_t i = 0; id && i < cfg->node_count; i++)
+        if (cfg->nodes[i].name[0] && cfg->nodes[i].id == id) return (int)i;
+    return -1;
 }
 
 /*

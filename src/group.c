@@ -9,9 +9,18 @@
 #include "log.h"
 #include "move.h"
 
-static int group_normal_target(void)
+static bool group_node_available(int resource_idx, int node)
 {
-    return cluster_first_online_full_member();
+    if (node < 0 || !cluster_node_is_online((size_t)node) || g_state.cfg.nodes[node].role != LCS_NODE_FULL) return false;
+    return node == g_state.self_index ? !g_state.resources[resource_idx].start_failed :
+        !(g_state.peers[node].start_failed_mask & (UINT32_C(1) << resource_idx));
+}
+
+static int group_normal_target(int resource_idx)
+{
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+        if (group_node_available(resource_idx, (int)i)) return (int)i;
+    return -1;
 }
 
 static bool group_same(int resource_idx, int other_idx)
@@ -51,7 +60,7 @@ static bool group_has_waiting_higher_priority_resource(int resource_idx)
 
         const lcs_resource_config_t *other_resource = &g_state.cfg.resources[i];
         const resource_runtime_t *other_res = &g_state.resources[i];
-        if (other_res->disabled)
+        if (other_res->disabled || other_resource->configured_disabled)
             continue;
         if (other_resource->priority <= resource->priority)
             continue;
@@ -108,7 +117,7 @@ static int group_first_unused_online_full_member(int resource_idx)
 {
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        if (g_state.cfg.nodes[i].role != LCS_NODE_FULL || !cluster_node_is_online(i))
+        if (!group_node_available(resource_idx, (int)i))
             continue;
         if (!group_node_hosts_member(resource_idx, (int)i))
             return (int)i;
@@ -120,8 +129,8 @@ static int group_keep_together_target(int resource_idx)
 {
     int owner = group_active_owner(resource_idx);
     if (owner >= 0)
-        return owner;
-    return group_normal_target();
+        return group_node_available(resource_idx, owner) ? owner : -1;
+    return group_normal_target(resource_idx);
 }
 
 static int group_anti_affinity_target(int resource_idx)
@@ -133,7 +142,7 @@ static int group_anti_affinity_target(int resource_idx)
         return unused;
     if (group->mode == LCS_GROUP_MODE_STRICT)
         return -1;
-    return group_normal_target();
+    return group_normal_target(resource_idx);
 }
 
 static int group_dependency_target(int resource_idx)
@@ -160,7 +169,7 @@ static int group_dependency_target(int resource_idx)
             return -1;
         }
     }
-    return target;
+    return group_node_available(resource_idx, target) ? target : -1;
 }
 
 int group_auto_place_target(int resource_idx)
@@ -175,11 +184,11 @@ int group_auto_place_target(int resource_idx)
 
     if (resource->home_node_idx >= 0 &&
         !res->home_blocked &&
-        cluster_node_is_online((size_t)resource->home_node_idx))
+        group_node_available(resource_idx, resource->home_node_idx))
         return resource->home_node_idx;
 
     if (resource->group_idx < 0)
-        return group_normal_target();
+        return group_normal_target(resource_idx);
 
     if (group_has_waiting_higher_priority_resource(resource_idx))
         return -1;
@@ -192,7 +201,7 @@ int group_auto_place_target(int resource_idx)
         case LCS_GROUP_ANTI_AFFINITY:
             return group_anti_affinity_target(resource_idx);
         default:
-            return group_normal_target();
+            return group_normal_target(resource_idx);
     }
 }
 

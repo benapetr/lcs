@@ -25,8 +25,10 @@ lcs_node_state_t cluster_node_state(size_t node_idx)
     if (!cluster_node_is_online(node_idx))
         return LCS_NODE_OFFLINE;
     if ((int)node_idx == g_state.self_index)
-        return g_state.voting_ready ? LCS_NODE_ONLINE : LCS_NODE_RECOVERING;
-    return g_state.peers[node_idx].voting_ready ? LCS_NODE_ONLINE : LCS_NODE_RECOVERING;
+        return cluster_local_voting_ready() ? LCS_NODE_ONLINE : LCS_NODE_RECOVERING;
+    return g_state.peers[node_idx].voting_ready &&
+        (!g_state.resource_generation_enabled || g_state.peers[node_idx].resource_generation_matches) ?
+        LCS_NODE_ONLINE : LCS_NODE_RECOVERING;
 }
 
 int cluster_first_online_full_member(void)
@@ -51,27 +53,32 @@ const char *cluster_node_name_or_none(int node_idx)
 
 int cluster_has_quorum(void)
 {
-    return g_state.votes_seen >= g_state.quorum_needed;
+    return !g_state.config_application_remapping &&
+        (!g_state.resource_generation_enabled || g_state.resource_generation_admitted) &&
+        g_state.votes_seen >= g_state.quorum_needed;
 }
 
 bool cluster_local_voting_ready(void)
 {
-    return g_state.voting_ready;
+    return !g_state.config_application_remapping && g_state.voting_ready &&
+        (!g_state.resource_generation_enabled || g_state.resource_generation_admitted);
 }
 
 void cluster_update_recovery_state(void)
 {
-    if (g_state.voting_ready || lcs_now_ms() < g_state.voting_not_before_ms)
+    if (g_state.config_application_remapping || (g_state.resource_generation_enabled && !g_state.resource_generation_admitted) ||
+        g_state.voting_ready || lcs_now_ms() < g_state.voting_not_before_ms)
         return;
     if (!resources_startup_cleanup_complete())
         return;
 
-    uint32_t synchronized_votes = 1;
+    uint32_t synchronized_votes = lcs_config_host_votes(&g_state.cfg, (size_t)g_state.self_index) ? 1 : 0;
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        if ((int)i == g_state.self_index)
+        if ((int)i == g_state.self_index || !lcs_config_host_votes(&g_state.cfg, i))
             continue;
-        if (g_state.peers[i].initial_sync_complete && cluster_node_is_online(i))
+        if (g_state.peers[i].initial_sync_complete && cluster_node_is_online(i) &&
+            (!g_state.resource_generation_enabled || g_state.peers[i].resource_generation_matches))
             synchronized_votes++;
     }
     if (synchronized_votes < g_state.quorum_needed)
@@ -98,11 +105,12 @@ void cluster_recompute_votes(void)
         if ((int)i == g_state.self_index)
         {
             online = true;
-            voting_ready = g_state.voting_ready;
+            voting_ready = cluster_local_voting_ready();
         } else if (g_state.peers[i].online && now - g_state.peers[i].last_seen_ms <= g_state.cfg.peer_timeout_ms)
         {
             online = true;
-            voting_ready = g_state.peers[i].voting_ready;
+            voting_ready = g_state.peers[i].voting_ready &&
+                (!g_state.resource_generation_enabled || g_state.peers[i].resource_generation_matches);
         } else
         {
             if (g_state.peers[i].online)
@@ -112,7 +120,7 @@ void cluster_recompute_votes(void)
         if (online)
         {
             membership_mask |= 1ull << i;
-            if (voting_ready)
+            if (voting_ready && lcs_config_host_votes(&g_state.cfg, i))
                 votes++;
         }
     }
@@ -138,7 +146,7 @@ int cluster_encode_state(unsigned char *payload, size_t cap, size_t *len)
         if (lcs_buf_put_u16(&w, (uint16_t)i) != 0 ||
             lcs_buf_put_u16(&w, owner) != 0 ||
             lcs_buf_put_u64(&w, res->owner_instance_id) != 0 ||
-            lcs_buf_put_u8(&w, (uint8_t)res->state) != 0 ||
+            lcs_buf_put_u8(&w, (uint8_t)(g_state.resource_generation_enabled && res->start_failed && res->owner_node < 0 ? LCS_RES_START_FAILED : res->state)) != 0 ||
             lcs_buf_put_u64(&w, res->epoch) != 0 ||
             lcs_buf_put_u64(&w, res->lease_id) != 0 ||
             lcs_buf_put_u64(&w, res->lease_deadline_ms > lcs_now_ms() ?
@@ -213,6 +221,9 @@ static const char *cluster_validate_state_entry(const cluster_state_entry_t *ent
             if (entry->lease_id == 0)
                 return "active or transitioning resource has no lease ID";
             break;
+        case LCS_RES_START_FAILED:
+            if (!g_state.resource_generation_enabled) return "start_failed requires dynamic wire-6 authority";
+            __attribute__((fallthrough));
         case LCS_RES_STOPPED:
         case LCS_RES_CONFLICT:
             if (has_owner || entry->owner_instance_id != 0 || entry->lease_id != 0 || entry->remaining_ms != 0)
@@ -284,7 +295,14 @@ int cluster_apply_state(const void *payload, size_t len, int source_node_idx)
 
     for (size_t id = 0; id < g_state.cfg.resource_count; id++)
     {
-        const cluster_state_entry_t *entry = &incoming[id];
+        cluster_state_entry_t *entry = &incoming[id];
+        if (source_node_idx >= 0)
+        {
+            uint32_t mask = UINT32_C(1) << id;
+            if (entry->state == LCS_RES_START_FAILED) g_state.peers[source_node_idx].start_failed_mask |= mask;
+            else g_state.peers[source_node_idx].start_failed_mask &= ~mask;
+        }
+        if (entry->state == LCS_RES_START_FAILED) entry->state = LCS_RES_STOPPED;
         resource_runtime_t *res = &g_state.resources[id];
         if (entry->home_generation > res->home_generation)
         {

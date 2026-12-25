@@ -96,7 +96,11 @@ wait_for_socket node3
 wait_for_quorum node1
 wait_for_quorum node2
 wait_for_quorum node3
+wait_for_admission node1 node2 node3
 wait_for_owner node1 node1
+# Peers finish their fresh synchronization shortly after admission.
+wait_until 15 "healthy monitoring state" \
+    "$LCS" -s "$(node_socket node1)" nrpe >/dev/null
 check_colors healthy
 
 stop_node node3

@@ -28,6 +28,12 @@ start_node node3
 wait_for_socket node1
 wait_for_socket node2
 wait_for_socket node3
+# Automatic conversion also performs verified cleanup through these deliberately
+# slow workers before lease voting resumes. Keep the ordinary short timeout
+# assertions below for steady-state worker responsiveness.
+# Quorum is also visible briefly before conversion starts, so wait for admission.
+wait_until 90 "node1 admission after slow automatic conversion" \
+    grep -Fq 'distributed resource recovery admitted revision=1' "$TEST_TMP/logs/node1.log"
 wait_for_quorum node1
 
 wait_until 10 "delayed service activation to enter starting" \

@@ -3,6 +3,7 @@
 
 #ifndef LCS_CONFIG_H
 #define LCS_CONFIG_H
+#include "diagnostic.h"
 
 #include "common.h"
 #include "source_allowlist.h"
@@ -18,7 +19,26 @@ typedef struct
     uint16_t port;
     bool address_set;
     struct sockaddr_storage numeric_address;
+    /* Agreed host record. address/port above are what this node uses: its own
+     * INI section, when present, overrides the agreed address of a host which
+     * was imported from INI. A vacant slot has an empty name and no role. */
+    uint32_t id;                         /* Permanent, never reused. 0 for INI only. */
+    char shared_address[LCS_ADDR_MAX + 1];
+    uint16_t shared_port;
+    lcs_node_role_t joining_role;        /* Role after joining, while role is JOINING. */
+    char pair_key[LCS_UUID_SIZE];        /* Identifies the installation which was added. */
+    bool local;                          /* Has an INI section on this node. */
 } lcs_node_config_t;
+
+/* Identity of the member list which existed when definitions became dynamic.
+ * It names the cluster in journals and HELLO while the host list changes. */
+typedef struct
+{
+    char membership[65];
+    uint32_t members;
+    uint16_t node_count, group_count, resource_count;
+    uint64_t voting_fingerprint, full_fingerprint;
+} lcs_genesis_t;
 
 // Resource group
 typedef struct
@@ -51,6 +71,9 @@ typedef struct
     uint32_t priority;
     bool priority_set;
     bool interface_normalized;
+    bool configured_disabled; /* Durable dynamic enabled=false policy. */
+    uint64_t policy_revision; /* Last enabled-policy change; zero is default. */
+    uint64_t birth_revision; /* Dynamic backend incarnation; zero for INI/bootstrap. */
 } lcs_resource_config_t;
 
 typedef struct
@@ -79,6 +102,15 @@ typedef struct
     size_t node_count;
     size_t group_count;
     size_t resource_count;
+    uint32_t resource_schema_version; /* 0/1: legacy shadow; 2: incarnation snapshot. */
+    char cluster_uuid[LCS_UUID_SIZE]; /* Agreed at conversion; empty for INI/bootstrap. */
+    uint32_t self_id;                 /* This host's permanent number, once known. */
+    bool self_named;                  /* node = is set in the INI file. */
+    size_t ignored_sections;          /* Skipped by lcs_config_load_cluster. */
+    bool dynamic_hosts;               /* nodes[] are fixed slots from an agreed snapshot. */
+    uint32_t next_host_id;
+    uint64_t hosts_revision;          /* Snapshot revision which supplied nodes[]. */
+    lcs_genesis_t genesis;
     lcs_node_config_t nodes[LCS_MAX_NODES];
     lcs_group_config_t groups[LCS_MAX_GROUPS];
     lcs_resource_config_t resources[LCS_MAX_RESOURCES];
@@ -86,12 +118,30 @@ typedef struct
 
 void      lcs_config_init_defaults(lcs_config_t *cfg);
 int       lcs_config_load(const char *path, lcs_config_t *cfg, char *err, size_t err_len);
+/* For a host whose state directory describes the cluster: other sections than
+ * [cluster] are skipped, whatever they contain. Kept [node] entries only tell how
+ * this host reaches original members; the list may lack this host. */
+int       lcs_config_load_cluster(const char *path, lcs_config_t *cfg, char *err, size_t err_len);
 int       lcs_config_self_index(const lcs_config_t *cfg);
 int       lcs_config_node_index(const lcs_config_t *cfg, const char *name);
 int       lcs_config_group_index(const lcs_config_t *cfg, const char *name);
 int       lcs_config_resource_index(const lcs_config_t *cfg, const char *name);
 int       lcs_config_validate(lcs_config_t *cfg, char *err, size_t err_len);
+/* Canonical ordering followed by the common INI/JSON candidate validation. */
+int lcs_config_finalize_diagnostic(lcs_config_t *cfg, char *err, size_t err_len, lcs_diagnostic_t *diagnostic);
+int lcs_config_validate_diagnostic(lcs_config_t *cfg, char *err, size_t err_len, lcs_diagnostic_t *diagnostic);
+int       lcs_config_finalize(lcs_config_t *cfg, char *err, size_t err_len);
 uint32_t  lcs_config_quorum(const lcs_config_t *cfg);
+size_t    lcs_config_host_count(const lcs_config_t *cfg);
+static inline bool lcs_config_host_present(const lcs_config_t *cfg, size_t slot)
+{ return slot < cfg->node_count && cfg->nodes[slot].name[0]; }
+/* Counts for quorum. Vacant slots and joining hosts do not. */
+static inline bool lcs_config_host_votes(const lcs_config_t *cfg, size_t slot)
+{ return lcs_config_host_present(cfg, slot) && cfg->nodes[slot].role != LCS_NODE_JOINING; }
+static inline lcs_node_role_t lcs_config_member_role(const lcs_node_config_t *node)
+{ return node->role == LCS_NODE_JOINING ? node->joining_role : node->role; }
+/* Slot of the host with this permanent number, or -1. */
+int       lcs_config_host_by_id(const lcs_config_t *cfg, uint32_t id);
 uint64_t  lcs_config_voting_fingerprint(const lcs_config_t *cfg);
 uint64_t  lcs_config_full_fingerprint(const lcs_config_t *cfg);
 bool      lcs_config_source_is_peer(const lcs_config_t *cfg, const struct sockaddr *source);

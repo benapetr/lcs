@@ -43,6 +43,8 @@ const char *lcs_peer_protocol_release(uint16_t version)
     {
         case 5:
             return "1.1.0";
+        case 6:
+            return "1.2.0";
         default:
             return NULL;
     }
@@ -278,7 +280,7 @@ int lcs_decode_status_header(lcs_buf_reader_t *r, uint16_t *node_count,
 {
     uint16_t local_version = 0;
     if (lcs_buf_get_u16(r, &local_version) != 0 ||
-        local_version != LCS_LOCAL_PROTO_VERSION)
+        (local_version != LCS_LOCAL_PROTO_VERSION && local_version != 1004))
         return -1;
     return lcs_buf_get_u16(r, node_count) ||
            lcs_buf_get_u16(r, resource_count) ||

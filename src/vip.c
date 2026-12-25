@@ -4,6 +4,9 @@
 #include "vip.h"
 
 #include "log.h"
+#include "worker.h"
+#include "backend_result.h"
+#include <ifaddrs.h>
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -120,6 +123,11 @@ static int run_ip_addr(const char *op, const lcs_resource_config_t *vip)
     int rc = system(cmd);
     if (rc != 0)
     {
+        if (rc >= 0 && WIFEXITED(rc) && (WEXITSTATUS(rc) == 126 || WEXITSTATUS(rc) == 127))
+        {
+            lcs_log_warn("VIP %s failed: ip command unavailable", op);
+            return LCS_BACKEND_PERMANENT;
+        }
         if (del)
         {
             char addr[LCS_ADDR_MAX + 1];
@@ -155,7 +163,7 @@ static int parse_vip_addr_prefix(const char *address, int *family, unsigned char
     *slash++ = '\0';
     char *end = NULL;
     unsigned long prefix = strtoul(slash, &end, 10);
-    if (!end || *end != '\0')
+    if (!*slash || !end || *end != '\0')
         return -1;
     struct in_addr a4;
     if (inet_pton(AF_INET, buf, &a4) == 1)
@@ -218,7 +226,7 @@ static int netlink_addr_op(const char *op, const lcs_resource_config_t *vip, boo
     if (!ifindex)
     {
         lcs_log_warn("netlink VIP %s %s on %s failed: unknown interface", op, vip->address, vip->interface);
-        return -1;
+        return LCS_BACKEND_PERMANENT;
     }
 
     int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
@@ -288,17 +296,64 @@ static int netlink_addr_op(const char *op, const lcs_resource_config_t *vip, boo
                 return 0;
             }
             errno = -err->error;
+            bool permanent = errno == EINVAL || errno == EPERM || errno == EACCES || errno == EAFNOSUPPORT;
             lcs_log_warn("netlink VIP %s %s on %s failed: %s", op, vip->address, vip->interface, strerror(errno));
             close(fd);
-            return -1;
+            return permanent ? LCS_BACKEND_PERMANENT : LCS_BACKEND_RETRY;
         }
     }
     close(fd);
     return -1;
 }
 
+static int vip_cleanup_preflight(const lcs_resource_config_t *vip, bool *on_target)
+{
+    *on_target = false;
+    unsigned char address[16]; uint8_t prefix; int family;
+    if (parse_vip_addr_prefix(vip->address, &family, address, sizeof(address), &prefix))
+    { lcs_log_warn("VIP cleanup has invalid address: resource=%s address=%s", vip->name, vip->address); return LCS_BACKEND_PERMANENT; }
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces)) { lcs_log_warn("VIP cleanup cannot inspect local addresses: %s", strerror(errno)); return LCS_BACKEND_RETRY; }
+    bool present = false;
+    for (const struct ifaddrs *item = interfaces; item; item = item->ifa_next)
+    {
+        if (!item->ifa_addr || item->ifa_addr->sa_family != family) continue;
+        const void *value = family == AF_INET ? (const void *)&((struct sockaddr_in *)item->ifa_addr)->sin_addr :
+            (const void *)&((struct sockaddr_in6 *)item->ifa_addr)->sin6_addr;
+        if (!memcmp(value, address, family == AF_INET ? 4u : 16u))
+        { present = true; if (!strcmp(item->ifa_name, vip->interface)) *on_target = true; }
+    }
+    freeifaddrs(interfaces);
+    if (!present) return 1; /* Confirmed absent throughout this namespace. */
+    errno = 0;
+    if (!if_nametoindex(vip->interface))
+    {
+        int saved = errno;
+        lcs_log_warn("VIP cleanup cannot confirm inactivity: %s is present, configured interface %s is unavailable", vip->address, vip->interface);
+        return saved == ENODEV || saved == ENXIO || !saved ? LCS_BACKEND_PERMANENT : LCS_BACKEND_RETRY;
+    }
+    if (!*on_target)
+    {
+        lcs_log_warn("VIP cleanup cannot confirm inactivity: %s exists on another interface", vip->address);
+        return LCS_BACKEND_PERMANENT;
+    }
+    return 0;
+}
+
 int lcs_vip_add(const lcs_resource_config_t *vip)
 {
+    unsigned char address[16]; uint8_t prefix; int family;
+    if (parse_vip_addr_prefix(vip->address, &family, address, sizeof(address), &prefix))
+    {
+        lcs_log_warn("VIP start has invalid address: resource=%s address=%s", vip->name, vip->address);
+        return LCS_BACKEND_PERMANENT;
+    }
+    if (!lcs_vip_dry_run_enabled())
+    {
+        errno = 0;
+        if (!if_nametoindex(vip->interface))
+            return errno == ENODEV || errno == ENXIO || !errno ? LCS_BACKEND_PERMANENT : LCS_BACKEND_RETRY;
+    }
     if (g_backend == LCS_VIP_BACKEND_NETLINK)
         return netlink_addr_op("add", vip, true);
     return run_ip_addr("add", vip);
@@ -306,9 +361,29 @@ int lcs_vip_add(const lcs_resource_config_t *vip)
 
 int lcs_vip_del(const lcs_resource_config_t *vip)
 {
-    if (g_backend == LCS_VIP_BACKEND_NETLINK)
-        return netlink_addr_op("del", vip, false);
-    return run_ip_addr("del", vip);
+    /* Integration fault injection; never used by normal backend operation. */
+    const char *permanent = getenv("LCS_VIP_FAIL_DEL_PERMANENT_FILE");
+    if (permanent && *permanent && access(permanent, F_OK) == 0)
+    { lcs_log_warn("forced permanent VIP delete failure for %s", vip->name); return LCS_BACKEND_PERMANENT; }
+    const char *forced = getenv("LCS_VIP_FAIL_DEL_FILE");
+    bool inspect = !lcs_vip_dry_run_enabled() && !getenv("LCS_VIP_FAIL_DEL") && !(forced && *forced && access(forced, F_OK) == 0);
+    if (inspect)
+    {
+        bool on_target;
+        int result = vip_cleanup_preflight(vip, &on_target);
+        if (result > 0) return 0;
+        if (result < 0) return result;
+    }
+    int result = g_backend == LCS_VIP_BACKEND_NETLINK ? netlink_addr_op("del", vip, false) : run_ip_addr("del", vip);
+    if (!result && inspect)
+    {
+        bool on_target;
+        int state = vip_cleanup_preflight(vip, &on_target);
+        if (state < 0) return state;
+        if (on_target)
+        { lcs_log_warn("VIP cleanup did not remove %s from %s; check configured prefix", vip->address, vip->interface); return LCS_BACKEND_PERMANENT; }
+    }
+    return result;
 }
 
 static int parse_vip_ipv4(const char *address, struct in_addr *addr)
@@ -724,11 +799,13 @@ int lcs_vip_conflict_check_async(const lcs_config_t *cfg,
 {
     if (!cfg || !vip || !pid)
         return -1;
+    pid_t parent = getpid();
     pid_t child = fork();
     if (child < 0)
         return -1;
     if (child == 0)
     {
+        lcs_worker_bind_parent(parent);
         (void)setpgid(0, 0);
         /* The probe needs no daemon listeners or peer connections. */
         (void)close_range(3, ~0u, 0);
@@ -840,11 +917,13 @@ int lcs_vip_operation_async(const lcs_config_t *cfg,
          action != LCS_VIP_WORKER_ANNOUNCE))
         return -1;
 
+    pid_t parent = getpid();
     pid_t child = fork();
     if (child < 0)
         return -1;
     if (child == 0)
     {
+        lcs_worker_bind_parent(parent);
         (void)setpgid(0, 0);
         /* Backend helpers must not retain daemon sockets while blocked. */
         (void)close_range(3, ~0u, 0);
@@ -852,7 +931,7 @@ int lcs_vip_operation_async(const lcs_config_t *cfg,
         int rc = action == LCS_VIP_WORKER_ADD ? lcs_vip_add(vip) :
                  action == LCS_VIP_WORKER_DEL ? lcs_vip_del(vip) :
                                                 lcs_vip_announce(cfg, vip);
-        _exit(rc == 0 ? 0 : 1);
+        _exit((int)lcs_backend_exit(rc));
     }
     (void)setpgid(child, child);
     *pid = child;
@@ -873,7 +952,7 @@ int lcs_vip_operation_collect(pid_t pid, int *result)
         return 0;
     if (rc < 0)
         return -1;
-    *result = WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
+    *result = WIFEXITED(status) ? lcs_backend_from_exit((unsigned)WEXITSTATUS(status)) : LCS_BACKEND_RETRY;
     return 1;
 }
 

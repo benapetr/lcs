@@ -33,6 +33,7 @@ wait_for_socket node3
 wait_for_quorum node1
 wait_for_quorum node2
 wait_for_quorum node3
+wait_for_admission node1 node2 node3
 wait_for_owner node1 node1
 wait_until 8 "resource list active" resource_list_active
 

@@ -73,5 +73,8 @@ int lease_complete_owner_release(int resource_idx, int owner_idx, uint64_t epoch
 // clears local cluster state for leases owned by other daemon instances; it does
 // not remove local resources.
 void lease_expire_remote(void);
+/* The host in this slot was removed after it stopped everything, or after its
+ * time ran out. Grants it holds still block others until they expire. */
+void lease_forget_host(int node_idx);
 
 #endif

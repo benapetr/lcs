@@ -1,4 +1,4 @@
-.TH LCSD 8 "2026-10-22" "lcsd 1.1.1" "System Administration"
+.TH LCSD 8 "2026-12-22" "lcsd 1.2.0" "System Administration"
 .SH NAME
 lcsd \- Lightweight Cluster Service daemon
 .SH SYNOPSIS
@@ -63,7 +63,21 @@ Print the daemon version and exit.
 .BR \-h ", " \-\-help
 Print usage information and exit.
 .SH CONFIGURATION
-The configuration file uses an INI-style format. The same cluster definition
+The configuration file uses an INI-style format. New clusters need only
+.B name
+and optionally
+.B secret
+in the
+.B [cluster]
+section. Such a host waits until it creates a cluster with
+.B lcs cluster init
+or is added with
+.BR "lcs host add" ,
+see
+.BR lcs (8).
+.PP
+Node, group, VIP and service sections describe a whole cluster in the file. They
+are imported once and ignored afterwards. This cluster definition
 should be present on all nodes; only the local
 .B node
 key in the
@@ -75,9 +89,10 @@ section changes per host.
 Cluster name. Must match on all nodes.
 .TP
 .B node
-Local node name. Must match one configured
+Local node name, at most 63 characters. Must match one configured
 .B [node NAME]
-section.
+section if there are any. The default without node sections is the fully
+qualified host name.
 .TP
 .B bind
 Local address for daemon-to-daemon TCP. If omitted, the daemon binds all
@@ -200,7 +215,10 @@ node clears that block.
 .TP
 .BR pre_start ", " post_start ", " pre_stop ", " post_stop
 Optional absolute paths to hook programs executed around VIP activation and
-removal. Hooks receive environment variables such as
+removal. Hooks must run in the foreground and wait for their child commands.
+Their process group is cancelled on timeout, cancellation or daemon exit.
+Stop hooks should be idempotent so cleanup can be repeated safely.
+Hooks receive environment variables such as
 .BR LCS_CLUSTER ,
 .BR LCS_NODE ,
 .BR LCS_RESOURCE ,
@@ -239,6 +257,15 @@ be independently enabled on every cluster node.
 .TP
 .I /etc/lcs/lcs.conf
 Default daemon configuration.
+.TP
+.I /etc/lcs/resources.json
+Automatically prepared local resource snapshot. INI remains authoritative;
+distributed dynamic resource management is not enabled in this implementation stage.
+.TP
+.I /var/lib/lcs/
+Persistent bootstrap initialization metadata and exclusive daemon lock.
+Missing or corrupt initialized snapshots require recovery rather than automatic
+INI reimport. Custom INI paths use sibling CONFIG.resources.json and CONFIG.state/.
 .TP
 .I /run/lcs/lcsd.sock
 Default local control socket.

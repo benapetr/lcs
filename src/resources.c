@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Petr Bena <petr@bena.rocks>
 
 #include "resources.h"
+#include "config_live.h"
 
 #include "cluster.h"
 #include "group.h"
@@ -12,6 +13,9 @@
 #include "systemd_service.h"
 #include "util.h"
 #include "vip.h"
+#include "worker.h"
+#include "backend_result.h"
+#include <net/if.h>
 
 #include <errno.h>
 #include <signal.h>
@@ -353,6 +357,7 @@ static int resources_start_hook(int resource_idx, resource_hook_type_t type, uin
         return -1;
     }
 
+    pid_t parent = getpid();
     pid_t pid = fork();
     if (pid < 0)
     {
@@ -361,6 +366,7 @@ static int resources_start_hook(int resource_idx, resource_hook_type_t type, uin
     }
     if (pid == 0)
     {
+        lcs_worker_bind_parent(parent);
         (void)setpgid(0, 0);
         char epoch_buf[32];
         char lease_buf[32];
@@ -380,8 +386,8 @@ static int resources_start_hook(int resource_idx, resource_hook_type_t type, uin
         setenv("LCS_EPOCH", epoch_buf, 1);
         setenv("LCS_LEASE_ID", lease_buf, 1);
         setenv("LCS_HOOK_TIMEOUT_MS", timeout_buf, 1);
-        execl(path, path, (char *)NULL);
-        _exit(127);
+        (void)close_range(3, ~0u, 0);
+        lcs_worker_exec_hook(path);
     }
 
     (void)setpgid(pid, pid);
@@ -478,11 +484,30 @@ static bool resources_release_local_dependents(int resource_idx, int epoll_fd, b
     return pending;
 }
 
+static void resources_activation_failed(int index, int result, int epoll_fd)
+{
+    resource_runtime_t *res = &g_state.resources[index];
+    uint64_t now = lcs_now_ms();
+    bool permanent = !lcs_backend_retryable(result);
+    bool changed = res->activation_result != result || !res->activation_attempts;
+    res->activation_result = result; res->start_failed = permanent;
+    res->next_activation_attempt_ms = permanent ? 0 : now + lcs_backend_backoff(&res->activation_attempts);
+    if (changed || !res->last_failure_log_ms || now - res->last_failure_log_ms >= 60000)
+    {
+        lcs_log_warn("resource %s start %s; %s", g_state.cfg.resources[index].name,
+            permanent ? "failed permanently" : "failed temporarily",
+            permanent ? "manual resource start required after repair" : "retrying with capped backoff");
+        res->last_failure_log_ms = now;
+    }
+    peer_broadcast_state_sync(epoll_fd);
+}
+
 static void resources_mark_local_active(int resource_idx, uint64_t epoch, uint64_t lease_id, int epoll_fd)
 {
     resource_runtime_t *res = &g_state.resources[resource_idx];
     const lcs_resource_config_t *resource = &g_state.cfg.resources[resource_idx];
     res->state = LCS_RES_ACTIVE;
+    res->start_failed = false; res->activation_result = 0; res->activation_attempts = 0;
     res->next_activation_attempt_ms = 0;
     res->service.next_health_ms = lcs_now_ms() + 1000u;
     if (resource->type == LCS_RESOURCE_VIP &&
@@ -504,6 +529,12 @@ static void resources_mark_local_active(int resource_idx, uint64_t epoch, uint64
 static int resources_complete_local_activation(int resource_idx, uint64_t epoch, uint64_t lease_id, int epoll_fd)
 {
     resource_runtime_t *res = &g_state.resources[resource_idx];
+    if (resource_config_is_fenced(resource_idx))
+    {
+        lease_release_majority(resource_idx, g_state.self_index, epoch, lease_id, epoll_fd);
+        resources_clear_local_lease(res, epoch);
+        return -1;
+    }
     uint64_t now = lcs_now_ms();
     const lcs_resource_config_t *resource = &g_state.cfg.resources[resource_idx];
     if (resource->type == LCS_RESOURCE_SERVICE)
@@ -699,11 +730,12 @@ static uint64_t resources_next_epoch(uint64_t epoch)
     return epoch == UINT64_MAX ? UINT64_MAX : epoch + 1;
 }
 
-static int resources_finish_startup_cleanup(int resource_idx, bool success)
+static int resources_finish_startup_cleanup(int resource_idx, int result)
 {
     resource_runtime_t *res = &g_state.resources[resource_idx];
     const lcs_resource_config_t *resource = &g_state.cfg.resources[resource_idx];
-    if (success)
+    res->cleanup_result = result;
+    if (!result)
     {
         if (res->startup_cleanup_failed)
         {
@@ -746,7 +778,7 @@ static int resources_finish_startup_cleanup(int resource_idx, bool success)
         lcs_log_warn("startup cleanup failed for %s %s; node remains recovering and resource is blocked cluster-wide until cleanup succeeds or the node is fenced",
                      resource_kind(resource), resource->name);
     }
-    res->next_startup_cleanup_attempt_ms = lcs_now_ms() + 1000u;
+    res->next_startup_cleanup_attempt_ms = lcs_now_ms() + lcs_backend_backoff(&res->cleanup_attempts);
     return -1;
 }
 
@@ -761,7 +793,7 @@ static int resources_try_startup_cleanup(int resource_idx)
         if (res->service.op != LCS_SERVICE_OP_NONE ||
             resources_start_service_operation(resource_idx,
                                                LCS_SERVICE_OP_STARTUP_CLEANUP) != 0)
-            return resources_finish_startup_cleanup(resource_idx, false);
+            return resources_finish_startup_cleanup(resource_idx, LCS_BACKEND_RETRY);
         res->next_startup_cleanup_attempt_ms = 0;
         return -1;
     }
@@ -772,11 +804,11 @@ static int resources_try_startup_cleanup(int resource_idx)
         if (res->vip.op != LCS_VIP_OP_NONE ||
             resources_start_vip_operation(resource_idx,
                                           LCS_VIP_OP_STARTUP_CLEANUP) != 0)
-            return resources_finish_startup_cleanup(resource_idx, false);
+            return resources_finish_startup_cleanup(resource_idx, LCS_BACKEND_RETRY);
         res->next_startup_cleanup_attempt_ms = 0;
         return -1;
     }
-    return resources_finish_startup_cleanup(resource_idx, false);
+    return resources_finish_startup_cleanup(resource_idx, LCS_BACKEND_RETRY);
 }
 
 void resources_begin_startup_cleanup(void)
@@ -800,7 +832,7 @@ void resources_progress_startup_cleanup(int epoll_fd)
     for (size_t i = 0; i < g_state.cfg.resource_count; i++)
     {
         resource_runtime_t *res = &g_state.resources[i];
-        if (res->startup_cleanup_failed &&
+        if (res->startup_cleanup_failed && lcs_backend_retryable(res->cleanup_result) &&
             (!res->next_startup_cleanup_attempt_ms ||
              now >= res->next_startup_cleanup_attempt_ms))
             (void)resources_try_startup_cleanup((int)i);
@@ -881,9 +913,15 @@ void resources_enter_stop_failed_state(int resource_idx, uint64_t epoch, const c
     res->renew_after_ms = 0;
     res->next_activation_attempt_ms = 0;
     snprintf(res->conflict_reason, sizeof(res->conflict_reason), "%s", reason ? reason : "local resource stop failed; node may still be running resource");
-    lcs_log_warn("resource %s entered stop_failed state at epoch=%llu: %s; retry stop or fence node",
-                 g_state.cfg.resources[resource_idx].name, (unsigned long long)res->epoch,
-                 res->conflict_reason);
+    uint64_t now = lcs_now_ms();
+    bool first_failure = !res->cleanup_attempts;
+    res->next_cleanup_attempt_ms = now + lcs_backend_backoff(&res->cleanup_attempts);
+    if (first_failure || !res->last_failure_log_ms || now - res->last_failure_log_ms >= 60000)
+    {
+        lcs_log_warn("resource %s entered stop_failed state at epoch=%llu: %s; retry stop or fence node",
+                     g_state.cfg.resources[resource_idx].name, (unsigned long long)res->epoch, res->conflict_reason);
+        res->last_failure_log_ms = now;
+    }
     if (epoll_fd >= 0)
         peer_broadcast_state_sync(epoll_fd);
 }
@@ -946,9 +984,9 @@ int resources_activate_acquired_local(int resource_idx, uint64_t epoch, uint64_t
 {
     resource_runtime_t *res = &g_state.resources[resource_idx];
     uint64_t now = lcs_now_ms();
-    if (!resource_dependencies_active_locally(resource_idx))
+    if (resource_config_is_fenced(resource_idx) || !resource_dependencies_active_locally(resource_idx))
     {
-        lcs_log_warn("auto-place failed %s %s: dependencies are not active locally", resource_kind(&g_state.cfg.resources[resource_idx]), g_state.cfg.resources[resource_idx].name);
+        lcs_log_warn("auto-place failed %s %s: configuration fence or inactive dependencies", resource_kind(&g_state.cfg.resources[resource_idx]), g_state.cfg.resources[resource_idx].name);
         lease_release_majority(resource_idx, g_state.self_index, epoch, lease_id, epoll_fd);
         resources_clear_local_lease(res, epoch);
         res->next_activation_attempt_ms = now + lcs_jittered_delay_ms(g_state.cfg.lease_ms);
@@ -973,6 +1011,8 @@ int resources_activate_acquired_local(int resource_idx, uint64_t epoch, uint64_t
 
 int resources_activate_local(int resource_idx, uint64_t epoch, int epoll_fd)
 {
+    if (resource_config_is_fenced(resource_idx))
+        return -1;
     if (g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_FULL)
     {
         lcs_log_debug("refusing to activate resource %s on non-full-member node", g_state.cfg.resources[resource_idx].name);
@@ -980,11 +1020,12 @@ int resources_activate_local(int resource_idx, uint64_t epoch, int epoll_fd)
     }
     resource_runtime_t *res = &g_state.resources[resource_idx];
     uint64_t now = lcs_now_ms();
-    if (res->disabled)
+    if (res->disabled || g_state.cfg.resources[resource_idx].configured_disabled)
     {
         lcs_log_debug("refusing to activate resource %s because it is administratively stopped", g_state.cfg.resources[resource_idx].name);
         return -1;
     }
+    if (res->start_failed) return -1;
     if (res->state == LCS_RES_CONFLICT || res->state == LCS_RES_STOP_FAILED)
     {
         lcs_log_warn("refusing to activate resource %s because it is in %s state", g_state.cfg.resources[resource_idx].name, lcs_resource_state_name(res->state));
@@ -999,6 +1040,20 @@ int resources_activate_local(int resource_idx, uint64_t epoch, int epoll_fd)
     {
         lcs_log_debug2("auto-place skip resource %s: dependencies are not active locally", g_state.cfg.resources[resource_idx].name);
         return -1;
+    }
+    if (g_state.cfg.resources[resource_idx].type == LCS_RESOURCE_VIP)
+    {
+        errno = 0;
+        if (!if_nametoindex(g_state.cfg.resources[resource_idx].interface))
+        {
+            int error = errno;
+            lcs_log_warn("resource %s cannot start VIP %s: interface %s is unavailable: %s",
+                g_state.cfg.resources[resource_idx].name, g_state.cfg.resources[resource_idx].address,
+                g_state.cfg.resources[resource_idx].interface, error ? strerror(error) : "unknown interface");
+            resources_activation_failed(resource_idx, error == ENODEV || error == ENXIO || !error ?
+                LCS_BACKEND_PERMANENT_INACTIVE : LCS_BACKEND_RETRY_INACTIVE, epoll_fd);
+            return -1;
+        }
     }
     uint64_t lease_id = lcs_random_u64();
     if (lease_start_acquire(resource_idx, g_state.self_index, epoch, lease_id, epoll_fd) != 0)
@@ -1194,13 +1249,16 @@ static void resources_finish_backend_stop(int resource_idx, bool handoff, int ha
 
     lease_release_majority(resource_idx, g_state.self_index, epoch, lease_id, epoll_fd);
     resources_clear_local_lease(res, resources_next_epoch(epoch));
+    res->cleanup_result = 0; res->cleanup_attempts = 0;
+    if (res->activation_result) resources_activation_failed(resource_idx, res->activation_result, epoll_fd);
     if (post_hook)
         resources_start_hook(resource_idx, LCS_HOOK_POST_STOP, resources_next_epoch(epoch), lease_id);
 }
 
 static bool resources_activation_lease_current(const resource_runtime_t *res, uint64_t epoch, uint64_t lease_id, uint64_t now)
 {
-    return res->owner_node == g_state.self_index &&
+    return !resource_config_is_fenced((int)(res - g_state.resources)) &&
+           res->owner_node == g_state.self_index &&
            res->owner_instance_id == g_state.instance_id &&
            res->state == LCS_RES_STARTING &&
            res->epoch == epoch &&
@@ -1275,7 +1333,7 @@ void resources_process_vip_operations(int epoll_fd)
             lcs_log_warn("auto-place failed VIP %s: conflict probe failed", g_state.cfg.resources[i].name);
             lease_release_majority((int)i, g_state.self_index, epoch, lease_id, epoll_fd);
             resources_clear_local_lease(res, epoch);
-            res->next_activation_attempt_ms = now + lcs_jittered_delay_ms(g_state.cfg.lease_ms);
+            resources_activation_failed((int)i, result, epoll_fd);
             continue;
         }
 
@@ -1374,7 +1432,7 @@ void resources_process_vip_operations(int epoll_fd)
 
         if (type == LCS_VIP_OP_STARTUP_CLEANUP)
         {
-            (void)resources_finish_startup_cleanup((int)i, result == 0);
+            (void)resources_finish_startup_cleanup((int)i, result);
             continue;
         }
         if (type == LCS_VIP_OP_ANNOUNCE)
@@ -1395,6 +1453,7 @@ void resources_process_vip_operations(int epoll_fd)
                                             epoll_fd);
                 continue;
             }
+            res->activation_result = result ? result : LCS_BACKEND_RETRY;
             lcs_log_warn("VIP %s add was not confirmed under a current lease; removing it before releasing ownership",
                          g_state.cfg.resources[i].name);
             if (resources_begin_vip_stop((int)i,
@@ -1431,6 +1490,7 @@ void resources_process_vip_operations(int epoll_fd)
         }
         if (result != 0)
         {
+            res->cleanup_result = result;
             resources_enter_stop_failed_state(
                 (int)i, epoch + 1,
                 type == LCS_VIP_OP_ROLLBACK_STOP ?
@@ -1530,7 +1590,7 @@ void resources_process_service_operations(int epoll_fd)
 
         if (type == LCS_SERVICE_OP_STARTUP_CLEANUP)
         {
-            (void)resources_finish_startup_cleanup((int)i, result == 0);
+            (void)resources_finish_startup_cleanup((int)i, result);
             continue;
         }
         if (type == LCS_SERVICE_OP_HEALTH)
@@ -1545,17 +1605,17 @@ void resources_process_service_operations(int epoll_fd)
             }
             if (res->owner_node == g_state.self_index && res->owner_instance_id == g_state.instance_id && res->state == LCS_RES_ACTIVE)
             {
-                lcs_log_warn("owned service %s is no longer active; releasing for failover", g_state.cfg.resources[i].name);
+                /* It may be restarting, so stop it before another host may start it. */
+                lcs_log_warn("owned service %s is no longer active; stopping it for failover", g_state.cfg.resources[i].name);
                 res->failover_pending = true;
-                lease_release_majority((int)i, g_state.self_index, res->epoch, res->lease_id, epoll_fd);
-                resources_clear_local_lease(res, resources_next_epoch(res->epoch));
+                resources_release_local_internal((int)i, epoll_fd, true);
                 peer_broadcast_state_sync(epoll_fd);
             }
             continue;
         }
         if (type == LCS_SERVICE_OP_START)
         {
-            bool still_current = res->owner_node == g_state.self_index &&
+            bool still_current = !resource_config_is_fenced((int)i) && res->owner_node == g_state.self_index &&
                                  res->owner_instance_id == g_state.instance_id &&
                                  res->state == LCS_RES_STARTING &&
                                  res->epoch == epoch &&
@@ -1565,7 +1625,10 @@ void resources_process_service_operations(int epoll_fd)
             if (result == 0 && still_current)
                 resources_mark_local_active((int)i, epoch, lease_id, epoll_fd);
             else
+            {
+                res->activation_result = result ? result : LCS_BACKEND_RETRY;
                 resources_start_activation_rollback((int)i, epoch, lease_id, epoll_fd);
+            }
             continue;
         }
         if (type == LCS_SERVICE_OP_STATE_REPLACE)
@@ -1591,6 +1654,7 @@ void resources_process_service_operations(int epoll_fd)
         }
         if (result != 0)
         {
+            res->cleanup_result = result;
             resources_enter_stop_failed_state((int)i, epoch + 1,
                                              type == LCS_SERVICE_OP_ROLLBACK_STOP ?
                                              "service start was not confirmed and rollback stop failed" :
@@ -1612,24 +1676,33 @@ int resources_set_disabled(int resource_idx, bool disabled, int epoll_fd, char *
         return -1;
     }
 
+    if (!disabled && g_state.cfg.resources[resource_idx].configured_disabled)
+    { snprintf(message, message_len, "resource is persistently disabled; use resource enable"); return -1; }
+    if (!disabled && resource_config_is_fenced(resource_idx))
+    {
+        snprintf(message, message_len, "resource definition is being reconciled; start is temporarily fenced");
+        return -1;
+    }
     resource_runtime_t *res = &g_state.resources[resource_idx];
     bool retry_stop_failed = disabled &&
                              res->disabled &&
                              res->owner_node == g_state.self_index &&
                              res->owner_instance_id == g_state.instance_id &&
                              res->state == LCS_RES_STOP_FAILED;
-    if (res->disabled == disabled && !retry_stop_failed)
-    {
-        snprintf(message, message_len, "resource already %s", disabled ? "stopped" : "started");
-        return 0;
-    }
     if (!disabled && res->state == LCS_RES_STOP_FAILED)
     {
         snprintf(message, message_len, "resource stop failed; retry stop or fence node before starting");
         return -1;
     }
+    if (res->disabled == disabled && !retry_stop_failed && !res->start_failed)
+    {
+        snprintf(message, message_len, "resource already %s", disabled ? "stopped" : "started");
+        return 0;
+    }
 
     uint64_t now = lcs_now_ms();
+    if (!disabled) { res->start_failed = false; res->activation_result = 0; res->activation_attempts = 0; }
+    else { res->cleanup_result = LCS_BACKEND_RETRY; res->cleanup_attempts = 0; res->next_cleanup_attempt_ms = 0; }
     res->disabled = disabled;
     res->disabled_generation = now > res->disabled_generation ?
                                now : res->disabled_generation + 1;
@@ -1637,7 +1710,12 @@ int resources_set_disabled(int resource_idx, bool disabled, int epoll_fd, char *
     if (disabled)
     {
         lcs_log_info("%s resource %s", retry_stop_failed ? "admin retrying stop for" : "admin stopped", g_state.cfg.resources[resource_idx].name);
-        if (res->owner_node == g_state.self_index &&
+        if (res->startup_cleanup_failed)
+        {
+            if (res->service.pid <= 0 && res->vip.pid <= 0)
+                (void)resources_try_startup_cleanup(resource_idx);
+        }
+        else if (res->owner_node == g_state.self_index &&
             res->owner_instance_id == g_state.instance_id &&
             (res->state == LCS_RES_ACTIVE ||
              res->state == LCS_RES_STARTING ||
@@ -1652,6 +1730,20 @@ int resources_set_disabled(int resource_idx, bool disabled, int epoll_fd, char *
     }
     peer_broadcast_state_sync(epoll_fd);
     return 0;
+}
+
+void resources_retry_failed_stops(int epoll_fd)
+{
+    uint64_t now = lcs_now_ms();
+    for (size_t i = 0; i < g_state.cfg.resource_count; i++)
+    {
+        resource_runtime_t *res = &g_state.resources[i];
+        if (res->state != LCS_RES_STOP_FAILED || res->startup_cleanup_failed ||
+            !lcs_backend_retryable(res->cleanup_result) || res->owner_node != g_state.self_index ||
+            res->owner_instance_id != g_state.instance_id || res->vip.pid > 0 || res->service.pid > 0 || res->hook.pid > 0 ||
+            now < res->next_cleanup_attempt_ms) continue;
+        resources_release_local_internal((int)i, epoll_fd, false);
+    }
 }
 
 void resources_auto_place(int epoll_fd)
@@ -1670,7 +1762,7 @@ void resources_auto_place(int epoll_fd)
     for (size_t i = 0; i < g_state.cfg.resource_count; i++)
     {
         resource_runtime_t *res = &g_state.resources[i];
-        if (res->disabled)
+        if (res->disabled || res->start_failed || g_state.cfg.resources[i].configured_disabled)
         {
             lcs_log_debug4("auto-place skip resource %s: resource is administratively stopped", g_state.cfg.resources[i].name);
             continue;
@@ -1736,7 +1828,7 @@ void resources_home_rebalance(int epoll_fd)
         const lcs_resource_config_t *resource = &g_state.cfg.resources[i];
         resource_runtime_t *res = &g_state.resources[i];
         if (resource->home_node_idx < 0 ||
-            res->disabled ||
+            (res->disabled || g_state.cfg.resources[i].configured_disabled) ||
             res->home_blocked ||
             res->state != LCS_RES_ACTIVE ||
             res->owner_node < 0 ||
@@ -1754,10 +1846,27 @@ void resources_home_rebalance(int epoll_fd)
 void resources_maintain_owned_leases(int epoll_fd)
 {
     uint64_t now = lcs_now_ms();
+    if (lcs_config_live_maintain_leases(epoll_fd))
+        return;
     if (!cluster_has_quorum())
     {
         if (g_state.had_quorum && !g_state.no_quorum_state_cleared)
             resources_clear_volatile_state_after_quorum_loss(epoll_fd);
+        else if (g_state.had_quorum)
+        {
+            /* The first pass can only start asynchronous dependent stops.
+             * Keep progressing their parents after the volatile-state reset;
+             * otherwise those VIPs can remain active indefinitely without quorum.
+             * Failed stops retain ownership and use the backend retry path. */
+            for (size_t i = 0; i < g_state.cfg.resource_count; i++)
+            {
+                const resource_runtime_t *res = &g_state.resources[i];
+                if (res->owner_node == g_state.self_index &&
+                    res->owner_instance_id == g_state.instance_id &&
+                    res->state != LCS_RES_STOP_FAILED)
+                    resources_release_local_internal((int)i, epoll_fd, false);
+            }
+        }
         return;
     }
 
@@ -1767,7 +1876,7 @@ void resources_maintain_owned_leases(int epoll_fd)
     for (size_t i = 0; i < g_state.cfg.resource_count; i++)
     {
         resource_runtime_t *res = &g_state.resources[i];
-        if (res->disabled &&
+        if ((res->disabled || g_state.cfg.resources[i].configured_disabled) &&
             res->owner_node == g_state.self_index &&
             res->owner_instance_id == g_state.instance_id &&
             (res->state == LCS_RES_ACTIVE ||
@@ -1790,6 +1899,8 @@ void resources_maintain_owned_leases(int epoll_fd)
             resources_release_local_internal((int)i, epoll_fd, false);
             continue;
         }
+        if (resource_config_is_fenced((int)i))
+            continue; /* The adapter drains it with old hooks; never renew it. */
         if (g_state.cfg.resources[i].type == LCS_RESOURCE_SERVICE)
         {
             if (res->state == LCS_RES_ACTIVE &&
@@ -1910,7 +2021,8 @@ void resources_process_hooks(int epoll_fd)
                 {
                     lease_release_majority((int)i, g_state.self_index, hook_epoch, hook_lease_id, epoll_fd);
                     resources_clear_local_lease(res, hook_epoch);
-                    res->next_activation_attempt_ms = now + lcs_jittered_delay_ms(g_state.cfg.lease_ms);
+                    resources_activation_failed((int)i, rc > 0 && WIFEXITED(status) && WEXITSTATUS(status) != 75 ?
+                        LCS_BACKEND_PERMANENT_INACTIVE : LCS_BACKEND_RETRY_INACTIVE, epoll_fd);
                 }
                 continue;
             }

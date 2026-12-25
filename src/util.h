@@ -4,6 +4,7 @@
 #ifndef LCS_UTIL_H
 #define LCS_UTIL_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -14,6 +15,10 @@ int lcs_parse_u16(const char *s, uint16_t *out);
 int lcs_valid_name(const char *s);
 int lcs_mkdir_parent(const char *path, mode_t mode);
 uint64_t lcs_random_u64(void);
+/* Random (version 4) identity from the kernel; fails rather than degrading. */
+int lcs_random_uuid(char *uuid, size_t len);
+/* Only the canonical lowercase version 4 text form is accepted. */
+bool lcs_valid_uuid(const char *uuid);
 uint64_t lcs_jittered_delay_ms(uint32_t base_ms);
 uint64_t lcs_now_ms(void);
 void lcs_format_duration(uint64_t seconds, char *buf, size_t len);

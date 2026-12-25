@@ -58,6 +58,14 @@ require_binaries()
     [[ -x "$LCS" ]] || die "missing lcs binary at $LCS; run make first"
 }
 
+# Tests specifically exercising pre-upgrade INI reloads retain a wire-5
+# cluster. Normal integration cases continue to use the production wire-6 daemon.
+use_wire5_daemon()
+{
+    LCSD="$(python3 "$ROOT_DIR/tests/integration/helpers/wire5_daemon.py")"
+    require_binaries
+}
+
 node_port()
 {
     if [[ "$1" =~ ^node([0-9]+)$ ]]; then
@@ -188,16 +196,46 @@ node_status_has()
     status_text "$node" 2>/dev/null | grep -Fq "$pattern"
 }
 
+node_socket_ready()
+{
+    local node="$1"
+    # SIGKILL leaves the previous socket inode behind. Wait for the new daemon
+    # to serve requests, not merely for an old pathname to exist.
+    test -S "$(node_socket "$node")" && status_text "$node" >/dev/null 2>&1
+}
+
 wait_for_socket()
 {
     local node="$1"
-    wait_until 8 "$node socket" test -S "$(node_socket "$node")"
+    wait_until 8 "$node responsive socket" node_socket_ready "$node"
 }
 
 wait_for_quorum()
 {
     local node="$1"
-    wait_until 12 "$node quorum" node_status_has "$node" "quorum: yes"
+    # A fresh cluster converts to JSON authority first. Verified cleanup scales
+    # with its resources; config-activation-converges.sh guards against retries.
+    wait_until 25 "$node quorum" node_status_has "$node" "quorum: yes"
+}
+
+node_admitted()
+{
+    "$LCS" -s "$(node_socket "$1")" --json config status 2>/dev/null | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+assert s["authority"] == "json" and s["admitted"] and s["application_state"] == "active"
+' 2>/dev/null
+}
+
+# Quorum is visible before automatic conversion starts, and members finish it at
+# slightly different times. Runtime commands are refused until the queried node
+# and the resource owner are admitted, so wait before issuing them.
+wait_for_admission()
+{
+    local node
+    for node in "$@"; do
+        wait_until 40 "$node admission" node_admitted "$node"
+    done
 }
 
 wait_for_owner()
@@ -223,3 +261,57 @@ assert_no_vip_ops_in_log()
         die "$node performed VIP manipulation"
     fi
 }
+
+# --- Hosts which learn their cluster from "cluster init" and "host add" ---
+
+write_bare_config()
+{
+    local self="$1"
+    sed '/^\[node /,$d' < <(write_config "$self"; cat "$(node_config "$self")") >"$TEST_TMP/$self.bare"
+    printf '%s\n' "${@:2}" >>"$TEST_TMP/$self.bare"
+    mv "$TEST_TMP/$self.bare" "$(node_config "$self")"
+}
+
+start_host()
+{
+    local node="$1"
+    env LCS_VIP_DRY_RUN=1 LCS_SYSTEMD_DRY_RUN=1 "$LCSD" -c "$(node_config "$node")" --no-syslog --no-timestamp -vv \
+        >>"$TEST_TMP/logs/$node.log" 2>&1 &
+    LCS_PIDS[${node#node}-1]="$!"
+}
+
+kill_host()
+{
+    local pid="${LCS_PIDS[${1#node}-1]}"
+    kill -9 "$pid"; wait "$pid" 2>/dev/null || true
+}
+
+on() { "$LCS" -s "$(node_socket "$1")" "${@:2}"; }
+add_host() { timeout 70 "$LCS" -s "$(node_socket "$1")" host add 127.0.0.1 port="$(node_port "$2")" "${@:3}"; }
+hosts() { on "$1" --json host list 2>/dev/null | python3 -c 'import json,sys; print(" ".join("%(id)s:%(name)s:%(state)s" % h for h in json.load(sys.stdin)))' 2>/dev/null; }
+hosts_are() { [[ "$(hosts "$1")" == "$2" ]]; }
+wait_for_hosts() { wait_until 20 "$1 to list hosts $2" hosts_are "$1" "$2"; }
+host_waits() { grep -Fq 'this host is not part of a cluster' <<<"$(on "$1" status 2>&1 || true)"; }
+wait_until_waiting() { wait_until 20 "$1 waiting for a cluster" host_waits "$1"; }
+
+# Usage: refused "message part" command...
+refused()
+{
+    local expected="$1" output
+    shift
+    if output="$("$@" 2>&1)"; then die "accepted although it must be refused: $*"; fi
+    grep -Fq -- "$expected" <<<"$output" || die "expected '$expected', got: $output"
+}
+
+start_waiting_hosts()
+{
+    local node
+    require_binaries
+    mkdir -p "$TEST_TMP/logs"
+    for node in "$@"; do write_bare_config "$node"; start_host "$node"; done
+    for node in "$@"; do wait_until_waiting "$node"; done
+}
+
+create_vip1() { on "$1" resource create vip1 vip address=127.0.0.200/32 interface=lo >/dev/null; wait_for_owner "$1" "$1"; }
+vip1_starts() { cat "$TEST_TMP"/logs/node*.log | grep -c 'VIP add 127.0.0.200/32' || true; }
+vip1_started_times() { [[ "$(vip1_starts)" == "$1" ]] || die "vip1 was started $(vip1_starts) times instead of $1"; }
