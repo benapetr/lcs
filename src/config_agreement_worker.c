@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Private same-host pipe format, never a network message. */
@@ -43,6 +44,7 @@ static void reset(lcs_config_agreement_worker_t *worker)
     if (worker->pipe_fd >= 0)
         close(worker->pipe_fd);
     free(worker->buffer);
+    lcs_config_value_clear(&worker->job_value);
     if (worker->requests_target)
         free(worker->requests);
     if (worker->initialization_candidate)
@@ -279,6 +281,40 @@ static _Noreturn void execute_child(lcs_config_agreement_t *agreement,
     _exit(0);
 }
 
+static uint64_t now_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
+}
+
+/* Too little memory or too many processes only delays the job. */
+static void run(lcs_config_agreement_worker_t *worker)
+{
+    worker->pid = LCS_CONFIG_WORKER_WAITING;
+    worker->child = 0;
+    worker->used = 0;
+    worker->eof = false;
+    worker->retry_ms = now_ms() + (worker->attempts < 10 ? worker->attempts * 200u : 2000u);
+    worker->attempts++;
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC))
+        return;
+    pid_t parent = getpid();
+    pid_t child = fcntl(fds[0], F_SETFL, O_NONBLOCK) ? -1 : fork();
+    if (!child)
+        execute_child(worker->agreement, worker->application, worker->requests, worker->has_job ? &worker->job : NULL,
+                      worker->initialization_candidate, worker->allow_initialize, worker->barrier_target, fds[1], parent);
+    close(fds[1]);
+    if (child < 0)
+    {
+        close(fds[0]);
+        return;
+    }
+    worker->pipe_fd = fds[0];
+    worker->pid = worker->child = child;
+}
+
 static int start(lcs_config_agreement_worker_t *worker,
                     lcs_config_agreement_t *agreement,
                     lcs_config_application_t *application,
@@ -324,29 +360,27 @@ static int start(lcs_config_agreement_worker_t *worker,
           !application->pending.document || strcmp(job->application_digest, application->pending.digest)))))
         return fail(err, err_len, "invalid job or agreement state requires recovery");
     unsigned char *buffer = malloc(RESULT_MAX);
-    if (!buffer)
-        return fail(err, err_len, "out of memory allocating bounded result");
-    int fds[2];
-    if (pipe2(fds, O_CLOEXEC))
+    if (!buffer || (job && job->value && lcs_config_value_copy(&worker->job_value, job->value)))
     {
         free(buffer);
-        return fail(err, err_len, "cannot create result pipe");
+        return fail(err, err_len, "out of memory allocating bounded result");
     }
-    if (fcntl(fds[0], F_SETFL, O_NONBLOCK))
+    worker->buffer = buffer;
+    worker->agreement = agreement;
+    if (candidate && agreement != &candidate->agreement)
     {
-        close(fds[0]); close(fds[1]); free(buffer);
-        return fail(err, err_len, "cannot make result pipe nonblocking");
+        worker->carrier = *agreement;
+        worker->agreement = &worker->carrier;
     }
-    pid_t parent = getpid();
-    pid_t child = fork();
-    if (child < 0)
+    worker->has_job = job != NULL;
+    if (job)
     {
-        close(fds[0]); close(fds[1]); free(buffer);
-        return fail(err, err_len, "cannot fork storage worker");
+        worker->job = *job;
+        if (job->value) worker->job.value = &worker->job_value;
+        if (job->admission) { worker->job_admission = *job->admission; worker->job.admission = &worker->job_admission; }
+        if (job->barrier_round) { worker->job_round = *job->barrier_round; worker->job.barrier_round = &worker->job_round; }
     }
-    if (!child)
-        execute_child(agreement, application, requests, job, candidate, allow_initialize, barrier_runtime, fds[1], parent);
-    close(fds[1]);
+    worker->allow_initialize = allow_initialize;
     worker->checkpoint = job && job->action == LCS_CONFIG_CHECKPOINT;
     worker->application = application;
     worker->requests = requests;
@@ -354,12 +388,8 @@ static int start(lcs_config_agreement_worker_t *worker,
     worker->initialization_target = target;
     worker->initialization_candidate = candidate;
     worker->barrier_target = barrier_runtime;
-    worker->buffer = buffer;
-    worker->pipe_fd = fds[0];
-    worker->pid = child;
-    worker->used = 0;
-    worker->eof = false;
     worker->cancelled = false;
+    run(worker);
     return 0;
 }
 
@@ -643,20 +673,20 @@ void lcs_config_agreement_worker_cancel(lcs_config_agreement_worker_t *worker,
             agreement = worker->request_agreement;
         poison(worker, agreement);
         worker->cancelled = true;
-        pid_t reaped;
-        do
+        pid_t reaped = -1;
+        if (worker->child) do
         {
-            reaped = waitpid(worker->pid, NULL, WNOHANG);
+            reaped = waitpid(worker->child, NULL, WNOHANG);
         } while (reaped < 0 && errno == EINTR);
         if (!reaped)
         {
-            kill(worker->pid, SIGKILL);
+            kill(worker->child, SIGKILL);
             do
             {
-                reaped = waitpid(worker->pid, NULL, WNOHANG);
+                reaped = waitpid(worker->child, NULL, WNOHANG);
             } while (reaped < 0 && errno == EINTR);
         }
-        if (!reaped || (reaped < 0 && errno == EINTR))
+        if (!reaped)
             return;
     }
     reset(worker);
@@ -677,12 +707,18 @@ int lcs_config_agreement_worker_poll(lcs_config_agreement_worker_t *worker,
         return fail(err, err_len, "barrier completion requires the original runtime handle");
     if (worker->cancelled)
     {
-        pid_t reaped = waitpid(worker->pid, NULL, WNOHANG);
+        pid_t reaped = waitpid(worker->child, NULL, WNOHANG);
         if (!reaped || (reaped < 0 && errno == EINTR))
             return 0;
         poison(worker, agreement);
         reset(worker);
         return fail(err, err_len, "cancelled worker has exited; recover the journal before voting");
+    }
+    if (!worker->child)
+    {
+        if (now_ms() >= worker->retry_ms)
+            run(worker);
+        return 0;
     }
     /* Bound scheduler work per call even when a large result is available. */
     size_t budget = 64u * 1024u;
@@ -711,12 +747,19 @@ int lcs_config_agreement_worker_poll(lcs_config_agreement_worker_t *worker,
     if (!worker->eof && worker->used < RESULT_MAX)
         return 0;
     int status;
-    pid_t pid = waitpid(worker->pid, &status, WNOHANG);
+    pid_t pid = waitpid(worker->child, &status, WNOHANG);
     if (!pid || (pid < 0 && errno == EINTR))
         return 0;
     /* Never signal a PID after it has been reaped, even for a malformed result. */
-    worker->pid = 0;
-    if (pid < 0 || !WIFEXITED(status) || WEXITSTATUS(status) || worker->used < sizeof(worker_result_t))
+    worker->pid = worker->child = 0;
+    if (pid > 0 && !WIFEXITED(status))
+    {
+        close(worker->pipe_fd);
+        worker->pipe_fd = -1;
+        run(worker); /* Killed, for example because the system ran out of memory. */
+        return 0;
+    }
+    if (pid < 0 || WEXITSTATUS(status) || worker->used < sizeof(worker_result_t))
         goto broken;
     worker_result_t result;
     memcpy(&result, worker->buffer, sizeof(result));

@@ -8,6 +8,7 @@
 #include "config_bootstrap.h"
 #include "config_runtime.h"
 #include "config_initialization.h"
+#include <limits.h>
 #include <sys/types.h>
 
 typedef enum
@@ -44,10 +45,25 @@ typedef struct
     const lcs_config_barrier_round_t *barrier_round; /* Same-host sealed readiness only. */
 } lcs_config_agreement_job_t;
 
+/* Stands for the process ID while a job waits for its next attempt. */
+#define LCS_CONFIG_WORKER_WAITING INT_MAX
+
 typedef struct
 {
-    pid_t pid;
+    pid_t pid; /* Positive while the job is unfinished. */
+    pid_t child; /* The process of this attempt, or 0 between attempts. */
     int pipe_fd;
+    /* The job, kept to repeat it when no process could be started or it was
+     * killed. It is computed from unchanged memory, so it writes the same. */
+    lcs_config_agreement_t *agreement;
+    lcs_config_agreement_t carrier;
+    lcs_config_agreement_job_t job;
+    lcs_config_value_t job_value;
+    lcs_config_request_admission_t job_admission;
+    lcs_config_barrier_round_t job_round;
+    bool has_job, allow_initialize;
+    unsigned attempts;
+    uint64_t retry_ms;
     unsigned char *buffer;
     size_t used;
     bool eof;

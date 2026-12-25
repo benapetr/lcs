@@ -728,8 +728,23 @@ static void test_freeze_failure_and_shutdown(void)
         assert(result == child && WIFSTOPPED(status));
         if (mode) config_peer_stop(); else assert(!kill(child, SIGKILL));
         stop_freeze_sync = false;
-        for (unsigned i = 0; i < 5000 && !config_peer_stopped(); i++)
-        { if (mode) config_peer_shutdown_process(); else config_peer_process(-1); usleep(1000); }
+        if (!mode)
+        {
+            /* A killed writer is replaced, and the freeze completes. */
+            for (unsigned i = 0; i < 5000 && !g_state.config_coordinator.completed_freezes; i++) { config_peer_process(-1); usleep(1000); }
+            assert(g_state.config_coordinator.completed_freezes == 1 && !g_state.config_coordinator.failed);
+            assert(g_state.config_runtime.activation.phase == LCS_CONFIG_ACTIVATION_FROZEN && !g_state.config_runtime.activation.poisoned);
+            config_peer_stop();
+        }
+        for (unsigned i = 0; i < 5000 && !config_peer_stopped(); i++) { config_peer_shutdown_process(); usleep(1000); }
+        if (!mode)
+        {
+            assert(config_peer_stopped()); lcs_config_runtime_close(&g_state.config_runtime);
+            assert(!unlinkat(readiness_store.directory_fd, "cluster.json", 0));
+            assert(!unlinkat(readiness_store.directory_fd, "activation.json", 0)); assert(!unlinkat(readiness_store.directory_fd, "lock", 0));
+            lcs_config_store_close(&readiness_store); assert(!rmdir(readiness_directory));
+            continue;
+        }
         assert(config_peer_stopped() && g_state.config_bootstrap.initialization_locked);
         assert(g_state.config_runtime.requires_recovery && g_state.config_runtime.activation.poisoned);
         assert(!g_state.config_coordinator.completed_freezes && last_freeze[1].receipt.status == LCS_INITIALIZATION_BUSY);
@@ -1028,8 +1043,23 @@ static void test_initialization_interruption(void)
         assert(result == child && WIFSTOPPED(status));
         if (cancel) config_peer_stop(); else assert(!kill(child, SIGKILL));
         stop_freeze_sync = false;
-        for (unsigned i = 0; i < 5000 && !config_peer_stopped(); i++)
-        { if (cancel) config_peer_shutdown_process(); else config_peer_process(-1); usleep(1000); }
+        if (!cancel)
+        {
+            /* A killed writer is replaced, and the initialization completes. */
+            for (unsigned i = 0; i < 5000 && !g_state.config_coordinator.completed_initializations; i++) { config_peer_process(-1); usleep(1000); }
+            assert(g_state.config_coordinator.completed_initializations == 1 && !g_state.config_coordinator.failed);
+            assert(lcs_config_runtime_initialization_prepared(&g_state.config_runtime));
+            config_peer_stop();
+        }
+        for (unsigned i = 0; i < 5000 && !config_peer_stopped(); i++) { config_peer_shutdown_process(); usleep(1000); }
+        if (!cancel)
+        {
+            assert(config_peer_stopped()); lcs_config_runtime_close(&g_state.config_runtime);
+            const char *files[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "requests.json", "lock"};
+            for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) assert(!unlinkat(readiness_store.directory_fd, files[i], 0));
+            lcs_config_store_close(&readiness_store); assert(!rmdir(readiness_directory));
+            continue;
+        }
         assert(config_peer_stopped() && !g_state.config_coordinator.completed_initializations);
         assert(g_state.config_runtime.activation.poisoned && g_state.config_bootstrap.initialization_locked && g_state.config_application_remapping);
         assert(!g_state.config_initialization_requested && config_peer_initialization_start() < 0);

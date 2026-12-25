@@ -437,10 +437,15 @@ static void test_initialization_worker_cancel_and_stale(void)
         }
         else if (mode == 1)
         {
-            /* A complete on-disk marker without successful child exit is NOT
-             * parent-side success; only disk recovery may use that marker. */
+            /* A killed worker is not a failure of the storage. Its work is repeated. */
+            stop_sync = 0;
             assert(!kill(worker.pid, SIGKILL));
-            assert(await_initialization(&worker, &runtime) == -1);
+            assert(await_initialization(&worker, &runtime) == 1);
+            assert(!worker.pid && runtime.base && !runtime.agreement.poisoned && lcs_config_runtime_initialization_prepared(&runtime));
+            forbid_parent_io = false;
+            lcs_config_runtime_close(&runtime);
+            cleanup();
+            continue;
         }
         else
         {
@@ -774,7 +779,10 @@ static void test_barrier_worker(void)
             else
             {
                 if (mode == 3)
-                    assert(!kill(worker.pid, SIGKILL));
+                {
+                    stop_sync = 0;
+                    assert(!kill(worker.pid, SIGKILL)); /* Repeated by the next worker. */
+                }
                 else
                 {
                     if (mode == 4)
@@ -785,10 +793,10 @@ static void test_barrier_worker(void)
             }
         }
         if (mode != 2)
-            assert(await_initialization(&worker, &runtime) == (mode == 5 ? 1 : -1));
+            assert(await_initialization(&worker, &runtime) == (mode == 5 || mode == 3 ? 1 : -1));
         fail_sync = stop_sync = 0;
         assert(!worker.pid);
-        if (mode != 5)
+        if (mode != 5 && mode != 3)
         {
             assert(runtime.barrier.poisoned && runtime.agreement.poisoned &&
                    runtime.application.poisoned && runtime.activation.poisoned);
@@ -796,7 +804,7 @@ static void test_barrier_worker(void)
                 assert(runtime.agreement.promised == 32);
         }
         assert(lcs_config_barrier_can_vote(&runtime.barrier, &runtime.activation,
-                                           &runtime.agreement, &runtime.application) == (mode == 5));
+                                           &runtime.agreement, &runtime.application) == (mode == 5 || mode == 3));
         forbid_parent_io = false;
         lcs_config_runtime_close(&runtime);
         assert(!lcs_config_runtime_open(&runtime, &store, &changed, error, sizeof(error)));
