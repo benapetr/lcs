@@ -44,7 +44,7 @@ static void handshake_free_buffers(inbound_handshake_t *hs);
 
 typedef struct
 {
-    bool attempted;
+    bool attempted, finished;
     int resolve_status;
     size_t addr_count;
     struct sockaddr_storage addrs[LCS_PEER_ADDR_MAX];
@@ -64,6 +64,8 @@ static struct
     bool request_pending;
     peer_dns_refresh_result_t *result;
 } g_dns_refresh;
+static size_t g_dns_first; /* A slow name must not always hide those behind it. */
+static uint64_t g_dns_retry_ms, g_dns_next_warning_ms[LCS_MAX_NODES];
 
 static bool peer_address_is_numeric(const char *address)
 {
@@ -175,8 +177,9 @@ static void peer_dns_refresh_start(void)
     if (pid == 0)
     {
         const char *forced_failure = getenv("LCS_DNS_REFRESH_TEST_FAILURE");
-        for (size_t i = 0; i < g_state.cfg.node_count; i++)
+        for (size_t n = 0; n < g_state.cfg.node_count; n++)
         {
+            size_t i = (g_dns_first + n) % g_state.cfg.node_count;
             if ((int)i == g_state.self_index || !lcs_config_host_present(&g_state.cfg, i) ||
                 peer_address_is_numeric(g_state.cfg.nodes[i].address))
                 continue;
@@ -185,9 +188,11 @@ static void peer_dns_refresh_start(void)
             if (forced_failure && (strcmp(forced_failure, "*") == 0 || strcmp(forced_failure, g_state.cfg.nodes[i].name) == 0))
             {
                 entry->resolve_status = EAI_AGAIN;
+                entry->finished = true;
                 continue;
             }
             entry->resolve_status = resolve_node_address(&g_state.cfg.nodes[i], entry->addrs, entry->addr_lens, &entry->addr_count);
+            entry->finished = true;
         }
         _exit(0);
     }
@@ -226,7 +231,7 @@ void peer_dns_refresh_process(void)
         {
             (void)kill(g_dns_refresh.pid, SIGKILL);
             g_dns_refresh.kill_sent = true;
-            lcs_log_warn("DNS cache refresh timed out; retaining all cached peer addresses");
+            lcs_log_warn("DNS cache refresh timed out; retaining cached addresses of peers without an answer");
         }
         return;
     }
@@ -239,17 +244,23 @@ void peer_dns_refresh_process(void)
     } else if (!g_dns_refresh.kill_sent && (!WIFEXITED(worker_status) || WEXITSTATUS(worker_status) != 0))
     {
         lcs_log_warn("DNS cache refresh worker failed; retaining all cached peer addresses");
-    } else if (!g_dns_refresh.kill_sent)
+    } else
     {
         for (size_t i = 0; i < g_state.cfg.node_count; i++)
         {
             const peer_dns_refresh_entry_t *entry = &g_dns_refresh.result->entries[i];
-            if (!entry->attempted)
+            if (entry->attempted && !entry->finished)
+                g_dns_first = i + 1;
+            if (!entry->finished)
                 continue;
             peer_runtime_t *peer = &g_state.peers[i];
             if (entry->resolve_status != 0 || !entry->addr_count)
             {
-                if (!g_state.cfg.dynamic_hosts || (int)i > g_state.self_index)
+                uint64_t now = lcs_now_ms();
+                bool repeated = !peer->resolved_addr_count && now < g_dns_next_warning_ms[i];
+                if (!repeated)
+                    g_dns_next_warning_ms[i] = now + 60000u;
+                if (!repeated && (!g_state.cfg.dynamic_hosts || (int)i > g_state.self_index))
                     lcs_log_warn("DNS refresh for peer %s address %s failed: %s; retaining %zu cached address%s",
                              g_state.cfg.nodes[i].name,
                              g_state.cfg.nodes[i].address,
@@ -284,6 +295,22 @@ void peer_dns_refresh_process(void)
     memset(&g_dns_refresh, 0, sizeof(g_dns_refresh));
     if (repeat)
         peer_dns_refresh_start();
+}
+
+/* A name which could not be resolved, perhaps because DNS started later. */
+static void peer_dns_retry(void)
+{
+    uint64_t now = lcs_now_ms();
+    if (now < g_dns_retry_ms || g_dns_refresh.pid > 0)
+        return;
+    g_dns_retry_ms = now + 5000u;
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+        if ((int)i != g_state.self_index && lcs_config_host_present(&g_state.cfg, i) && !g_state.peers[i].resolved_addr_count &&
+            g_state.peers[i].fd < 0 && *g_state.cfg.nodes[i].address && !peer_address_is_numeric(g_state.cfg.nodes[i].address))
+        {
+            peer_dns_refresh_request();
+            return;
+        }
 }
 
 void peer_dns_refresh_cancel(void)
@@ -2187,6 +2214,7 @@ static bool peer_should_ask(size_t node_idx, uint64_t now)
 void peer_poll(int epoll_fd)
 {
     peer_dns_refresh_process();
+    peer_dns_retry();
     uint64_t now = lcs_now_ms();
 
     // Check state of each peer defined in config and sync state via timer

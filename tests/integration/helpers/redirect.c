@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/* Preloaded into lcsd. LCS_FAKE_SYSLOG is a socket used instead of /dev/log.
+ * Names "*.test" resolve to 127.0.0.1, but not while LCS_DNS_DOWN exists. */
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <netdb.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+int connect(int fd, const struct sockaddr *address, socklen_t length)
+{
+    static int (*real)(int, const struct sockaddr *, socklen_t);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "connect");
+    const char *target = getenv("LCS_FAKE_SYSLOG");
+    struct sockaddr_un other = {.sun_family = AF_UNIX};
+    if (target && strlen(target) < sizeof(other.sun_path) && address->sa_family == AF_UNIX &&
+        !strcmp(((const struct sockaddr_un *)address)->sun_path, "/dev/log"))
+    {
+        strcpy(other.sun_path, target);
+        return real(fd, (const struct sockaddr *)&other, sizeof(other));
+    }
+    return real(fd, address, length);
+}
+
+int getaddrinfo(const char *name, const char *service, const struct addrinfo *hints, struct addrinfo **result)
+{
+    static int (*real)(const char *, const char *, const struct addrinfo *, struct addrinfo **);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "getaddrinfo");
+    const char *down = getenv("LCS_DNS_DOWN");
+    size_t length = name ? strlen(name) : 0;
+    if (length > 5 && !strcmp(name + length - 5, ".test"))
+        return down && !access(down, F_OK) ? EAI_AGAIN : real("127.0.0.1", service, hints, result);
+    return real(name, service, hints, result);
+}
