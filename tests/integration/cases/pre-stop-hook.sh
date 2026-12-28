@@ -12,7 +12,7 @@ removed() { grep -c 'VIP del 127.0.0.200/32' "$TEST_TMP/logs/node1.log" || true;
 hook_ended() { [[ -s "$TEST_TMP/hooks" ]]; }
 prepare_cluster
 for node in node1 node2 node3; do sed -i 's/^hook_timeout_ms.*/hook_timeout_ms = 5000/' "$(node_config "$node")"; done
-for node in node1 node2 node3; do printf 'pre_stop = %s\n' "$hook" >>"$(node_config "$node")"; start_host "$node"; done
+for node in node1 node2 node3; do printf 'pre_stop = %s\nhome_node = node1\n' "$hook" >>"$(node_config "$node")"; start_host "$node"; done
 wait_for_admission node1 node2 node3
 wait_for_owner node1 node1
 rm -f "$TEST_TMP/hooks"
