@@ -242,7 +242,7 @@ Configuration uses an INI-style file. New clusters need only `name` and optional
 |-----|----------|---------|-------------|
 | `name` | yes | — | Cluster name. Must be identical on all nodes. |
 | `node` | with `[node]` sections | fully qualified host name | Local node name, at most 63 characters. Must match one `[node NAME]` section if there are any. |
-| `bind` | no | *(all addresses)* | Local bind address for daemon-to-daemon TCP. |
+| `bind` | no | *(all addresses)* | Local bind address for daemon-to-daemon TCP. Without it, `lcsd` accepts IPv6 and IPv4. |
 | `allow_from` | no | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Comma-separated source CIDRs accepted on the peer TCP listener. `0.0.0.0/0` disables filtering for both IPv4 and IPv6. Changes require restart. |
 | `peers_only` | no | `false` | Additionally require an incoming source to match a configured remote node IP, and HELLO's claimed node to match that source. Requires an explicit numeric `address` for every node. Changes require restart. |
 | `socket` | no | `/run/lcs/lcsd.sock` | Unix socket path for the local CLI. |

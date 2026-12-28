@@ -186,7 +186,7 @@ name = example
 node = node1
 
 # OPTIONAL: local address used for daemon-to-daemon TCP.
-# Default: empty, which binds on all local addresses.
+# Default: empty, which accepts IPv6 and IPv4 on all local addresses.
 bind = 192.0.2.11
 
 # OPTIONAL: source networks accepted on the peer TCP listener.

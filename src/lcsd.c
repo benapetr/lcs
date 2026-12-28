@@ -193,8 +193,30 @@ static int create_unix_listener(const char *path)
     return fd;
 }
 
+/* All addresses: IPv6, which includes IPv4 as mapped addresses. */
+static int create_any_listener(uint16_t port)
+{
+    int fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0), one = 1, no = 0;
+    struct sockaddr_in6 address = {.sin6_family = AF_INET6, .sin6_port = htons(port)};
+    if (fd < 0)
+        return -1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &no, sizeof(no)) == 0 &&
+        bind(fd, (const struct sockaddr *)&address, sizeof(address)) == 0 && listen(fd, 16) == 0)
+        return fd;
+    close(fd);
+    return -1;
+}
+
 static int create_tcp_listener(const char *bind_address, uint16_t port)
 {
+    if (!*bind_address)
+    {
+        int any = create_any_listener(port);
+        if (any >= 0)
+            return any;
+        /* Without IPv6, all IPv4 addresses. */
+    }
     char port_buf[16];
     snprintf(port_buf, sizeof(port_buf), "%u", port);
     struct addrinfo hints;
