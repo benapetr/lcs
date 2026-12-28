@@ -1022,6 +1022,14 @@ int resources_activate_acquired_local(int resource_idx, uint64_t epoch, uint64_t
         res->next_activation_attempt_ms = now + lcs_jittered_delay_ms(g_state.cfg.lease_ms);
         return -1;
     }
+    if (group_keeps_away(resource_idx, g_state.self_index)) /* Both were placed at the same time. */
+    {
+        res->start_error = "another member of its strict anti-affinity group runs on this node";
+        lcs_log_info("not starting resource %s: %s", g_state.cfg.resources[resource_idx].name, res->start_error);
+        lease_release_majority(resource_idx, g_state.self_index, epoch, lease_id, epoll_fd);
+        resources_clear_local_lease(res, epoch);
+        return -1;
+    }
     if (*g_state.cfg.resources[resource_idx].pre_start)
     {
         res->state = LCS_RES_STARTING;

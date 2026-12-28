@@ -505,6 +505,12 @@ static void move_start_target(int epoll_fd, move_runtime_t *move)
         move_complete(epoll_fd, move);
         return;
     }
+    if (group_keeps_away(move->resource_idx, g_state.self_index))
+    {
+        move_set_result(move, LCS_DIAG_GROUP_CONFLICT, "another member of its strict anti-affinity group runs on the target node");
+        move_complete(epoll_fd, move);
+        return;
+    }
     move->old_owner_idx = res->owner_node;
     move->old_epoch = res->epoch;
     move->old_lease_id = res->lease_id;
@@ -703,6 +709,12 @@ int move_start_cli_server(int epoll_fd, int cli_server_slot, uint32_t cli_server
                                            "a resource it depends on does not run on the target node");
             return -1;
         }
+    if (group_keeps_away(resource_idx, target_idx))
+    {
+        move_fail_immediate_cli_server(epoll_fd, cli_server_slot, cli_server_id, cli_server_seq, LCS_DIAG_GROUP_CONFLICT,
+                                       "another member of its strict anti-affinity group runs on the target node");
+        return -1;
+    }
     unsigned char planned_req[LCS_MOVE_REQ_PAYLOAD_SIZE];
     size_t planned_req_len = 0;
     if (lcs_encode_move_req(planned_req, sizeof(planned_req), &planned_req_len,

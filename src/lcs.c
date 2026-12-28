@@ -240,6 +240,7 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_DEPENDENCY_ELSEWHERE: return "a resource it depends on does not run on the target node; move that resource, the others follow";
         case LCS_DIAG_ONE_HOST: return "the cluster has quorum; remove one host at a time";
         case LCS_DIAG_BACKEND_USED: return "another resource already uses this address or systemd unit";
+        case LCS_DIAG_GROUP_CONFLICT: return "another member of its strict anti-affinity group runs on the target node; move or stop that one first";
         case LCS_DIAG_MOVE_FAILED: return "the move failed";
         case LCS_DIAG_MOVE_STARTED: return "the resource was moved and is still starting; lcs status shows when it runs";
         default: return "unrecognized server error code; inspect daemon logs";

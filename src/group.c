@@ -18,6 +18,26 @@ static bool group_node_recovers_soon(int node)
         lcs_now_ms() - since < (uint64_t)g_state.cfg.lease_ms + g_state.cfg.peer_timeout_ms + 2000u;
 }
 
+static bool group_node_hosts_member(int resource_idx, int node_idx);
+static bool group_same(int resource_idx, int other_idx);
+
+/* Whether only one member of its group may run on a host. A resource with
+ * dependencies follows them instead. Hosts with 1.1 let home nodes ignore this,
+ * and all hosts must choose the same target. */
+static bool group_is_exclusive(int resource_idx)
+{
+    const lcs_resource_config_t *resource = &g_state.cfg.resources[resource_idx];
+    if (resource->group_idx < 0 || resource->depends_on_count || !g_state.resource_generation_enabled)
+        return false;
+    const lcs_group_config_t *group = &g_state.cfg.groups[resource->group_idx];
+    return group->type == LCS_GROUP_ANTI_AFFINITY && group->mode == LCS_GROUP_MODE_STRICT;
+}
+
+bool group_keeps_away(int resource_idx, int node)
+{
+    return group_is_exclusive(resource_idx) && group_node_hosts_member(resource_idx, node);
+}
+
 bool group_node_can_start(int resource_idx, int node)
 {
     if (node < 0 || (size_t)node >= g_state.cfg.node_count || g_state.cfg.nodes[node].role != LCS_NODE_FULL ||
@@ -31,7 +51,7 @@ bool group_node_can_start(int resource_idx, int node)
         const resource_runtime_t *dependency = &g_state.resources[resource->depends_on_idx[i]];
         if (dependency->owner_node != node || dependency->state != LCS_RES_ACTIVE) return false;
     }
-    return true;
+    return !group_keeps_away(resource_idx, node);
 }
 
 /* Hosts with 1.1 do not share this, and all hosts must choose the same target. */
@@ -51,16 +71,35 @@ static bool group_node_available(int resource_idx, int node, bool reliable)
         !(g_state.peers[node].start_failed_mask & (UINT32_C(1) << resource_idx));
 }
 
-static bool group_node_hosts_member(int resource_idx, int node_idx);
+/* Whether the host is the home of another member; returning: of one which will
+ * move there soon. */
+static bool group_node_is_home(int resource_idx, int node, bool returning)
+{
+    for (size_t i = 0; i < g_state.cfg.resource_count; i++)
+    {
+        const resource_runtime_t *res = &g_state.resources[i];
+        if ((int)i == resource_idx || !group_same(resource_idx, (int)i) || g_state.cfg.resources[i].home_node_idx != node)
+            continue;
+        if (!returning || (res->state == LCS_RES_ACTIVE && res->owner_node >= 0 && res->owner_node != node &&
+                           !res->home_blocked && group_node_can_start((int)i, node)))
+            return true;
+    }
+    return false;
+}
+
+/* Hosts to leave out. Each includes the ones before. */
+typedef enum { AVOID_NONE, AVOID_MEMBERS, AVOID_RETURNING, AVOID_HOMES } group_avoid_t;
 
 /* The first suitable host. If starts failed on all of them, they take turns: the
  * epoch, which every attempt changes, is the same on all hosts. */
-static int group_choose_node(int resource_idx, bool reliable, bool unused)
+static int group_choose_node(int resource_idx, bool reliable, group_avoid_t avoid)
 {
     int nodes[LCS_MAX_NODES];
     size_t count = 0;
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
-        if (group_node_available(resource_idx, (int)i, reliable) && (!unused || !group_node_hosts_member(resource_idx, (int)i)))
+        if (group_node_available(resource_idx, (int)i, reliable) &&
+            (avoid < AVOID_MEMBERS || !group_node_hosts_member(resource_idx, (int)i)) &&
+            (avoid < AVOID_RETURNING || !group_node_is_home(resource_idx, (int)i, avoid == AVOID_RETURNING)))
             nodes[count++] = (int)i;
     if (!count)
         return -1;
@@ -70,7 +109,7 @@ static int group_choose_node(int resource_idx, bool reliable, bool unused)
 
 static int group_normal_target(int resource_idx, bool reliable)
 {
-    return group_choose_node(resource_idx, reliable, false);
+    return group_choose_node(resource_idx, reliable, AVOID_NONE);
 }
 
 /* Whether a stopped resource will start by itself soon, on any host. */
@@ -89,7 +128,9 @@ static bool group_resource_may_start(int resource_idx)
         else if (!group_resource_may_start(dependency))
             return false;
     }
-    return node >= 0 ? group_node_available(resource_idx, node, true) : group_normal_target(resource_idx, true) >= 0;
+    if (node >= 0)
+        return group_node_available(resource_idx, node, true);
+    return group_choose_node(resource_idx, true, group_is_exclusive(resource_idx) ? AVOID_MEMBERS : AVOID_NONE) >= 0;
 }
 
 static bool group_same(int resource_idx, int other_idx)
@@ -192,7 +233,13 @@ static int group_anti_affinity_target(int resource_idx, bool reliable)
 {
     const lcs_resource_config_t *resource = &g_state.cfg.resources[resource_idx];
     const lcs_group_config_t *group = &g_state.cfg.groups[resource->group_idx];
-    int unused = group_choose_node(resource_idx, reliable, true);
+    if (group_is_exclusive(resource_idx))
+    {
+        /* Members on the homes of each other could never return. */
+        int free_node = reliable ? group_choose_node(resource_idx, true, AVOID_HOMES) : -1;
+        return free_node >= 0 ? free_node : group_choose_node(resource_idx, reliable, AVOID_RETURNING);
+    }
+    int unused = group_choose_node(resource_idx, reliable, AVOID_MEMBERS);
     if (unused >= 0)
         return unused;
     if (group->mode == LCS_GROUP_MODE_STRICT)
@@ -234,8 +281,11 @@ static int group_target(int resource_idx, bool reliable)
     if (resource->depends_on_count > 0)
         return group_dependency_target(resource_idx, reliable);
 
+    if (group_is_exclusive(resource_idx) && group_has_waiting_higher_priority_resource(resource_idx))
+        return -1;
+
     if (resource->home_node_idx >= 0 && reliable &&
-        !res->home_blocked &&
+        !res->home_blocked && !group_keeps_away(resource_idx, resource->home_node_idx) &&
         group_node_available(resource_idx, resource->home_node_idx, true))
         return resource->home_node_idx;
 
@@ -412,6 +462,7 @@ static int group_anti_affinity_rebalance(int epoll_fd, int group_idx)
 {
     int candidate = -1;
     uint32_t candidate_priority = 0;
+    bool candidate_home = false;
     int target = -1;
 
     for (size_t i = 0; i < g_state.cfg.resource_count; i++)
@@ -421,8 +472,12 @@ static int group_anti_affinity_rebalance(int epoll_fd, int group_idx)
         if (resource->group_idx != group_idx ||
             res->state != LCS_RES_ACTIVE ||
             res->owner_node < 0 ||
-            group_resource_at_unblocked_home((int)i) ||
             group_active_member_count_on_node(group_idx, res->owner_node) < 2)
+            continue;
+
+        /* Only a strict group moves a member away from its home, if no other will do. */
+        bool at_home = group_resource_at_unblocked_home((int)i);
+        if (at_home && !group_is_exclusive((int)i))
             continue;
 
         int unused = -1;
@@ -432,10 +487,11 @@ static int group_anti_affinity_rebalance(int epoll_fd, int group_idx)
         if (unused < 0)
             continue;
 
-        if (candidate < 0 || resource->priority < candidate_priority)
+        if (candidate < 0 || (at_home == candidate_home ? resource->priority < candidate_priority : candidate_home))
         {
             candidate = (int)i;
             candidate_priority = resource->priority;
+            candidate_home = at_home;
             target = unused;
         }
     }

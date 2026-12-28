@@ -280,6 +280,8 @@ Configuration uses an INI-style file. New clusters need only `name` and optional
 
 `anti-affinity` prefers VIPs in the group on different full-members. In `strict` mode, lower-priority VIPs remain down when there are not enough online full-members. In `best-effort` mode, LCS prefers separation but may place multiple VIPs on the same node if needed.
 
+A `strict` anti-affinity group comes before home nodes: a VIP does not go home while another member runs there, and VIPs without a free home avoid the home nodes of the others if possible. `lcs resource move` to a node which runs another member is refused; move or stop that one first. Only a resource with `depends_on` ignores the group, because it always runs with the resources it needs. While a node runs 1.1, home nodes and manual moves still come first.
+
 Higher-priority members start first. A member which cannot start on any node, because it is broken, stopped, or waits for such a resource, does not hold up the others. Once repaired, it starts when the rules of the group allow it; running members are not stopped for it.
 
 Group placement is enforced during automatic VIP placement and during periodic rebalance. Rebalance is deterministic: only the first online full-member by sorted node name starts automatic group moves, and only one rebalance move runs at a time. Automatic rebalance uses the same controlled move machinery as `lcs resource move`, so the old owner releases first, the cluster records a newer lease epoch, and the target activates only after it obtains a majority lease.
