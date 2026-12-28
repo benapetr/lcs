@@ -15,6 +15,7 @@
 - Adding a resource no longer changes the order in unrelated groups, and default priorities no longer clash with explicit ones. The order of existing groups is kept by an upgrade.
 - An address or systemd unit which another resource uses is refused with `backend-used`. Existing configurations which do so keep working, with a warning.
 - The conflict check before adding a VIP waits its whole time, also when there is other traffic on the network.
+- IPv6 VIPs can be used as soon as they are active. Before, services could not bind to them for another 1-2 seconds.
 - `lcsd` can no longer hang on SIGTERM when nothing reads its log. Services also work with syslog enabled.
 - A service which systemd restarts by itself is stopped before another host starts it, so it no longer runs twice. A reloading service keeps running.
 - Once a host has cluster state, only the `[cluster]` section of its configuration file counts. Leftover or invalid other sections no longer prevent a start.

@@ -120,7 +120,9 @@ static int run_ip_addr(const char *op, const lcs_resource_config_t *vip)
         return 0;
     }
     char cmd[512];
-    snprintf(cmd, sizeof(cmd), "ip addr %s %s dev %s >/dev/null 2>&1", op, vip->address, vip->interface);
+    /* As in netlink_addr_op(). */
+    const char *flags = !del && strchr(vip->address, ':') ? " nodad" : "";
+    snprintf(cmd, sizeof(cmd), "ip addr %s %s dev %s%s >/dev/null 2>&1", op, vip->address, vip->interface, flags);
     int rc = system(cmd);
     if (rc != 0)
     {
@@ -252,6 +254,10 @@ static int netlink_addr_op(const char *op, const lcs_resource_config_t *vip, boo
     req.ifa.ifa_prefixlen = prefix_len;
     req.ifa.ifa_scope = family == AF_INET ? RT_SCOPE_UNIVERSE : RT_SCOPE_UNIVERSE;
     req.ifa.ifa_index = ifindex;
+    /* The conflict check is done. The kernel's own would only delay the use of
+     * the address by 1-2 seconds, and nobody would notice its result. */
+    if (add && family == AF_INET6)
+        req.ifa.ifa_flags = IFA_F_NODAD;
 
     size_t addr_len = family == AF_INET ? sizeof(struct in_addr) : sizeof(struct in6_addr);
     if (add_rtattr(&req.nlh, sizeof(req), IFA_LOCAL, addr, addr_len) != 0 ||
