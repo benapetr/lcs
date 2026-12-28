@@ -17,6 +17,7 @@
 - The conflict check before adding a VIP waits its whole time, also when there is other traffic on the network.
 - A VIP address which something else removed, such as a network restart, is added again within about a second. If that is impossible, the VIP moves to another host.
 - Without `bind`, `lcsd` accepts IPv6 connections as well as IPv4. IPv6 sources must be listed in `allow_from`, as before.
+- After a crash, leftover addresses and services are removed at once. Previously `lcsd` first waited for DNS, and ended when a name could not be resolved. Names of other hosts are now resolved in the background, until it succeeds.
 - IPv6 VIPs can be used as soon as they are active. Before, services could not bind to them for another 1-2 seconds.
 - `lcsd` can no longer hang on SIGTERM when nothing reads its log. Services also work with syslog enabled.
 - A service which systemd restarts by itself is stopped before another host starts it, so it no longer runs twice. A reloading service keeps running.

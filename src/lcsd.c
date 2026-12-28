@@ -525,14 +525,8 @@ static int setup_runtime(int *epoll_fd)
         }
     }
 
-    char resolve_error[256] = {0};
-    if (peer_resolve_configured_addresses(resolve_error, sizeof(resolve_error)) != 0)
-    {
-        lcs_log_error("peer address configuration error: %s", resolve_error);
-        return -1;
-    }
-
     if (!config_manager_recovering()) resources_begin_startup_cleanup();
+    peer_resolve_configured_addresses();
 
     if (lcs_init_open_sockets() != 0)
         return -1;

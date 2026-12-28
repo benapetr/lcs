@@ -12,7 +12,7 @@
 /* Globals defined in lcsd.c */
 extern int g_peer_listener_fd;
 
-int peer_resolve_configured_addresses(char *error, size_t error_len);
+void peer_resolve_configured_addresses(void);
 void peer_dns_refresh_request(void);
 void peer_dns_refresh_process(void);
 void peer_dns_refresh_cancel(void);

@@ -120,34 +120,6 @@ static int resolve_node_address(const lcs_node_config_t *node, struct sockaddr_s
     return *addr_count ? 0 : EAI_NONAME;
 }
 
-int peer_resolve_configured_addresses(char *error, size_t error_len)
-{
-    for (size_t i = 0; i < g_state.cfg.node_count; i++)
-    {
-        peer_runtime_t *peer = &g_state.peers[i];
-        peer->resolved_addr_count = 0;
-        if ((int)i == g_state.self_index || !lcs_config_host_present(&g_state.cfg, i))
-            continue;
-
-        int gai = resolve_node_address(&g_state.cfg.nodes[i], peer->resolved_addrs, peer->resolved_addr_lens, &peer->resolved_addr_count);
-        if (gai != 0 && g_state.cfg.dynamic_hosts)
-        {
-            /* Only higher slots are normally dialled, and a DNS failure must
-             * not prevent a restart. The first host may have no address. */
-            if ((int)i > g_state.self_index)
-                lcs_log_warn("cannot resolve peer %s address %s: %s; retrying in the background",
-                             g_state.cfg.nodes[i].name, g_state.cfg.nodes[i].address, gai_strerror(gai));
-            continue;
-        }
-        if (gai != 0)
-        {
-            snprintf(error, error_len, "cannot resolve peer %s address %s: %s", g_state.cfg.nodes[i].name, g_state.cfg.nodes[i].address, gai_strerror(gai));
-            return -1;
-        }
-    }
-    return 0;
-}
-
 static bool resolved_address_sets_equal(const peer_runtime_t *peer, const peer_dns_refresh_entry_t *entry)
 {
     if (peer->resolved_addr_count != entry->addr_count)
@@ -189,7 +161,7 @@ static void peer_dns_refresh_start(void)
             entry->attempted = true;
             memcpy(entry->address, g_state.cfg.nodes[i].address, sizeof(entry->address));
             entry->port = g_state.cfg.nodes[i].port;
-            if (forced_failure && (strcmp(forced_failure, "*") == 0 || strcmp(forced_failure, g_state.cfg.nodes[i].name) == 0))
+            if (forced_failure && g_state.peers[i].resolved_addr_count && (strcmp(forced_failure, "*") == 0 || strcmp(forced_failure, g_state.cfg.nodes[i].name) == 0))
             {
                 entry->resolve_status = EAI_AGAIN;
                 entry->finished = true;
@@ -279,6 +251,11 @@ void peer_dns_refresh_process(void)
             bool changed = !resolved_address_sets_equal(peer, entry);
             if (changed)
             {
+                if (!peer->resolved_addr_count) /* Connect at once. */
+                {
+                    peer->next_connect_attempt_ms = 0;
+                    peer->backoff_ms = 0;
+                }
                 memcpy(peer->resolved_addrs, entry->addrs, sizeof(peer->resolved_addrs));
                 memcpy(peer->resolved_addr_lens, entry->addr_lens, sizeof(peer->resolved_addr_lens));
                 peer->resolved_addr_count = entry->addr_count;
@@ -302,6 +279,27 @@ void peer_dns_refresh_process(void)
     memset(&g_dns_refresh, 0, sizeof(g_dns_refresh));
     if (repeat)
         peer_dns_refresh_start();
+}
+
+/* Names are resolved in the background, so that a slow or missing name service
+ * delays neither the cleanup of a start nor the host itself. */
+void peer_resolve_configured_addresses(void)
+{
+    bool names = false;
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+    {
+        peer_runtime_t *peer = &g_state.peers[i];
+        const lcs_node_config_t *node = &g_state.cfg.nodes[i];
+        peer->resolved_addr_count = 0;
+        if ((int)i == g_state.self_index || !lcs_config_host_present(&g_state.cfg, i) || !*node->address)
+            continue;
+        if (peer_address_is_numeric(node->address))
+            (void)resolve_node_address(node, peer->resolved_addrs, peer->resolved_addr_lens, &peer->resolved_addr_count);
+        else
+            names = true;
+    }
+    if (names)
+        peer_dns_refresh_request();
 }
 
 /* A name which could not be resolved, perhaps because DNS started later. */
