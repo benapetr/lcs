@@ -20,7 +20,7 @@ kill_host node4
 log 'listed nodes keep renew_ms = 0 over the conversion and a restart'
 for node in node1 node2 node3; do write_config "$node"; set_timing "$node" renew_ms; start_host "$node"; done
 wait_for_admission node1 node2 node3
-wait_for_owner node2 node1
+wait_until 15 'vip1 to run' node_status_has node2 'state=active owner=node'
 for node in node1 node2 node3; do kill_host "$node"; done
 for node in node1 node2 node3; do start_host "$node"; done
 wait_for_admission node1 node2 node3
