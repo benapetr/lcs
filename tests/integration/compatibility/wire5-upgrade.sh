@@ -121,7 +121,8 @@ uuids="$(for node in node1 node2 node3; do
     "$LCS" -s "$(node_socket "$node")" --json config status | python3 -c 'import json,sys,uuid; u=json.load(sys.stdin)["cluster_uuid"]; assert uuid.UUID(u).version==4; print(u)'
 done | sort -u)"
 [[ "$(wc -l <<<"$uuids")" == 1 ]] || die "members disagree about the cluster UUID: $uuids"
-wait_for_owner node1 node1
+# Either full member may start it after the conversion.
+wait_until 15 'vip1 to run after the conversion' node_status_has node1 'vip1 127.0.0.200/32 dev=lo state=active'
 for node in node1 node2 node3; do wait_for_hosts "$node" '1:node1:online 2:node2:online 3:node3:online'; done
 assert_no_vip_ops_in_log node3
 if grep -Eq 'unsupported peer message|message requires a newer negotiated protocol|protocol error' "$TEST_TMP"/logs/*.log; then
