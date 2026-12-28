@@ -158,7 +158,7 @@ Two hosts are therefore less available than one. Add a third one, `quorum-only` 
 
 ## Removing a dead host
 
-`lcs host remove NAME` also works when the host is down. Resources it ran start elsewhere after its last lease expired. If it comes back later, the other hosts tell it that it was removed: it stops everything and waits. It keeps its old state in the `removed` subdirectory of the state directory. Add it again with `lcs host add`; it gets a new number.
+`lcs host remove NAME` also works when the host is down. Resources it ran start elsewhere after its last lease expired. If it comes back later, the other hosts tell it that it was removed: it stops everything and waits. It keeps its old state in the `removed` subdirectory of the state directory. Add it again with `lcs host add`; it gets a new number. `lcs host add` then first waits until the host has noticed its removal.
 
 A reinstalled host, or one whose state directory was lost, is a new host. Remove the old entry first, then add it.
 

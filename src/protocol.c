@@ -97,22 +97,10 @@ static ssize_t write_full(int fd, const void *buf, size_t len)
     return (ssize_t)done;
 }
 
-int lcs_read_frame(int fd, lcs_frame_header_t *hdr, void *payload, size_t payload_cap)
+int lcs_decode_frame_header(const void *encoded, lcs_frame_header_t *hdr, size_t payload_cap)
 {
-    set_protocol_error("no protocol error");
     lcs_frame_header_t wire;
-    ssize_t n = read_full(fd, &wire, sizeof(wire));
-    if (n <= 0)
-    {
-        if (n == 0)
-        {
-            set_protocol_error("connection closed while reading frame header");
-        } else
-        {
-            set_protocol_error("failed to read frame header: %s", strerror(errno));
-        }
-        return (int)n;
-    }
+    memcpy(&wire, encoded, sizeof(wire));
     hdr->magic = ntohl(wire.magic);
     hdr->type = ntohs(wire.type);
     hdr->flags = ntohs(wire.flags);
@@ -138,6 +126,27 @@ int lcs_read_frame(int fd, lcs_frame_header_t *hdr, void *payload, size_t payloa
         set_protocol_error("frame payload exceeds receive buffer: %u bytes, buffer %zu", hdr->length, payload_cap);
         return -1;
     }
+    return 0;
+}
+
+int lcs_read_frame(int fd, lcs_frame_header_t *hdr, void *payload, size_t payload_cap)
+{
+    set_protocol_error("no protocol error");
+    lcs_frame_header_t wire;
+    ssize_t n = read_full(fd, &wire, sizeof(wire));
+    if (n <= 0)
+    {
+        if (n == 0)
+        {
+            set_protocol_error("connection closed while reading frame header");
+        } else
+        {
+            set_protocol_error("failed to read frame header: %s", strerror(errno));
+        }
+        return (int)n;
+    }
+    if (lcs_decode_frame_header(&wire, hdr, payload_cap) != 0)
+        return -1;
     if (hdr->length == 0)
         return 1;
 

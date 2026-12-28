@@ -45,6 +45,8 @@ static void handshake_free_buffers(inbound_handshake_t *hs);
 typedef struct
 {
     bool attempted, finished;
+    char address[LCS_ADDR_MAX + 1]; /* Which question was answered. */
+    uint16_t port;
     int resolve_status;
     size_t addr_count;
     struct sockaddr_storage addrs[LCS_PEER_ADDR_MAX];
@@ -185,6 +187,8 @@ static void peer_dns_refresh_start(void)
                 continue;
             peer_dns_refresh_entry_t *entry = &result->entries[i];
             entry->attempted = true;
+            memcpy(entry->address, g_state.cfg.nodes[i].address, sizeof(entry->address));
+            entry->port = g_state.cfg.nodes[i].port;
             if (forced_failure && (strcmp(forced_failure, "*") == 0 || strcmp(forced_failure, g_state.cfg.nodes[i].name) == 0))
             {
                 entry->resolve_status = EAI_AGAIN;
@@ -252,6 +256,9 @@ void peer_dns_refresh_process(void)
             if (entry->attempted && !entry->finished)
                 g_dns_first = i + 1;
             if (!entry->finished)
+                continue;
+            /* Another host may use this slot meanwhile. */
+            if (strcmp(entry->address, g_state.cfg.nodes[i].address) || entry->port != g_state.cfg.nodes[i].port)
                 continue;
             peer_runtime_t *peer = &g_state.peers[i];
             if (entry->resolve_status != 0 || !entry->addr_count)

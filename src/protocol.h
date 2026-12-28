@@ -117,6 +117,8 @@ int lcs_buf_get_u32(lcs_buf_reader_t *r, uint32_t *v);
 int lcs_buf_get_u64(lcs_buf_reader_t *r, uint64_t *v);
 int lcs_buf_get_fixed_string(lcs_buf_reader_t *r, char *dst, size_t dst_len, size_t width);
 
+/* Reject a header which is invalid or announces more than payload_cap bytes. */
+int lcs_decode_frame_header(const void *encoded, lcs_frame_header_t *hdr, size_t payload_cap);
 int lcs_read_frame(int fd, lcs_frame_header_t *hdr, void *payload, size_t payload_cap);
 int lcs_write_frame(int fd, uint16_t type, uint32_t seq, const void *payload, uint32_t length);
 uint32_t lcs_next_seq(void);

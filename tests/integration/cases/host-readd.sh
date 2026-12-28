@@ -34,5 +34,13 @@ for id in 4 5 6 7; do
     wait_for_hosts node2 "1:node1:online 2:node2:online $id:node3:online"
     [[ -z "$(half_closed)" ]] || die "a connection to the removed host stayed open: $(half_closed)"
 done
+log 'adding a host which was removed while it was down, before it noticed'
+kill_host node3
+on node1 host remove node3 >/dev/null
+start_host node3; wait_for_socket node3
+started=$SECONDS
+add_host node1 node3 >/dev/null || die 'the host could not be added again'
+(( SECONDS - started < 30 )) || die "adding it took $((SECONDS - started)) seconds"
+wait_for_hosts node2 '1:node1:online 2:node2:online 8:node3:online'
 vip1_started_times 1
 log 'removing and adding the last host repeatedly passed'

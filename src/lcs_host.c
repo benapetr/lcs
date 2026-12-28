@@ -167,6 +167,21 @@ static int refused(json_t *answer, const char *address, bool json_output)
         !strcmp(error, "host-name") ? string_of(answer, "message") : "it refused the request");
 }
 
+/* A removed host which was down learns about it when it reaches another host.
+ * It then restarts and waits, and only that lets it join again. */
+static json_t *pair_when_waiting(const char *address, const char *port, json_t *join, uint64_t deadline)
+{
+    char error[256];
+    while (lcs_now_ms() < deadline)
+    {
+        usleep(500000);
+        json_t *answer = pair(address, port, join, error, sizeof(error));
+        if (answer && (*string_of(answer, "error") || !strcmp(string_of(answer, "state"), "waiting"))) return answer;
+        json_decref(answer);
+    }
+    return NULL;
+}
+
 static int host_add(const char *socket_path, int argc, char **argv, bool json_output)
 {
     if (argc < 1 || strchr(argv[0], '=')) return 2;
@@ -190,6 +205,19 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
     if (!waiting && strcmp(string_of(answer, "uuid"), uuid))
     { result = failure(json_output, "cannot add %s: it already belongs to another cluster", name); goto out; }
     json_t *known = json_object_get(hosts_of(join, &snapshot), name);
+    if (!known && !waiting)
+    {
+        json_t *later = pair_when_waiting(address, port, join, deadline);
+        if (!later)
+        {
+            result = failure(json_output, "host %s was removed but has not noticed it yet; check that it can reach the other hosts, then run the same command again", name);
+            goto out;
+        }
+        json_decref(answer); answer = later;
+        if (*string_of(answer, "error")) { result = refused(answer, address, json_output); goto out; }
+        name = string_of(answer, "name"); key = string_of(answer, "pair_key"); waiting = true;
+        known = json_object_get(json_object_get(snapshot, "hosts"), name);
+    }
     if (known && (!json_object_get(known, "joining") || strcmp(string_of(known, "pair_key"), key)))
     {
         result = failure(json_output, waiting ? "host %s is already in the cluster; if it was reinstalled or removed, run lcs host remove %s first" :
