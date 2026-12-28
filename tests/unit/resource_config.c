@@ -335,8 +335,64 @@ static void test_enable_policy(void)
     assert(lcs_resource_config_validate_successor(&enabled, 3, &restarted, 4, error, sizeof(error)) < 0);
 }
 
+static uint32_t priority_of(const lcs_config_t *cfg, const char *name)
+{ return cfg->resources[lcs_config_resource_index(cfg, name)].priority; }
+
+static void test_priorities(void)
+{
+    static lcs_config_t ini, active, next; char err[256]; lcs_diagnostic_t diagnostic; uint64_t revision = 1;
+    load_base(); ini = base;
+    const char *names[] = {"b", "m", "z"};
+    ini.resource_count = 0;
+    for (size_t i = 0; i < 3; i++)
+    {
+        lcs_resource_config_t *r = &ini.resources[ini.resource_count++];
+        memset(r, 0, sizeof(*r));
+        r->type = LCS_RESOURCE_SERVICE; strcpy(r->name, names[i]); strcpy(r->group_name, "web");
+        snprintf(r->systemd_unit, sizeof(r->systemd_unit), "%s.service", names[i]);
+    }
+    /* Mixed with an explicit priority, conversion keeps the order of 1.1: b=3, m=2, z=1 becomes 3, 2, 9. */
+    ini.resources[2].priority_set = true; ini.resources[2].priority = 9;
+    assert(!lcs_config_finalize(&ini, err, sizeof(err)));
+    assert(!lcs_resource_config_assign_identities(&ini, 0, &ini, &active, err, sizeof(err)));
+    assert(priority_of(&active, "b") == 3 && priority_of(&active, "m") == 2 && priority_of(&active, "z") == 9);
+    assert(!lcs_resource_config_validate_successor(&ini, 0, &active, 1, err, sizeof(err)));
+    /* Without explicit ones, nothing is stored. */
+    ini.resources[2].priority_set = false;
+    assert(!lcs_config_finalize(&ini, err, sizeof(err)));
+    assert(!lcs_resource_config_assign_identities(&ini, 0, &ini, &active, err, sizeof(err)));
+    assert(priority_of(&active, "b") == 3 && priority_of(&active, "z") == 1 && !active.resources[0].priority_set);
+#define CHANGE(result, ...) do { const char *argv[] = {__VA_ARGS__}; \
+    err[0] = 0; int rc = lcs_resource_config_edit_diagnostic(&active, revision, revision, sizeof(argv) / sizeof(*argv), argv, &next, err, sizeof(err), &diagnostic); \
+    if (rc != (result)) { fprintf(stderr, "%s %s: %s\n", argv[1], argv[2], err); abort(); } \
+    if (!(result)) { active = next; revision++; } } while (0)
+    CHANGE(0, "resource", "update", "m", "priority=4");
+    CHANGE(0, "resource", "create", "a", "service", "systemd_unit=a.service"); /* Not in the group. */
+    CHANGE(0, "resource", "create", "c", "service", "systemd_unit=c.service");
+    assert(priority_of(&active, "b") == 2 && priority_of(&active, "z") == 1 && priority_of(&active, "m") == 4);
+    CHANGE(0, "resource", "update", "m", "priority=2"); /* The number of b. */
+    assert(priority_of(&active, "b") == 3 && priority_of(&active, "z") == 1 && priority_of(&active, "m") == 2);
+
+    /* One address or unit cannot belong to two resources. */
+    CHANGE(-1, "resource", "create", "d", "service", "systemd_unit=c.service");
+    assert(diagnostic.code == LCS_DIAG_BACKEND_USED && !strcmp(diagnostic.subject, "d") && !strcmp(diagnostic.field, "systemd_unit"));
+    CHANGE(0, "resource", "create", "v1", "vip", "address=2001:db8::1/64", "interface=eth0");
+    CHANGE(-1, "resource", "create", "v2", "vip", "address=2001:0db8:0::1/128", "interface=eth1");
+    assert(diagnostic.code == LCS_DIAG_BACKEND_USED && !strcmp(diagnostic.subject, "v2") && !strcmp(diagnostic.field, "address"));
+    CHANGE(0, "resource", "create", "v3", "vip", "address=fe80::1/64", "interface=eth0");
+    CHANGE(0, "resource", "create", "v4", "vip", "address=fe80::1/64", "interface=eth1");
+    CHANGE(-1, "resource", "update", "v4", "interface=eth0");
+    /* A pair which exists already does not prevent other changes. */
+    strcpy(active.resources[lcs_config_resource_index(&active, "c")].systemd_unit, "a.service");
+    CHANGE(0, "resource", "create", "e", "service", "systemd_unit=e.service");
+    CHANGE(-1, "resource", "create", "f", "service", "systemd_unit=a.service");
+    CHANGE(0, "resource", "delete", "c");
+#undef CHANGE
+}
+
 int main(void)
 {
+    test_priorities();
     load_base();
     char *text = NULL, *again = NULL, err[256];
     size_t len = 0, again_len = 0;

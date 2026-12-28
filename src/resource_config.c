@@ -780,6 +780,24 @@ static int edit_host(json_t *root, const lcs_config_t *base, int argc, const cha
     return full ? 0 : fail_code(diagnostic, LCS_DIAG_LAST_HOST, name, NULL, NULL, err, err_len, "the cluster needs at least one full member");
 }
 
+int lcs_resource_config_check_duplicates(const lcs_config_t *base, const lcs_config_t *candidate,
+                                         char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
+{
+    for (size_t i = 0; i < candidate->resource_count; i++)
+        for (size_t j = i + 1; j < candidate->resource_count; j++)
+        {
+            const lcs_resource_config_t *a = &candidate->resources[i], *b = &candidate->resources[j];
+            if (!lcs_config_same_backend(a, b)) continue;
+            int old_a = lcs_config_resource_index(base, a->name), old_b = lcs_config_resource_index(base, b->name);
+            if (old_a >= 0 && old_b >= 0 && lcs_config_same_backend(&base->resources[old_a], &base->resources[old_b])) continue;
+            const lcs_resource_config_t *added = old_a >= 0 && lcs_config_same_backend(&base->resources[old_a], a) ? b : a;
+            bool vip = added->type == LCS_RESOURCE_VIP;
+            return fail_code(diagnostic, LCS_DIAG_BACKEND_USED, added->name, vip ? "address" : "systemd_unit",
+                vip ? added->address : added->systemd_unit, err, err_len, "another resource uses this address or systemd unit");
+        }
+    return 0;
+}
+
 int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t current_revision,
                              uint64_t expected_revision, int argc,
                              const char *const *argv, lcs_config_t *candidate,
@@ -914,6 +932,8 @@ int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t curre
     {
         rc = lcs_resource_config_decode_diagnostic(document, strlen(document), base, edited,
                                         &revision, err, err_len, diagnostic);
+        if (!rc)
+            rc = lcs_resource_config_check_duplicates(base, edited, err, err_len, diagnostic);
         if (!rc && base->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION)
             rc = lcs_resource_config_assign_identities(base, current_revision, edited,
                                                         candidate, err, err_len);
@@ -960,8 +980,21 @@ int lcs_resource_config_import_diagnostic(const lcs_config_t *base, uint64_t cur
             int old = lcs_config_resource_index(base, proposed->resources[i].name);
             proposed->resources[i].policy_revision = old >= 0 ? base->resources[old].policy_revision : 0;
         }
+    if (!result) result = lcs_resource_config_check_duplicates(base, proposed, err, err_len, diagnostic);
     if (!result) result = lcs_resource_config_assign_identities(base, current_revision, proposed, candidate, err, err_len);
     free(proposed); return result;
+}
+
+/* 1.1 derives unset priorities from the number of all resources. Conversion
+ * stores them where other members of the group have explicit ones, because
+ * their order could change otherwise. */
+static void keep_priorities(lcs_config_t *cfg)
+{
+    for (size_t i = 0; i < cfg->resource_count; i++)
+        for (size_t j = 0; j < cfg->resource_count; j++)
+            if (cfg->resources[i].group_idx >= 0 && cfg->resources[i].group_idx == cfg->resources[j].group_idx &&
+                cfg->resources[j].priority_set)
+                cfg->resources[i].priority_set = true;
 }
 
 /* Compare full definition intent using the same canonical encoding as agreement,
@@ -976,6 +1009,7 @@ static int activation_definitions_equal(const lcs_config_t *base,
     if (!plain)
         return fail(err, err_len, "out of memory checking activation definitions");
     *plain = *base;
+    keep_priorities(plain);
     plain->resource_schema_version = LCS_RESOURCE_SCHEMA_VERSION;
     for (size_t i = 0; i < plain->resource_count; i++)
         plain->resources[i].birth_revision = 0;
@@ -1009,7 +1043,10 @@ int lcs_resource_config_assign_identities(const lcs_config_t *base,
     int result = lcs_config_candidate_prepare(base, proposed, next, err, err_len);
     bool active = base->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION;
     if (!result && !active)
+    {
+        keep_priorities(next);
         result = activation_definitions_equal(base, next, err, err_len);
+    }
     /* The identity is born with dynamic authority and never changes afterwards.
      * Imported documents do not carry it over from another cluster. */
     if (!result && active)
@@ -1036,8 +1073,11 @@ int lcs_resource_config_assign_identities(const lcs_config_t *base,
                 old >= 0 && lcs_config_backend_equal(&base->resources[old], &next->resources[i]) ?
                 base->resources[old].birth_revision : current_revision + 1;
         }
-        result = lcs_resource_config_validate_successor(base, current_revision, next,
-                                                         current_revision + 1, err, err_len);
+        /* Unset priorities follow other rules in schema 1. */
+        result = lcs_config_finalize(next, err, err_len);
+        if (!result)
+            result = lcs_resource_config_validate_successor(base, current_revision, next,
+                                                            current_revision + 1, err, err_len);
         if (!result)
             *candidate = *next;
     }

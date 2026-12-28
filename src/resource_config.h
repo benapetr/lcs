@@ -21,6 +21,11 @@ int lcs_resource_config_import_diagnostic(const lcs_config_t *base, uint64_t cur
                                  uint64_t expected_revision, const char *document, size_t length,
                                  lcs_config_t *candidate, char *err, size_t err_len, lcs_diagnostic_t *diagnostic);
 
+/* Refuse an address or unit which two resources would use. Pairs which base
+ * already has are left alone, or no other change would be possible. */
+int lcs_resource_config_check_duplicates(const lcs_config_t *base, const lcs_config_t *candidate,
+                                         char *err, size_t err_len, lcs_diagnostic_t *diagnostic);
+
 /* These helpers construct candidates only. They never authorize a commit or
  * change the running daemon. Caller owns the malloc-allocated encoded result.
  * Decoding replaces only groups/resources in a copy of base. Outputs are left

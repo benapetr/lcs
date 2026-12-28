@@ -323,7 +323,7 @@ group = public
 
 # OPTIONAL: group priority. Higher number means higher priority.
 # Priorities must be unique within one group.
-# Default: derived from sorted VIP order, with earlier VIPs getting higher priority.
+# Default: the lowest free numbers in the group, higher for earlier names.
 priority = 200
 
 # OPTIONAL: preferred full-member node for this VIP.

@@ -284,7 +284,7 @@ static int valid_ip_or_host(const char *value)
     return lcs_valid_name(value);
 }
 
-static int valid_vip_cidr(const char *value)
+static int valid_vip_cidr(const char *value, int *family, struct in6_addr *address)
 {
     char buf[LCS_ADDR_MAX + 1];
     if (set_string(buf, sizeof(buf), value) != 0)
@@ -299,15 +299,28 @@ static int valid_vip_cidr(const char *value)
     if (lcs_parse_u32(slash, &prefix) != 0)
         return 0;
 
-    struct in_addr a4;
-    struct in6_addr a6;
-    if (inet_pton(AF_INET, buf, &a4) == 1)
+    memset(address, 0, sizeof(*address));
+    *family = AF_INET;
+    if (inet_pton(AF_INET, buf, address) == 1)
         return prefix <= 32;
 
-    if (inet_pton(AF_INET6, buf, &a6) == 1)
+    *family = AF_INET6;
+    if (inet_pton(AF_INET6, buf, address) == 1)
         return prefix <= 128;
 
     return 0;
+}
+
+bool lcs_config_same_backend(const lcs_resource_config_t *a, const lcs_resource_config_t *b)
+{
+    if (a->type != b->type) return false;
+    if (a->type != LCS_RESOURCE_VIP) return !strcmp(a->systemd_unit, b->systemd_unit);
+    int family_a, family_b;
+    struct in6_addr address_a, address_b;
+    return valid_vip_cidr(a->address, &family_a, &address_a) && valid_vip_cidr(b->address, &family_b, &address_b) &&
+        family_a == family_b && !memcmp(&address_a, &address_b, sizeof(address_a)) &&
+        /* A link-local address belongs to its interface. */
+        (family_a != AF_INET6 || !IN6_IS_ADDR_LINKLOCAL(&address_a) || !strcmp(a->interface, b->interface));
 }
 
 static int valid_socket_path(const char *value)
@@ -795,6 +808,28 @@ static int validate_resource_dependencies(lcs_config_t *cfg, char *err, size_t e
     return 0;
 }
 
+/* The lowest free numbers of the group, higher for earlier names. Resources
+ * outside the group have no influence. */
+static void assign_group_priorities(lcs_config_t *cfg)
+{
+    for (size_t i = cfg->resource_count; i-- > 0; )
+    {
+        lcs_resource_config_t *resource = &cfg->resources[i];
+        if (resource->priority_set || resource->group_idx < 0)
+            continue;
+        resource->priority = 1;
+        for (size_t j = 0; j < cfg->resource_count; )
+        {
+            const lcs_resource_config_t *other = &cfg->resources[j++];
+            if (other->group_idx != resource->group_idx || other->priority != resource->priority ||
+                (!other->priority_set && other <= resource))
+                continue;
+            resource->priority++;
+            j = 0;
+        }
+    }
+}
+
 static int validate_groups_and_assign_resources(lcs_config_t *cfg, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {
     for (size_t i = 0; i < cfg->group_count; i++)
@@ -818,7 +853,7 @@ static int validate_groups_and_assign_resources(lcs_config_t *cfg, char *err, si
     for (size_t i = 0; i < cfg->resource_count; i++)
     {
         lcs_resource_config_t *resource = &cfg->resources[i];
-        if (!resource->priority_set)
+        if (!resource->priority_set) /* Hosts with 1.1 must arrive at the same numbers. */
             resource->priority = (uint32_t)(cfg->resource_count - i);
         if (*resource->group_name)
         {
@@ -861,6 +896,8 @@ static int validate_groups_and_assign_resources(lcs_config_t *cfg, char *err, si
             resource->home_node_idx = -1;
         }
     }
+    if (cfg->resource_schema_version == 2)
+        assign_group_priorities(cfg);
 
     for (size_t i = 0; i < cfg->resource_count; i++)
     {
@@ -980,6 +1017,8 @@ int lcs_config_validate_diagnostic(lcs_config_t *cfg, char *err, size_t err_len,
 
     for (size_t i = 0; i < cfg->resource_count; i++)
     {
+        int family;
+        struct in6_addr address;
         const lcs_resource_config_t *resource = &cfg->resources[i];
         if (!valid_pidfile_path(resource->pre_start) ||
             !valid_pidfile_path(resource->post_start) ||
@@ -1007,7 +1046,7 @@ int lcs_config_validate_diagnostic(lcs_config_t *cfg, char *err, size_t err_len,
                 }
                 break;
             case LCS_RESOURCE_VIP:
-                if (!valid_vip_cidr(resource->address))
+                if (!valid_vip_cidr(resource->address, &family, &address))
                 {
                     lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_ADDRESS, resource->name, "address", resource->address);
                     set_err(err, err_len, 0, "vip address must be IPv4/IPv6 CIDR");

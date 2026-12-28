@@ -239,6 +239,7 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_OVERTAKEN: return "another change was made first and this one was not made; submit it again with a new request ID";
         case LCS_DIAG_DEPENDENCY_ELSEWHERE: return "a resource it depends on does not run on the target node; move that resource, the others follow";
         case LCS_DIAG_ONE_HOST: return "the cluster has quorum; remove one host at a time";
+        case LCS_DIAG_BACKEND_USED: return "another resource already uses this address or systemd unit";
         case LCS_DIAG_MOVE_FAILED: return "the move failed";
         case LCS_DIAG_MOVE_STARTED: return "the resource was moved and is still starting; lcs status shows when it runs";
         default: return "unrecognized server error code; inspect daemon logs";
@@ -986,7 +987,8 @@ static int cmd_config_validate(const char *config_path, const char *input_path, 
         if (ferror(input)) { snprintf(error, sizeof(error), "cannot read resource JSON input"); goto result; }
         if (!count) break;
     }
-    valid = !lcs_resource_config_decode_diagnostic(document, length, &configs[0], &configs[1], &revision, error, sizeof(error), &diagnostic);
+    valid = !lcs_resource_config_decode_diagnostic(document, length, &configs[0], &configs[1], &revision, error, sizeof(error), &diagnostic) &&
+        !lcs_resource_config_check_duplicates(&configs[0], &configs[1], error, sizeof(error), &diagnostic);
 result:
     if (input && input != stdin) fclose(input);
     if (json_output)

@@ -179,6 +179,7 @@ presentation independently. The mnemonic is stable machine-facing output.
 | 76 | `dependency-elsewhere` |
 | 77 | `move-failed` |
 | 78 | `move-started` |
+| 79 | `backend-used` |
 
 Ordinary local status format **1005** keeps the resource layout and uses its
 former disabled byte as flags: bit 0 runtime stop, bit 1 persistent disable,

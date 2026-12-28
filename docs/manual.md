@@ -293,7 +293,7 @@ For `keep-together` groups, a manual `lcs resource move` request for any group m
 | `address` | yes | — | VIP address in CIDR notation, e.g. `192.0.2.10/32` or `2001:db8::10/128`. |
 | `interface` | yes | — | Linux interface on which the VIP is added and probed. `ip` display names like `bond1.3675@bond1` are accepted and normalized to the kernel interface name before `@`, for example `bond1.3675`. |
 | `group` | no | — | Group name from a `[group NAME]` section. |
-| `priority` | no | inverse sorted VIP index | Positive integer priority inside the group. Higher numbers are higher priority. Priorities must be unique within a group. |
+| `priority` | no | lowest free numbers | Positive integer priority inside the group. Higher numbers are higher priority. Priorities must be unique within a group. Resources without one get the lowest free numbers, higher for names which sort earlier. |
 | `home_node` | no | — | Preferred full-member node for this VIP. |
 | `depends_on` | no | — | Comma-separated resource names that must be active on the same node before this resource can start. |
 | `pre_start` | no | — | Absolute path to a script run after the lease is obtained but before the conflict check and VIP add. |
@@ -718,6 +718,8 @@ Grouped VIPs may override this default target selection:
 ---
 
 # VIP activation safety
+
+An address or systemd unit can belong to one resource only; commands and imports which would use it twice are refused. If a configuration from an earlier version already does so, `lcsd` logs a warning when it starts.
 
 Before activating a VIP, a node must hold a valid majority lease and pass a same-L2 conflict check. `lcsd` sends ARP probes for IPv4 VIPs and Neighbor Discovery probes for IPv6 VIPs to detect whether another host on the segment already owns the address.
 

@@ -12,6 +12,8 @@
 - `lcs resource move` answers when the resource runs on the target, or with the reason why it could not start, instead of before the start.
 - Other hosts no longer show a slowly starting or stopping resource as active.
 - `peer_timeout_ms = 0`, which never worked, is refused. `renew_ms = 0` is refused for new clusters; clusters upgraded from 1.1 keep it.
+- Adding a resource no longer changes the order in unrelated groups, and default priorities no longer clash with explicit ones. The order of existing groups is kept by an upgrade.
+- An address or systemd unit which another resource uses is refused with `backend-used`. Existing configurations which do so keep working, with a warning.
 - `lcsd` can no longer hang on SIGTERM when nothing reads its log. Services also work with syslog enabled.
 - A service which systemd restarts by itself is stopped before another host starts it, so it no longer runs twice. A reloading service keeps running.
 - Once a host has cluster state, only the `[cluster]` section of its configuration file counts. Leftover or invalid other sections no longer prevent a start.

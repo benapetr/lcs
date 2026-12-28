@@ -207,7 +207,8 @@ Optional placement group name.
 .TP
 .B priority
 Positive integer priority inside the group. Higher numbers are higher priority.
-If omitted, priority is derived so earlier sorted VIPs have higher priority.
+If omitted, the resource gets one of the lowest free numbers in the group, higher
+for names which sort earlier.
 .TP
 .B home_node
 Optional preferred full-member node for this VIP. When the node is online, LCS

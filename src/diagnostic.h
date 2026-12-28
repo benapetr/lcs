@@ -86,6 +86,7 @@ enum {
     LCS_DIAG_DEPENDENCY_ELSEWHERE = 76,
     LCS_DIAG_MOVE_FAILED = 77,
     LCS_DIAG_MOVE_STARTED = 78,
+    LCS_DIAG_BACKEND_USED = 79,
 };
 typedef struct {
     uint16_t code;
@@ -183,6 +184,7 @@ static inline const char *lcs_diagnostic_name(uint16_t code)
         case LCS_DIAG_DEPENDENCY_ELSEWHERE: return "dependency-elsewhere";
         case LCS_DIAG_MOVE_FAILED: return "move-failed";
         case LCS_DIAG_MOVE_STARTED: return "move-started";
+        case LCS_DIAG_BACKEND_USED: return "backend-used";
         default: return "unknown-error";
     }
 }
