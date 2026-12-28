@@ -4,6 +4,7 @@
 #include "vip.h"
 
 #include "log.h"
+#include "util.h"
 #include "worker.h"
 #include "backend_result.h"
 #include <ifaddrs.h>
@@ -490,8 +491,9 @@ static int send_arp_packet(int fd, int ifindex, const lcs_arp_packet_t *pkt)
     return n == (ssize_t)sizeof(*pkt) ? 0 : -1;
 }
 
-static int arp_packet_claims_ip(const unsigned char *buf, ssize_t len, const struct in_addr *ip, const unsigned char own_mac[ETH_ALEN])
+static int arp_packet_claims_ip(const unsigned char *buf, ssize_t len, const void *address, const unsigned char *own_mac)
 {
+    const struct in_addr *ip = address;
     if (len < (ssize_t)sizeof(lcs_arp_packet_t))
         return 0;
         
@@ -521,7 +523,32 @@ static void ipv6_solicited_node_multicast(const struct in6_addr *target, struct 
     multicast->s6_addr[15] = target->s6_addr[15];
 }
 
-static int open_icmp6_socket(unsigned int ifindex)
+typedef int (*vip_claim_t)(const unsigned char *packet, ssize_t length, const void *address, const unsigned char *own_mac);
+
+/* Wait the whole time for an answer, however much other traffic arrives.
+ * Returns 1 if another host claims the address, 0 if none does. */
+static int wait_for_claim(int fd, uint32_t timeout_ms, vip_claim_t claims, const void *address, const unsigned char *own_mac)
+{
+    unsigned char buf[2048];
+    uint64_t deadline = lcs_now_ms() + timeout_ms;
+    for (uint64_t now = lcs_now_ms(); now < deadline; now = lcs_now_ms())
+    {
+        struct pollfd pfd = {.fd = fd, .events = POLLIN};
+        int rc = poll(&pfd, 1, (int)(deadline - now));
+        if (rc < 0 && errno != EINTR)
+            return -1;
+        if (rc <= 0)
+            continue;
+        ssize_t n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+        if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+            return -1;
+        if (n > 0 && claims(buf, n, address, own_mac))
+            return 1;
+    }
+    return 0;
+}
+
+static int open_icmp6_socket(const char *interface, unsigned int ifindex)
 {
     int fd = socket(AF_INET6, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMPV6);
     if (fd < 0)
@@ -531,6 +558,15 @@ static int open_icmp6_socket(unsigned int ifindex)
     setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &hops, sizeof(hops));
     setsockopt(fd, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &hops, sizeof(hops));
     setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &ifindex, sizeof(ifindex));
+    struct icmp6_filter filter;
+    ICMP6_FILTER_SETBLOCKALL(&filter);
+    ICMP6_FILTER_SETPASS(ND_NEIGHBOR_ADVERT, &filter);
+    if (setsockopt(fd, IPPROTO_ICMPV6, ICMP6_FILTER, &filter, sizeof(filter)) != 0 ||
+        setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, interface, (socklen_t)strlen(interface) + 1u) != 0)
+    {
+        close(fd);
+        return -1;
+    }
     return fd;
 }
 
@@ -579,14 +615,15 @@ static int send_neighbor_advertisement(int fd, unsigned int ifindex, const struc
     return n == (ssize_t)sizeof(pkt) ? 0 : -1;
 }
 
-static int icmp6_advertises_target(const unsigned char *buf, ssize_t len, const struct in6_addr *target)
+static int icmp6_advertises_target(const unsigned char *buf, ssize_t len, const void *target, const unsigned char *own_mac)
 {
+    (void)own_mac;
     if (len < (ssize_t)sizeof(struct nd_neighbor_advert))
         return 0;
     const struct nd_neighbor_advert *na = (const struct nd_neighbor_advert *)buf;
     if (na->nd_na_type != ND_NEIGHBOR_ADVERT || na->nd_na_code != 0)
         return 0;
-    return memcmp(&na->nd_na_target, target, sizeof(*target)) == 0;
+    return memcmp(&na->nd_na_target, target, sizeof(na->nd_na_target)) == 0;
 }
 
 static int nd_conflict_check(const lcs_config_t *cfg, const lcs_resource_config_t *vip, const struct in6_addr *vip_ip)
@@ -608,7 +645,7 @@ static int nd_conflict_check(const lcs_config_t *cfg, const lcs_resource_config_
         lcs_log_warn("interface %s is down; cannot ND-probe VIP %s", vip->interface, vip->address);
         return -1;
     }
-    int fd = open_icmp6_socket((unsigned int)info.ifindex);
+    int fd = open_icmp6_socket(vip->interface, (unsigned int)info.ifindex);
     if (fd < 0)
     {
         lcs_log_warn("failed to open ICMPv6 socket on %s: %s", vip->interface, strerror(errno));
@@ -616,7 +653,6 @@ static int nd_conflict_check(const lcs_config_t *cfg, const lcs_resource_config_
     }
     uint32_t probe_count = cfg->probe_count ? cfg->probe_count : 1;
     uint32_t timeout_ms = cfg->probe_timeout_ms ? cfg->probe_timeout_ms : 300;
-    unsigned char buf[2048];
     for (uint32_t i = 0; i < probe_count; i++)
     {
         if (send_neighbor_solicitation(fd, (unsigned int)info.ifindex, vip_ip) != 0)
@@ -625,28 +661,15 @@ static int nd_conflict_check(const lcs_config_t *cfg, const lcs_resource_config_
             close(fd);
             return -1;
         }
-        struct pollfd pfd;
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        int rc = poll(&pfd, 1, (int)timeout_ms);
-        while (rc > 0)
+        int claimed = wait_for_claim(fd, timeout_ms, icmp6_advertises_target, vip_ip, NULL);
+        if (claimed)
         {
-            ssize_t n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
-            if (n < 0)
-            {
-                if (errno == EAGAIN || errno == EWOULDBLOCK)
-                    break;
-                close(fd);
-                return -1;
-            }
-            if (icmp6_advertises_target(buf, n, vip_ip))
-            {
+            if (claimed > 0)
                 lcs_log_warn("IPv6 ND conflict detected for VIP %s on %s", vip->address, vip->interface);
-                close(fd);
-                return 1;
-            }
-            rc = poll(&pfd, 1, 0);
+            else
+                lcs_log_warn("cannot check VIP %s on %s for conflicts: %s", vip->address, vip->interface, strerror(errno));
+            close(fd);
+            return claimed;
         }
     }
     close(fd);
@@ -664,7 +687,7 @@ static int nd_announce(const lcs_config_t *cfg, const lcs_resource_config_t *vip
     if (!(info.flags & IFF_UP))
         return -1;
 
-    int fd = open_icmp6_socket((unsigned int)info.ifindex);
+    int fd = open_icmp6_socket(vip->interface, (unsigned int)info.ifindex);
     if (fd < 0)
         return -1;
 
@@ -742,7 +765,6 @@ static int vip_conflict_check_sync(const lcs_config_t *cfg,
     zero.s_addr = 0;
     lcs_arp_packet_t probe;
     fill_arp_packet(&probe, info.mac, &zero, &vip_ip, ARPOP_REQUEST);
-    unsigned char buf[2048];
     uint32_t probe_count = cfg->probe_count ? cfg->probe_count : 1;
     uint32_t timeout_ms = cfg->probe_timeout_ms ? cfg->probe_timeout_ms : 300;
     for (uint32_t i = 0; i < probe_count; i++)
@@ -753,28 +775,15 @@ static int vip_conflict_check_sync(const lcs_config_t *cfg,
             close(fd);
             return -1;
         }
-        struct pollfd pfd;
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        int rc = poll(&pfd, 1, (int)timeout_ms);
-        while (rc > 0)
+        int claimed = wait_for_claim(fd, timeout_ms, arp_packet_claims_ip, &vip_ip, info.mac);
+        if (claimed)
         {
-            ssize_t n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
-            if (n < 0)
-            {
-                if (errno == EAGAIN || errno == EWOULDBLOCK)
-                    break;
-                close(fd);
-                return -1;
-            }
-            if (arp_packet_claims_ip(buf, n, &vip_ip, info.mac))
-            {
+            if (claimed > 0)
                 lcs_log_warn("ARP conflict detected for VIP %s on %s", vip->address, vip->interface);
-                close(fd);
-                return 1;
-            }
-            rc = poll(&pfd, 1, 0);
+            else
+                lcs_log_warn("cannot check VIP %s on %s for conflicts: %s", vip->address, vip->interface, strerror(errno));
+            close(fd);
+            return claimed;
         }
     }
     close(fd);
