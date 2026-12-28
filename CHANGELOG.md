@@ -11,6 +11,7 @@
 - An administrative stop waits for the `pre_stop` hook. Moves run it as well, which the manual promised but they skipped.
 - A resource which repeatedly fails to start on one host is started on another. Previously only failures considered permanent had this effect.
 - A group member which cannot start on any host no longer keeps the members below it stopped.
+- A host which stalled while a `pre_start` hook ran no longer starts the service after its lease ended.
 - `lcs resource move` answers when the resource runs on the target, or with the reason why it could not start, instead of before the start.
 - Other hosts no longer show a slowly starting or stopping resource as active.
 - `peer_timeout_ms = 0`, which never worked, is refused. `renew_ms = 0` is refused for new clusters; clusters upgraded from 1.1 keep it.

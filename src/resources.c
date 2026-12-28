@@ -1322,6 +1322,19 @@ static bool resources_activation_lease_current(const resource_runtime_t *res, ui
            cluster_has_quorum();
 }
 
+/* The host may have stalled meanwhile, and another one may run the resource. */
+static void resources_activation_lease_lost(int resource_idx, uint64_t epoch, uint64_t lease_id, int epoll_fd)
+{
+    resource_runtime_t *res = &g_state.resources[resource_idx];
+    if (res->owner_node != g_state.self_index || res->owner_instance_id != g_state.instance_id || res->epoch != epoch || res->lease_id != lease_id)
+        return;
+    res->start_error = "the lease was lost";
+    lcs_log_warn("not starting resource %s because its activation lease is no longer valid", g_state.cfg.resources[resource_idx].name);
+    lease_release_majority(resource_idx, g_state.self_index, epoch, lease_id, epoll_fd);
+    resources_clear_local_lease(res, epoch);
+    res->next_activation_attempt_ms = lcs_now_ms() + lcs_jittered_delay_ms(g_state.cfg.lease_ms);
+}
+
 void resources_process_vip_operations(int epoll_fd)
 {
     for (size_t i = 0; i < g_state.cfg.resource_count; i++)
@@ -1367,14 +1380,7 @@ void resources_process_vip_operations(int epoll_fd)
         bool still_current = resources_activation_lease_current(res, epoch, lease_id, now);
         if (!still_current)
         {
-            if (res->owner_node == g_state.self_index && res->owner_instance_id == g_state.instance_id && res->epoch == epoch && res->lease_id == lease_id)
-            {
-                res->start_error = "the lease was lost";
-                lcs_log_warn("discarding VIP probe result for %s because its activation lease is no longer valid", g_state.cfg.resources[i].name);
-                lease_release_majority((int)i, g_state.self_index, epoch, lease_id, epoll_fd);
-                resources_clear_local_lease(res, epoch);
-                res->next_activation_attempt_ms = now + lcs_jittered_delay_ms(g_state.cfg.lease_ms);
-            }
+            resources_activation_lease_lost((int)i, epoch, lease_id, epoll_fd);
             continue;
         }
         if (result > 0)
@@ -2212,6 +2218,11 @@ void resources_process_hooks(int epoll_fd)
                     resources_activation_failed((int)i, rc > 0 && WIFEXITED(status) && WEXITSTATUS(status) != 75 ?
                         LCS_BACKEND_PERMANENT_INACTIVE : LCS_BACKEND_RETRY_INACTIVE, epoll_fd);
                 }
+                continue;
+            }
+            if (!resources_activation_lease_current(res, hook_epoch, hook_lease_id, lcs_now_ms()))
+            {
+                resources_activation_lease_lost((int)i, hook_epoch, hook_lease_id, epoll_fd);
                 continue;
             }
             resources_complete_local_activation((int)i, hook_epoch, hook_lease_id, epoll_fd);
