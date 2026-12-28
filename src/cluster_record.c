@@ -81,7 +81,7 @@ int lcs_cluster_record_decode(const char *text, size_t length, lcs_config_t *cfg
         !checksum(root, actual) && !strcmp(expected, actual) && !number(root, "record_version", 1, &version) && version == 1 &&
         !text_field(root, "cluster", cluster, sizeof(cluster)) && !text_field(root, "member", member, LCS_NAME_MAX + 1) &&
         lcs_valid_name(member) && !number(root, "member_id", UINT32_MAX, &member_id) && member_id && !number(root, "lease_ms", UINT32_MAX, &lease) && !number(root, "renew_ms", UINT32_MAX, &renew) &&
-        !number(root, "peer_timeout_ms", UINT32_MAX, &timeout) && lease && renew && timeout &&
+        !number(root, "peer_timeout_ms", UINT32_MAX, &timeout) && lease && timeout && /* 1.1 allowed renew_ms = 0. */
         !text_field(root, "membership", g.membership, sizeof(g.membership)) && strlen(g.membership) == 64 &&
         !number(root, "members", UINT32_MAX, &members) && members && !number(root, "node_count", LCS_MAX_NODES, &nodes) &&
         !number(root, "group_count", LCS_MAX_GROUPS, &groups) && !number(root, "resource_count", LCS_MAX_RESOURCES, &resources) &&

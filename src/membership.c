@@ -105,6 +105,7 @@ int lcs_membership_create(lcs_config_bootstrap_t *bootstrap, const lcs_config_t 
                           char *err, size_t err_len)
 {
     if (cfg->node_count) return fail(err, err_len, "remove the [node] sections from the configuration first");
+    if (!cfg->renew_ms) return fail(err, err_len, "renew_ms cannot be zero");
     lcs_config_t *next = malloc(sizeof(*next));
     if (!next) return fail(err, err_len, "out of memory");
     *next = *cfg;

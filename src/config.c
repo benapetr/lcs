@@ -1031,6 +1031,11 @@ int lcs_config_validate_diagnostic(lcs_config_t *cfg, char *err, size_t err_len,
         set_err(err, err_len, 0, "hook_timeout_ms cannot be zero");
         return -1;
     }
+    if (cfg->peer_timeout_ms == 0)
+    {
+        set_err(err, err_len, 0, "peer_timeout_ms cannot be zero");
+        return -1;
+    }
     if (cfg->renew_ms >= cfg->lease_ms)
     {
         set_err(err, err_len, 0, "renew_ms must be lower than lease_ms");

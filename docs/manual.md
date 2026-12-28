@@ -250,8 +250,8 @@ Configuration uses an INI-style file. New clusters need only `name` and optional
 | `secret` | no | *(none)* | Shared cluster secret verified during peer handshake. |
 | `port` | no | `3322` | Default daemon-to-daemon TCP port. |
 | `lease_ms` | no | `5000` | Lease duration in milliseconds. |
-| `renew_ms` | no | `1000` | Lease renewal interval in milliseconds. Must be less than `lease_ms`. |
-| `peer_timeout_ms` | no | `5000` | Time in milliseconds before an unresponsive peer is considered down. |
+| `renew_ms` | no | `1000` | Lease renewal interval in milliseconds. Must be less than `lease_ms`, and not zero. Clusters upgraded from 1.1 may keep zero, which renews without a pause. |
+| `peer_timeout_ms` | no | `5000` | Time in milliseconds before an unresponsive peer is considered down. Must not be zero. |
 | `probe_count` | no | `3` | Number of ARP / Neighbor Discovery probes and announcements. |
 | `probe_timeout_ms` | no | `300` | Per-probe conflict-detection wait in milliseconds. |
 | `hook_timeout_ms` | no | `5000` | Maximum time in milliseconds allowed for each VIP hook to complete. |

@@ -9,6 +9,7 @@
 - After a failed stop is repaired, or its host restarted, the resource runs again. `resource clear-conflict` confirms that a dead host is off.
 - Resources are no longer interrupted to move them to a host which cannot run them: one which is recovering, failed to start them, or lacks a resource they depend on. A recovering host no longer keeps resources stopped.
 - An administrative stop waits for the `pre_stop` hook.
+- `peer_timeout_ms = 0`, which never worked, is refused. `renew_ms = 0` is refused for new clusters; clusters upgraded from 1.1 keep it.
 - `lcsd` can no longer hang on SIGTERM when nothing reads its log. Services also work with syslog enabled.
 - A service which systemd restarts by itself is stopped before another host starts it, so it no longer runs twice. A reloading service keeps running.
 - Once a host has cluster state, only the `[cluster]` section of its configuration file counts. Leftover or invalid other sections no longer prevent a start.

@@ -192,6 +192,13 @@ static void test_record(void)
     digit[12] = '7'; strcpy(bare.cluster_name, "other"); loaded = bare;
     assert(lcs_cluster_record_decode(text, strlen(text), &loaded, member, error, sizeof(error)) && strstr(error, "belongs to cluster 'demo'"));
     free(text);
+    /* A cluster of 1.1 may have renew_ms = 0. */
+    ini(&base); base.renew_ms = 0;
+    assert(!lcs_config_agreement_bind_genesis(&base));
+    text = lcs_cluster_record_encode(&base, "b", 2); assert(text);
+    lcs_config_init_defaults(&loaded); strcpy(loaded.cluster_name, "demo");
+    assert(!lcs_cluster_record_decode(text, strlen(text), &loaded, member, error, sizeof(error)) && !loaded.renew_ms);
+    free(text);
 }
 
 int main(void)

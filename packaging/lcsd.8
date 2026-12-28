@@ -128,10 +128,12 @@ The default is
 Lease lifetime in milliseconds. The default is 5000.
 .TP
 .B renew_ms
-Lease renewal interval in milliseconds. The default is 1000.
+Lease renewal interval in milliseconds, less than
+.BR lease_ms
+and not zero. The default is 1000.
 .TP
 .B peer_timeout_ms
-Peer liveness timeout in milliseconds. The default is 5000.
+Peer liveness timeout in milliseconds, not zero. The default is 5000.
 .TP
 .B secret
 Optional shared cluster secret checked during peer handshake.

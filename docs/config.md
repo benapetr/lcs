@@ -229,11 +229,11 @@ secret = change-me-shared-secret
 lease_ms = 5000
 
 # OPTIONAL: lease renewal interval in milliseconds.
-# Must be lower than lease_ms.
+# Must be lower than lease_ms, and not zero.
 # Default: 1000.
 renew_ms = 1000
 
-# OPTIONAL: peer liveness timeout in milliseconds.
+# OPTIONAL: peer liveness timeout in milliseconds. Must not be zero.
 # Default: 5000.
 peer_timeout_ms = 5000
 
