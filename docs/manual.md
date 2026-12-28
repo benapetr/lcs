@@ -733,6 +733,8 @@ Conflict detection runs in a worker while the resource remains `starting`. The d
 
 After successful activation, `lcsd` announces the VIP with a gratuitous ARP reply (IPv4) or an unsolicited Neighbor Advertisement (IPv6). An IPv6 VIP can be used at once: the kernel does not repeat the conflict check.
 
+The owner checks once a second that the address is still there. If something else removed it, for example a restart of the network service, `lcsd` logs a warning, adds and announces it again, and dependent resources keep running. If that fails, for example because the interface is gone, the VIP moves to another host.
+
 ---
 
 # Availability

@@ -100,6 +100,7 @@ typedef enum
     LCS_VIP_OP_STATE_REPLACE,
     LCS_VIP_OP_ANNOUNCE,
     LCS_VIP_OP_CANCELLING,
+    LCS_VIP_OP_REPAIR,
 } resource_vip_op_type_t;
 
 typedef struct

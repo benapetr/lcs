@@ -15,6 +15,7 @@
 - Adding a resource no longer changes the order in unrelated groups, and default priorities no longer clash with explicit ones. The order of existing groups is kept by an upgrade.
 - An address or systemd unit which another resource uses is refused with `backend-used`. Existing configurations which do so keep working, with a warning.
 - The conflict check before adding a VIP waits its whole time, also when there is other traffic on the network.
+- A VIP address which something else removed, such as a network restart, is added again within about a second. If that is impossible, the VIP moves to another host.
 - Without `bind`, `lcsd` accepts IPv6 connections as well as IPv4. IPv6 sources must be listed in `allow_from`, as before.
 - IPv6 VIPs can be used as soon as they are active. Before, services could not bind to them for another 1-2 seconds.
 - `lcsd` can no longer hang on SIGTERM when nothing reads its log. Services also work with syslog enabled.

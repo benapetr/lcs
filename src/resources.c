@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -108,6 +109,8 @@ static int resources_start_vip_operation(int resource_idx,
         action = LCS_VIP_WORKER_ADD;
     else if (type == LCS_VIP_OP_ANNOUNCE)
         action = LCS_VIP_WORKER_ANNOUNCE;
+    else if (type == LCS_VIP_OP_REPAIR)
+        action = LCS_VIP_WORKER_REPAIR;
 
     pid_t pid = -1;
     if (lcs_vip_operation_async(&g_state.cfg,
@@ -303,20 +306,6 @@ static const char *resource_kind(const lcs_resource_config_t *res)
             return "service";
         default:
             return "unknown resource";
-    }
-}
-
-static int resource_is_local_active(const lcs_resource_config_t *res)
-{
-    switch (res->type)
-    {
-        case LCS_RESOURCE_VIP:
-            return 1;
-        case LCS_RESOURCE_SERVICE:
-            return -1;
-        default:
-            lcs_log_warn("cannot inspect resource %s: unknown resource type %u", res->name, (unsigned)res->type);
-            return -1;
     }
 }
 
@@ -1489,6 +1478,22 @@ void resources_process_vip_operations(int epoll_fd)
                              g_state.cfg.resources[i].name);
             continue;
         }
+        if (type == LCS_VIP_OP_REPAIR)
+        {
+            if (res->state != LCS_RES_ACTIVE)
+                continue;
+            if (result == 0)
+                (void)resources_start_vip_operation((int)i, LCS_VIP_OP_ANNOUNCE);
+            else
+            {
+                lcs_log_warn("the address of resource %s could not be added again; stopping it for failover", g_state.cfg.resources[i].name);
+                res->failover_pending = true;
+                res->activation_result = LCS_BACKEND_RETRY; /* Another host is better now. */
+                resources_release_local_internal((int)i, epoll_fd, true);
+                peer_broadcast_state_sync(epoll_fd);
+            }
+            continue;
+        }
         if (type == LCS_VIP_OP_ADD)
         {
             bool still_current = result == 0 &&
@@ -1751,6 +1756,89 @@ void resources_process_service_operations(int epoll_fd)
     }
 }
 
+/* One worker looks at all VIPs of this host. Leases identify them, because a
+ * configuration change may move resources to other slots meanwhile. */
+static struct
+{
+    pid_t pid;
+    uint64_t deadline_ms, next_ms;
+    size_t count;
+    uint64_t leases[LCS_MAX_RESOURCES];
+    uint32_t *missing;
+} g_vip_check;
+
+static bool vip_checkable(int resource_idx)
+{
+    const resource_runtime_t *res = &g_state.resources[resource_idx];
+    return g_state.cfg.resources[resource_idx].type == LCS_RESOURCE_VIP && res->state == LCS_RES_ACTIVE &&
+        res->owner_node == g_state.self_index && res->owner_instance_id == g_state.instance_id &&
+        res->vip.op == LCS_VIP_OP_NONE && !resource_config_is_fenced(resource_idx);
+}
+
+static void resources_repair_vip(uint64_t lease_id, uint64_t now)
+{
+    for (size_t i = 0; i < g_state.cfg.resource_count; i++)
+    {
+        resource_runtime_t *res = &g_state.resources[i];
+        if (res->lease_id != lease_id || !vip_checkable((int)i))
+            continue;
+        if (!res->last_failure_log_ms || now - res->last_failure_log_ms >= 60000)
+        {
+            lcs_log_warn("address %s of resource %s was removed by something else; adding it again",
+                         g_state.cfg.resources[i].address, g_state.cfg.resources[i].name);
+            res->last_failure_log_ms = now;
+        }
+        res->vip.epoch = res->epoch;
+        res->vip.lease_id = lease_id;
+        (void)resources_start_vip_operation((int)i, LCS_VIP_OP_REPAIR);
+    }
+}
+
+void resources_check_vips(void)
+{
+    uint64_t now = lcs_now_ms();
+    if (g_vip_check.pid > 0)
+    {
+        int result = -1, done = lcs_vip_operation_collect(g_vip_check.pid, &result);
+        if (done == 0)
+        {
+            if (g_vip_check.deadline_ms && now >= g_vip_check.deadline_ms)
+            {
+                lcs_vip_operation_cancel(g_vip_check.pid);
+                g_vip_check.deadline_ms = 0;
+            }
+            return;
+        }
+        g_vip_check.pid = 0;
+        for (size_t i = 0; done > 0 && result == 0 && i < g_vip_check.count; i++)
+            if (*g_vip_check.missing & (UINT32_C(1) << i))
+                resources_repair_vip(g_vip_check.leases[i], now);
+        return;
+    }
+    if (now < g_vip_check.next_ms || lcs_vip_dry_run_enabled())
+        return;
+    g_vip_check.next_ms = now + 1000u;
+    const lcs_resource_config_t *vips[LCS_MAX_RESOURCES];
+    g_vip_check.count = 0;
+    for (size_t i = 0; i < g_state.cfg.resource_count; i++)
+        if (vip_checkable((int)i))
+        {
+            g_vip_check.leases[g_vip_check.count] = g_state.resources[i].lease_id;
+            vips[g_vip_check.count++] = &g_state.cfg.resources[i];
+        }
+    if (!g_vip_check.count)
+        return;
+    if (!g_vip_check.missing)
+    {
+        void *shared = mmap(NULL, sizeof(*g_vip_check.missing), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (shared == MAP_FAILED)
+            return;
+        g_vip_check.missing = shared;
+    }
+    if (lcs_vip_check_async(vips, g_vip_check.count, g_vip_check.missing, &g_vip_check.pid) == 0)
+        g_vip_check.deadline_ms = now + 5000u;
+}
+
 int resources_set_disabled(int resource_idx, bool disabled, int epoll_fd, char *message, size_t message_len)
 {
     if (resource_idx < 0 || (size_t)resource_idx >= g_state.cfg.resource_count)
@@ -1996,16 +2084,6 @@ void resources_maintain_owned_leases(int epoll_fd)
                 if (resources_start_service_operation((int)i,
                                                       LCS_SERVICE_OP_HEALTH) != 0)
                     res->service.next_health_ms = now + 1000u;
-            }
-        } else
-        {
-            int active_rc = resource_is_local_active(&g_state.cfg.resources[i]);
-            if (active_rc == 0)
-            {
-                res->failover_pending = true;
-                resources_release_local_internal((int)i, epoll_fd, true);
-                peer_broadcast_state_sync(epoll_fd);
-                continue;
             }
         }
         if (res->renew_after_ms && now < res->renew_after_ms)

@@ -83,6 +83,7 @@ void scheduler_exec_subsystems(const scheduler_t *sched)
         if (config_manager_recovering() || config_manager_failed()) return;
     }
     resources_process_vip_operations(sched->epoll_fd);
+    resources_check_vips();
     resources_process_service_operations(sched->epoll_fd);
     resources_retry_failed_stops(sched->epoll_fd);
     resources_progress_handoffs(sched->epoll_fd);
@@ -164,6 +165,7 @@ int scheduler_run_shutdown_once(const scheduler_t *sched)
     handshake_expire(sched->epoll_fd);
     lease_process_operations(sched->epoll_fd);
     resources_process_vip_operations(sched->epoll_fd);
+    resources_check_vips();
     resources_process_service_operations(sched->epoll_fd);
     resources_retry_failed_stops(sched->epoll_fd);
     resources_progress_handoffs(sched->epoll_fd);

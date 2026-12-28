@@ -313,6 +313,20 @@ static int netlink_addr_op(const char *op, const lcs_resource_config_t *vip, boo
     return -1;
 }
 
+static bool vip_present(const struct ifaddrs *interfaces, const lcs_resource_config_t *vip)
+{
+    unsigned char address[16]; uint8_t prefix; int family;
+    if (parse_vip_addr_prefix(vip->address, &family, address, sizeof(address), &prefix)) return true;
+    for (const struct ifaddrs *item = interfaces; item; item = item->ifa_next)
+    {
+        if (!item->ifa_addr || item->ifa_addr->sa_family != family) continue;
+        const void *value = family == AF_INET ? (const void *)&((struct sockaddr_in *)item->ifa_addr)->sin_addr :
+            (const void *)&((struct sockaddr_in6 *)item->ifa_addr)->sin6_addr;
+        if (!memcmp(value, address, family == AF_INET ? 4u : 16u)) return true;
+    }
+    return false;
+}
+
 static int vip_cleanup_preflight(const lcs_resource_config_t *vip, bool *on_target)
 {
     *on_target = false;
@@ -911,6 +925,38 @@ int lcs_vip_announce(const lcs_config_t *cfg, const lcs_resource_config_t *vip)
     return 0;
 }
 
+static int vip_repair(const lcs_resource_config_t *vip)
+{
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces)) return LCS_BACKEND_RETRY;
+    bool present = vip_present(interfaces, vip);
+    freeifaddrs(interfaces);
+    return present ? 0 : lcs_vip_add(vip);
+}
+
+int lcs_vip_check_async(const lcs_resource_config_t *const *vips, size_t count, uint32_t *shared_missing, pid_t *pid)
+{
+    pid_t parent = getpid();
+    pid_t child = fork();
+    if (child < 0)
+        return -1;
+    if (child == 0)
+    {
+        lcs_worker_bind_parent(parent);
+        (void)setpgid(0, 0);
+        (void)close_range(3, ~0u, 0);
+        struct ifaddrs *interfaces = NULL;
+        if (getifaddrs(&interfaces)) _exit(1);
+        *shared_missing = 0;
+        for (size_t i = 0; i < count; i++)
+            if (!vip_present(interfaces, vips[i])) *shared_missing |= UINT32_C(1) << i;
+        _exit(0);
+    }
+    (void)setpgid(child, child);
+    *pid = child;
+    return 0;
+}
+
 static void vip_operation_test_delay(void)
 {
     const char *value = getenv("LCS_VIP_OP_DELAY_MS");
@@ -930,6 +976,7 @@ int lcs_vip_operation_async(const lcs_config_t *cfg,
     if (!cfg || !vip || !pid ||
         (action != LCS_VIP_WORKER_ADD &&
          action != LCS_VIP_WORKER_DEL &&
+         action != LCS_VIP_WORKER_REPAIR &&
          action != LCS_VIP_WORKER_ANNOUNCE))
         return -1;
 
@@ -947,6 +994,7 @@ int lcs_vip_operation_async(const lcs_config_t *cfg,
         vip_operation_test_delay();
         int rc = action == LCS_VIP_WORKER_ADD ? lcs_vip_add(vip) :
                  action == LCS_VIP_WORKER_DEL ? lcs_vip_del(vip) :
+                 action == LCS_VIP_WORKER_REPAIR ? vip_repair(vip) :
                                                 lcs_vip_announce(cfg, vip);
         _exit((int)lcs_backend_exit(rc));
     }
