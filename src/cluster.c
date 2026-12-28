@@ -251,6 +251,12 @@ static const char *cluster_validate_state_entry(const cluster_state_entry_t *ent
     return NULL;
 }
 
+/* Under one lease, a resource passes through these states in this order. */
+static int lease_progress(uint8_t state)
+{
+    return state == LCS_RES_STARTING ? 1 : state == LCS_RES_ACTIVE ? 2 : state == LCS_RES_STOPPING ? 3 : 4;
+}
+
 int cluster_apply_state(const void *payload, size_t len, int source_node_idx)
 {
     lcs_buf_reader_t r;
@@ -353,6 +359,9 @@ int cluster_apply_state(const void *payload, size_t len, int source_node_idx)
          * same lease.
          */
         bool preserve_local_state = same_lease && entry->owner == (uint16_t)g_state.self_index && entry->owner_instance_id == g_state.instance_id;
+        /* A third host may repeat what the owner said earlier. */
+        if (same_lease && entry->owner != (uint16_t)source_node_idx && lease_progress(entry->state) < lease_progress((uint8_t)res->state))
+            preserve_local_state = true;
         bool unsafe_update = (incoming_conflict || incoming_stop_failed) && entry->epoch >= res->epoch;
         if (local_unsafe && !incoming_conflict && !incoming_stop_failed && entry->epoch <= res->epoch)
             continue;

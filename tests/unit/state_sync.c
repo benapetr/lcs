@@ -390,8 +390,31 @@ static void test_per_node_start_failure(void)
     assert(!g_state.peers[2].start_failed_mask);
 }
 
+static void test_third_host_cannot_turn_state_back(void)
+{
+    initialize_state(1);
+    g_state.peers[1].instance_id = 101;
+    unsigned char payload[LCS_MAX_FRAME];
+    test_state_entry_t entry = active_entry(0, 2, 202, 10, 100, 1000);
+    /* The source of all these messages is host 2 or host 1; host 2 is the owner. */
+#define APPLY(from, value, expected) do { entry.state = (value); \
+    size_t len = encode_state(payload, &entry, 1); \
+    if ((from) == 1) memcpy(payload, (unsigned char[]){0, 0, 0, 0, 0, 0, 0, 101}, 8); \
+    assert(cluster_apply_state(payload, len, (from)) == 0); \
+    assert(g_state.resources[0].state == (expected)); } while (0)
+    APPLY(2, LCS_RES_STARTING, LCS_RES_STARTING);
+    APPLY(2, LCS_RES_ACTIVE, LCS_RES_ACTIVE);
+    APPLY(1, LCS_RES_STARTING, LCS_RES_ACTIVE); /* Late news. */
+    APPLY(1, LCS_RES_STOPPING, LCS_RES_STOPPING); /* Host 1 heard more. */
+    APPLY(1, LCS_RES_ACTIVE, LCS_RES_STOPPING);
+    entry.epoch = 12; entry.lease_id = 102; /* Another lease starts anew. */
+    APPLY(1, LCS_RES_STARTING, LCS_RES_STARTING);
+#undef APPLY
+}
+
 int main(void)
 {
+    test_third_host_cannot_turn_state_back();
     test_per_node_start_failure();
     test_valid_merge_rules();
     test_repeated_sync_cannot_ratchet_deadline_or_grant();
