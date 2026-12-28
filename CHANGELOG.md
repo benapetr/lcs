@@ -8,7 +8,7 @@
 - Services may take as long to start and stop as their unit allows, instead of 5 seconds. Stopping `lcsd` waits for them; the packaged unit allows 120 seconds.
 - After a failed stop is repaired, or its host restarted, the resource runs again. `resource clear-conflict` confirms that a dead host is off.
 - Resources are no longer interrupted to move them to a host which cannot run them: one which is recovering, failed to start them, or lacks a resource they depend on. A recovering host no longer keeps resources stopped.
-- An administrative stop waits for the `pre_stop` hook.
+- An administrative stop waits for the `pre_stop` hook. Moves run it as well, which the manual promised but they skipped.
 - A resource which repeatedly fails to start on one host is started on another. Previously only failures considered permanent had this effect.
 - A group member which cannot start on any host no longer keeps the members below it stopped.
 - `lcs resource move` answers when the resource runs on the target, or with the reason why it could not start, instead of before the start.

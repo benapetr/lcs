@@ -182,6 +182,8 @@ static uint64_t resources_handoff_timeout_recursive(int resource_idx,
     visiting[resource_idx] = false;
     uint64_t own = g_state.cfg.resources[resource_idx].type == LCS_RESOURCE_SERVICE ?
         LCS_SERVICE_STOP_ALLOWANCE_MS : resources_vip_operation_timeout_ms();
+    if (*g_state.cfg.resources[resource_idx].pre_stop)
+        own += g_state.cfg.hook_timeout_ms;
     return own + child_max;
 }
 
@@ -473,7 +475,8 @@ static bool resources_release_local_dependents(int resource_idx, int epoll_fd, b
             continue;
         }
 
-        lcs_log_info("releasing dependent resource %s before %s", candidate->name, g_state.cfg.resources[resource_idx].name);
+        if (g_state.resources[i].state != LCS_RES_STOPPING)
+            lcs_log_info("releasing dependent resource %s before %s", candidate->name, g_state.cfg.resources[resource_idx].name);
         resources_release_local_internal((int)i, epoll_fd, allow_hooks);
         if (resource_locally_owned_running((int)i))
             pending = true;
@@ -603,6 +606,12 @@ static int resources_begin_vip_stop(int resource_idx,
     return resources_start_vip_operation(resource_idx, type);
 }
 
+static bool resources_pre_stop_pending(const resource_runtime_t *res)
+{
+    return res->hook.pid > 0 && (res->hook.next_type == LCS_HOOK_PRE_STOP ||
+        (res->hook.type == LCS_HOOK_PRE_STOP && !res->hook.discard_result));
+}
+
 static void resources_release_local_internal(int resource_idx, int epoll_fd, bool allow_hooks)
 {
     resource_runtime_t *res = &g_state.resources[resource_idx];
@@ -618,8 +627,14 @@ static void resources_release_local_internal(int resource_idx, int epoll_fd, boo
         resources_clear_local_lease(res, release_epoch);
         return;
     }
-    if (allow_hooks && res->hook.pid > 0 && res->hook.type == LCS_HOOK_PRE_STOP && !res->hook.discard_result)
+    if (allow_hooks && resources_pre_stop_pending(res))
         return; /* The end of the hook continues. */
+    if (!allow_hooks && res->handoff_pending)
+    {
+        res->handoff_pending = false; /* The lease is lost: stop at once. */
+        (void)peer_queue_simple_resp(epoll_fd, res->handoff_source_node, res->handoff_response_seq,
+                                     LCS_MSG_OWNER_RELEASE_RESP, -1, "owner lost its lease while stopping");
+    }
 
     if (resources_release_local_dependents(resource_idx, epoll_fd, allow_hooks))
         return;
@@ -1090,20 +1105,27 @@ int resources_release_for_handoff(int resource_idx, uint64_t epoch, uint64_t lea
 {
     resource_runtime_t *res = &g_state.resources[resource_idx];
 
-    if (resources_release_local_dependents(resource_idx, epoll_fd, false))
+    if (!res->handoff_pending)
+        res->handoff_pre_stop = res->state == LCS_RES_ACTIVE && *g_state.cfg.resources[resource_idx].pre_stop;
+    bool waiting = resources_release_local_dependents(resource_idx, epoll_fd, true);
+    if (!waiting)
+    {
+        resources_cancel_hook(resource_idx);
+        waiting = res->handoff_pre_stop && resources_start_hook(resource_idx, LCS_HOOK_PRE_STOP, epoch, lease_id) == 0;
+        res->handoff_pre_stop = false;
+    } else if (!res->handoff_pending)
+        lcs_log_info("waiting for dependent resources before handing off %s", g_state.cfg.resources[resource_idx].name);
+    res->handoff_pending = waiting;
+    if (waiting)
     {
         res->state = LCS_RES_STOPPING;
-        res->handoff_pending = true;
         res->handoff_source_node = source_node_idx;
         res->handoff_response_seq = response_seq;
         res->handoff_epoch = epoch;
         res->handoff_lease_id = lease_id;
-        lcs_log_info("waiting for dependent resources before handing off %s",
-                     g_state.cfg.resources[resource_idx].name);
         return 1;
     }
 
-    resources_cancel_hook(resource_idx);
     if (g_state.cfg.resources[resource_idx].type == LCS_RESOURCE_SERVICE)
     {
         if (resources_begin_service_stop(resource_idx, LCS_SERVICE_OP_STOP, epoch, lease_id, true) != 0)
@@ -1139,19 +1161,19 @@ void resources_progress_handoffs(int epoll_fd)
     for (size_t i = 0; i < g_state.cfg.resource_count; i++)
     {
         resource_runtime_t *res = &g_state.resources[i];
-        if (!res->handoff_pending)
+        if (!res->handoff_pending || resources_pre_stop_pending(res))
             continue;
-        if (resources_release_local_dependents((int)i, epoll_fd, false))
-            continue;
-
         int source_node = res->handoff_source_node;
         uint32_t response_seq = res->handoff_response_seq;
         uint64_t epoch = res->handoff_epoch;
         uint64_t lease_id = res->handoff_lease_id;
-        res->handoff_pending = false;
-        int rc = resources_release_for_handoff((int)i, epoch, lease_id,
-                                               source_node, response_seq,
-                                               epoll_fd);
+        bool current = res->owner_node == g_state.self_index && res->owner_instance_id == g_state.instance_id &&
+            res->state == LCS_RES_STOPPING && res->epoch == epoch && res->lease_id == lease_id;
+        if (!current)
+            res->handoff_pending = false;
+        int rc = !current ? -1 : resources_release_for_handoff((int)i, epoch, lease_id,
+                                                               source_node, response_seq,
+                                                               epoll_fd);
         if (rc > 0)
             continue;
         if (rc == 0 &&
@@ -2163,7 +2185,7 @@ void resources_process_hooks(int epoll_fd)
                 lcs_log_warn("failed to start queued %s hook for resource %s",
                              resources_hook_name(next_type),
                              g_state.cfg.resources[i].name);
-            if (res->hook.pid <= 0 && next_type == LCS_HOOK_PRE_STOP)
+            if (res->hook.pid <= 0 && next_type == LCS_HOOK_PRE_STOP && !res->handoff_pending)
                 resources_release_local_internal((int)i, epoll_fd, false);
             continue;
         }
@@ -2202,6 +2224,8 @@ void resources_process_hooks(int epoll_fd)
             {
                 lcs_log_warn("pre-stop hook for resource %s failed; stopping VIP anyway", g_state.cfg.resources[i].name);
             }
+            if (res->handoff_pending)
+                continue; /* resources_progress_handoffs() stops it. */
             resources_release_local_internal((int)i, epoll_fd, false);
             if (res->service.pid > 0 &&
                 (res->service.op == LCS_SERVICE_OP_STOP ||

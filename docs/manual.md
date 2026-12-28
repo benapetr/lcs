@@ -360,7 +360,7 @@ Recovery uses saved applied and retained predecessor definitions with epoch/leas
 ID zero, since ownership is unknown. Retained stop-hook programs must remain
 usable and idempotent while recovery records reference them. A failing or missing hook of an earlier definition is only logged once the resource is confirmed stopped. See [startup cleanup](dynamic-config-application.md#explicit-startup-backend-cleanup).
 
-A hook must exit with status `0` to be considered successful. If `pre_start` fails or times out, activation is aborted and the lease is released. If `pre_stop` fails or times out, the failure is logged but the VIP is still removed. An administrative stop waits for `pre_stop`. Hook execution runs asynchronously in the daemon event loop, so peer communication and lease renewal continue while a hook is running. If quorum is lost or the local lease expires during a hook, `lcsd` skips any remaining stop hooks and removes the VIP immediately.
+A hook must exit with status `0` to be considered successful. If `pre_start` fails or times out, activation is aborted and the lease is released. If `pre_stop` fails or times out, the failure is logged but the VIP is still removed. An administrative stop and a move wait for `pre_stop`. Hook execution runs asynchronously in the daemon event loop, so peer communication and lease renewal continue while a hook is running. If quorum is lost or the local lease expires during a hook, `lcsd` skips any remaining stop hooks and removes the VIP immediately.
 
 ---
 
@@ -689,6 +689,8 @@ When a move is requested, the cluster:
 5. Waits for the current owner to confirm removal, or waits for the old lease to expire if the owner is unreachable.
 6. Grants a new majority lease for the advanced epoch to the target node.
 7. Allows the target node to complete the normal VIP activation safety checks before adding the VIP.
+
+The release includes the `pre_stop` and `post_stop` hooks of the resource and of those which depend on it, so a move takes as long as they do.
 
 The target node activates the VIP only after it holds a current majority lease for the new epoch and the previous owner has either confirmed release or its old lease has expired.
 

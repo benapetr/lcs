@@ -184,7 +184,8 @@ typedef struct
     uint64_t next_cleanup_attempt_ms, last_failure_log_ms;
     bool shutdown_release_required;
     bool shutdown_release_confirmed;
-    bool handoff_pending;
+    bool handoff_pending;            /* Waits for dependent resources or its pre_stop hook. */
+    bool handoff_pre_stop;           /* That hook still has to run. */
     int handoff_source_node;
     uint32_t handoff_response_seq;
     uint64_t handoff_epoch;
