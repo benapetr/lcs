@@ -280,6 +280,8 @@ Configuration uses an INI-style file. New clusters need only `name` and optional
 
 `anti-affinity` prefers VIPs in the group on different full-members. In `strict` mode, lower-priority VIPs remain down when there are not enough online full-members. In `best-effort` mode, LCS prefers separation but may place multiple VIPs on the same node if needed.
 
+Higher-priority members start first. A member which cannot start on any node, because it is broken, stopped, or waits for such a resource, does not hold up the others. Once repaired, it starts when the rules of the group allow it; running members are not stopped for it.
+
 Group placement is enforced during automatic VIP placement and during periodic rebalance. Rebalance is deterministic: only the first online full-member by sorted node name starts automatic group moves, and only one rebalance move runs at a time. Automatic rebalance uses the same controlled move machinery as `lcs resource move`, so the old owner releases first, the cluster records a newer lease epoch, and the target activates only after it obtains a majority lease.
 
 For best-effort anti-affinity, if multiple group VIPs temporarily run on one node because too few full-members were online, LCS moves lower-priority VIPs away when another full-member becomes available. For keep-together, if grouped VIPs end up split across full-members, LCS moves lower-priority VIPs to the active owner of the highest-priority grouped VIP.
@@ -724,6 +726,8 @@ An address or systemd unit can belong to one resource only; commands and imports
 Before activating a VIP, a node must hold a valid majority lease and pass a same-L2 conflict check. `lcsd` sends ARP probes for IPv4 VIPs and Neighbor Discovery probes for IPv6 VIPs to detect whether another host on the segment already owns the address.
 
 Before activating a service resource, a node must hold a valid majority lease and successfully request `StartUnit` for the configured systemd unit over D-Bus. While the node owns the service, LCS periodically checks the unit `ActiveState`. A reloading unit counts as active. In any other state, LCS stops the unit and then releases the resource so the cluster can place it again.
+
+If a resource fails to start on a node, the cluster tries the other nodes, and prefers them for 5 minutes. If it failed on all of them, they take turns, with up to 30 seconds between the attempts of a node. A resource with `depends_on` stays on the node of the resources which it needs. While a node runs 1.1, a resource is retried on the same node only.
 
 If a conflict is detected—even when quorum indicates this node should own the VIP—activation is blocked. The resource enters a conflict state, `lcsd` logs the condition, and the VIP remains inactive until an administrator investigates and resolves the conflict manually.
 

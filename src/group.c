@@ -34,19 +34,62 @@ bool group_node_can_start(int resource_idx, int node)
     return true;
 }
 
-static bool group_node_available(int resource_idx, int node)
+/* Hosts with 1.1 do not share this, and all hosts must choose the same target. */
+static bool group_node_had_trouble(int resource_idx, int node)
 {
-    if (node < 0 || g_state.cfg.nodes[node].role != LCS_NODE_FULL ||
+    return g_state.resource_generation_enabled &&
+        (node == g_state.self_index ? g_state.resources[resource_idx].start_trouble_until_ms != 0 :
+         ((g_state.peers[node].start_trouble_mask >> resource_idx) & 1u) != 0);
+}
+
+/* Reliable: only a host where no start of the resource failed lately. */
+static bool group_node_available(int resource_idx, int node, bool reliable)
+{
+    if (node < 0 || (reliable && group_node_had_trouble(resource_idx, node)) || g_state.cfg.nodes[node].role != LCS_NODE_FULL ||
         (node != g_state.self_index && cluster_node_state((size_t)node) != LCS_NODE_ONLINE && !group_node_recovers_soon(node))) return false;
     return node == g_state.self_index ? !g_state.resources[resource_idx].start_failed :
         !(g_state.peers[node].start_failed_mask & (UINT32_C(1) << resource_idx));
 }
 
-static int group_normal_target(int resource_idx)
+static bool group_node_hosts_member(int resource_idx, int node_idx);
+
+/* The first suitable host. If starts failed on all of them, they take turns: the
+ * epoch, which every attempt changes, is the same on all hosts. */
+static int group_choose_node(int resource_idx, bool reliable, bool unused)
 {
+    int nodes[LCS_MAX_NODES];
+    size_t count = 0;
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
-        if (group_node_available(resource_idx, (int)i)) return (int)i;
-    return -1;
+        if (group_node_available(resource_idx, (int)i, reliable) && (!unused || !group_node_hosts_member(resource_idx, (int)i)))
+            nodes[count++] = (int)i;
+    if (!count)
+        return -1;
+    uint64_t mixed = g_state.resources[resource_idx].epoch * UINT64_C(0x9E3779B97F4A7C15);
+    return nodes[reliable ? 0 : (size_t)(mixed >> 33) % count];
+}
+
+static int group_normal_target(int resource_idx, bool reliable)
+{
+    return group_choose_node(resource_idx, reliable, false);
+}
+
+/* Whether a stopped resource will start by itself soon, on any host. */
+static bool group_resource_may_start(int resource_idx)
+{
+    const lcs_resource_config_t *resource = &g_state.cfg.resources[resource_idx];
+    const resource_runtime_t *res = &g_state.resources[resource_idx];
+    if (res->disabled || resource->configured_disabled || res->state == LCS_RES_CONFLICT || res->state == LCS_RES_STOP_FAILED)
+        return false;
+    int node = -1;
+    for (size_t i = 0; i < resource->depends_on_count; i++)
+    {
+        int dependency = resource->depends_on_idx[i];
+        if (g_state.resources[dependency].state == LCS_RES_ACTIVE)
+            node = g_state.resources[dependency].owner_node;
+        else if (!group_resource_may_start(dependency))
+            return false;
+    }
+    return node >= 0 ? group_node_available(resource_idx, node, true) : group_normal_target(resource_idx, true) >= 0;
 }
 
 static bool group_same(int resource_idx, int other_idx)
@@ -86,15 +129,11 @@ static bool group_has_waiting_higher_priority_resource(int resource_idx)
 
         const lcs_resource_config_t *other_resource = &g_state.cfg.resources[i];
         const resource_runtime_t *other_res = &g_state.resources[i];
-        if (other_res->disabled || other_resource->configured_disabled)
-            continue;
         if (other_resource->priority <= resource->priority)
             continue;
         if (group_resource_depends_on((int)i, resource_idx))
             continue;
-        if (other_res->owner_node >= 0 ||
-            other_res->state == LCS_RES_CONFLICT ||
-            other_res->state == LCS_RES_STOP_FAILED)
+        if (other_res->owner_node >= 0 || !group_resource_may_start((int)i))
             continue;
         return true;
     }
@@ -139,39 +178,29 @@ static bool group_resource_at_unblocked_home(int resource_idx)
            cluster_node_is_online((size_t)resource->home_node_idx);
 }
 
-static int group_first_unused_online_full_member(int resource_idx)
-{
-    for (size_t i = 0; i < g_state.cfg.node_count; i++)
-    {
-        if (!group_node_available(resource_idx, (int)i))
-            continue;
-        if (!group_node_hosts_member(resource_idx, (int)i))
-            return (int)i;
-    }
-    return -1;
-}
-
-static int group_keep_together_target(int resource_idx)
+static int group_keep_together_target(int resource_idx, bool reliable)
 {
     int owner = group_active_owner(resource_idx);
-    if (owner >= 0)
-        return group_node_available(resource_idx, owner) ? owner : -1;
-    return group_normal_target(resource_idx);
+    if (group_node_available(resource_idx, owner, reliable))
+        return owner;
+    if (owner >= 0 && g_state.cfg.groups[g_state.cfg.resources[resource_idx].group_idx].mode == LCS_GROUP_MODE_STRICT)
+        return -1;
+    return group_normal_target(resource_idx, reliable);
 }
 
-static int group_anti_affinity_target(int resource_idx)
+static int group_anti_affinity_target(int resource_idx, bool reliable)
 {
     const lcs_resource_config_t *resource = &g_state.cfg.resources[resource_idx];
     const lcs_group_config_t *group = &g_state.cfg.groups[resource->group_idx];
-    int unused = group_first_unused_online_full_member(resource_idx);
+    int unused = group_choose_node(resource_idx, reliable, true);
     if (unused >= 0)
         return unused;
     if (group->mode == LCS_GROUP_MODE_STRICT)
         return -1;
-    return group_normal_target(resource_idx);
+    return group_normal_target(resource_idx, reliable);
 }
 
-static int group_dependency_target(int resource_idx)
+static int group_dependency_target(int resource_idx, bool reliable)
 {
     const lcs_resource_config_t *resource = &g_state.cfg.resources[resource_idx];
     int target = -1;
@@ -195,26 +224,23 @@ static int group_dependency_target(int resource_idx)
             return -1;
         }
     }
-    return group_node_available(resource_idx, target) ? target : -1;
+    return group_node_available(resource_idx, target, reliable) ? target : -1;
 }
 
-int group_auto_place_target(int resource_idx)
+static int group_target(int resource_idx, bool reliable)
 {
-    if (resource_idx < 0 || (size_t)resource_idx >= g_state.cfg.resource_count)
-        return -1;
-
     const lcs_resource_config_t *resource = &g_state.cfg.resources[resource_idx];
     const resource_runtime_t *res = &g_state.resources[resource_idx];
     if (resource->depends_on_count > 0)
-        return group_dependency_target(resource_idx);
+        return group_dependency_target(resource_idx, reliable);
 
-    if (resource->home_node_idx >= 0 &&
+    if (resource->home_node_idx >= 0 && reliable &&
         !res->home_blocked &&
-        group_node_available(resource_idx, resource->home_node_idx))
+        group_node_available(resource_idx, resource->home_node_idx, true))
         return resource->home_node_idx;
 
     if (resource->group_idx < 0)
-        return group_normal_target(resource_idx);
+        return group_normal_target(resource_idx, reliable);
 
     if (group_has_waiting_higher_priority_resource(resource_idx))
         return -1;
@@ -223,12 +249,20 @@ int group_auto_place_target(int resource_idx)
     switch (group->type)
     {
         case LCS_GROUP_KEEP_TOGETHER:
-            return group_keep_together_target(resource_idx);
+            return group_keep_together_target(resource_idx, reliable);
         case LCS_GROUP_ANTI_AFFINITY:
-            return group_anti_affinity_target(resource_idx);
+            return group_anti_affinity_target(resource_idx, reliable);
         default:
-            return group_normal_target(resource_idx);
+            return group_normal_target(resource_idx, reliable);
     }
+}
+
+int group_auto_place_target(int resource_idx)
+{
+    if (resource_idx < 0 || (size_t)resource_idx >= g_state.cfg.resource_count)
+        return -1;
+    int target = group_target(resource_idx, true);
+    return target >= 0 ? target : group_target(resource_idx, false);
 }
 
 int group_move_anchor_resource(int resource_idx)
