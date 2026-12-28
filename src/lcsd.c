@@ -608,10 +608,23 @@ static void run_daemon_loop(int epoll_fd)
         lcs_log_info("received signal - shutting down");
 }
 
+static void block_stop_signals(int how)
+{
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGTERM); sigaddset(&signals, SIGINT);
+    (void)sigprocmask(how, &signals, NULL);
+}
+
 /* Replace this process by a fresh one, which keeps its PID and terminal. The
  * state directory now describes another role for this host. */
 static int restart_daemon(const daemon_options_t *opts)
 {
+    /* A stop which arrives from here on waits for the new process and ends it. */
+    block_stop_signals(SIG_BLOCK);
+    if (g_stop)
+        return 0;
+    (void)signal(SIGHUP, SIG_IGN);
     char *argv[16]; int argc = 0;
     argv[argc++] = (char *)opts->program; argv[argc++] = "--config"; argv[argc++] = (char *)opts->config_path;
     if (opts->no_syslog) argv[argc++] = "--no-syslog";
@@ -726,6 +739,9 @@ static void close_startup_storage(void)
 
 int main(int argc, char **argv)
 {
+    /* A reload means nothing until the handlers exist, and must not end lcsd. */
+    (void)signal(SIGHUP, SIG_IGN);
+    block_stop_signals(SIG_UNBLOCK);
     daemon_options_t opts;
     daemon_options_init(&opts);
     parse_daemon_args(argc, argv, &opts);
