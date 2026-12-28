@@ -19,6 +19,7 @@
 #define LCS_PROTO_FEATURE_RESOURCE_RELOAD 5
 #define LCS_LOCAL_PROTO_VERSION 1005
 #define LCS_PROTO_FEATURE_RESOURCE_GENERATION 6
+#define LCS_PROTO_FEATURE_MOVE_RESULT 6 /* A move is answered when the resource runs. */
 #define LCS_MAX_FRAME (64u * 1024u)
 
 typedef enum

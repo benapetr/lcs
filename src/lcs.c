@@ -239,6 +239,8 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_OVERTAKEN: return "another change was made first and this one was not made; submit it again with a new request ID";
         case LCS_DIAG_DEPENDENCY_ELSEWHERE: return "a resource it depends on does not run on the target node; move that resource, the others follow";
         case LCS_DIAG_ONE_HOST: return "the cluster has quorum; remove one host at a time";
+        case LCS_DIAG_MOVE_FAILED: return "the move failed";
+        case LCS_DIAG_MOVE_STARTED: return "the resource was moved and is still starting; lcs status shows when it runs";
         default: return "unrecognized server error code; inspect daemon logs";
     }
 }
@@ -309,7 +311,8 @@ void diagnostic_print(FILE *out, const lcs_diagnostic_t *d)
     bool host = (d->code >= LCS_DIAG_HOST_EXISTS && d->code <= LCS_DIAG_ONE_HOST) || (d->code == LCS_DIAG_UNKNOWN_NODE && !*d->field);
     if (*d->subject) { fprintf(out, host ? " [host: " : " [resource/group: "); diagnostic_data(out, d->subject); fputc(']', out); }
     if (*d->field) { fprintf(out, " [field: "); diagnostic_data(out, d->field); fputc(']', out); }
-    if (*d->value) { fprintf(out, " [value: "); diagnostic_data(out, d->value); fputc(']', out); }
+    if (*d->value && d->code == LCS_DIAG_MOVE_FAILED) { fprintf(out, ": "); diagnostic_data(out, d->value); }
+    else if (*d->value) { fprintf(out, " [value: "); diagnostic_data(out, d->value); fputc(']', out); }
     if (d->line) fprintf(out, " [line: %u]", d->line);
     fprintf(out, "\n");
     const char *example = diagnostic_example(d);

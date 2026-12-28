@@ -47,5 +47,7 @@ void resources_process_service_operations(int epoll_fd);
 void resources_progress_handoffs(int epoll_fd);
 uint32_t resources_service_operation_timeout_ms(void);
 uint32_t resources_handoff_operation_timeout_ms(int resource_idx);
+/* How long a move waits for the resource to start. */
+uint32_t resources_start_timeout_ms(int resource_idx);
 
 #endif

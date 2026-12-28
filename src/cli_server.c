@@ -245,7 +245,12 @@ void cli_server_complete_move(int epoll_fd, int slot_idx, uint64_t cli_server_id
     cli_server_runtime_t *client = &g_state.cli_servers[slot_idx];
     if (!client->active || client->id != cli_server_id)
         return;
-    cli_server_queue_simple_response(epoll_fd, slot_idx, LCS_MSG_MOVE_RESP, seq, status, code, message);
+    unsigned char payload[6u + LCS_DIAGNOSTIC_SIZE];
+    size_t len = 0;
+    lcs_diagnostic_t diagnostic;
+    lcs_diagnostic_set(&diagnostic, code, NULL, NULL, code == LCS_DIAG_MOVE_FAILED ? message : NULL);
+    if (lcs_cli_result_encode(payload, sizeof(payload), &len, status, &diagnostic) == 0)
+        cli_server_queue_frame(epoll_fd, slot_idx, LCS_MSG_MOVE_RESP, seq, payload, (uint32_t)len);
     client->close_after_flush = true;
 }
 

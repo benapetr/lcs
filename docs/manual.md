@@ -690,6 +690,8 @@ When a move is requested, the cluster:
 
 The target node activates the VIP only after it holds a current majority lease for the new epoch and the previous owner has either confirmed release or its old lease has expired.
 
+The command answers when the resource runs on the target, or with the reason why it does not. After a failed start, the resource starts on another node as usual. If the start takes longer than about 100 seconds, or a configuration change interrupts the waiting, the command reports that the resource was moved and is still starting, and exits with 0. It also does so while the target node runs 1.1.
+
 ---
 
 # Starting and Stopping a Resource

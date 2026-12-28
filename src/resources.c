@@ -190,6 +190,15 @@ uint32_t resources_handoff_operation_timeout_ms(int resource_idx)
     return timeout > UINT32_MAX ? UINT32_MAX : (uint32_t)timeout;
 }
 
+uint32_t resources_start_timeout_ms(int resource_idx)
+{
+    const lcs_resource_config_t *resource = &g_state.cfg.resources[resource_idx];
+    uint64_t timeout = resource->type == LCS_RESOURCE_SERVICE ? LCS_SERVICE_STOP_ALLOWANCE_MS :
+        resources_vip_probe_timeout_ms() + resources_vip_operation_timeout_ms();
+    if (*resource->pre_start) timeout += g_state.cfg.hook_timeout_ms;
+    return timeout > UINT32_MAX ? UINT32_MAX : (uint32_t)timeout;
+}
+
 static void resources_clear_service_operation(resource_runtime_t *res)
 {
     res->service.pid = 0;
@@ -548,6 +557,7 @@ static int resources_complete_local_activation(int resource_idx, uint64_t epoch,
             peer_broadcast_state_sync(epoll_fd);
             return 0;
         }
+        res->start_error = "systemd could not be asked to start the unit";
         lcs_log_warn("auto-place failed service %s: failed to start asynchronous systemd operation", resource->name);
         lease_release_majority(resource_idx, g_state.self_index, epoch, lease_id, epoll_fd);
         resources_clear_local_lease(res, epoch);
@@ -558,6 +568,7 @@ static int resources_complete_local_activation(int resource_idx, uint64_t epoch,
     {
         if (resources_start_vip_probe(resource_idx, epoch, lease_id, epoll_fd) == 0)
             return 0;
+        res->start_error = "the address could not be checked for conflicts";
         lcs_log_warn("auto-place failed VIP %s: failed to start asynchronous conflict probe", resource->name);
         lease_release_majority(resource_idx, g_state.self_index, epoch, lease_id, epoll_fd);
         resources_clear_local_lease(res, epoch);
@@ -997,8 +1008,10 @@ int resources_activate_acquired_local(int resource_idx, uint64_t epoch, uint64_t
 {
     resource_runtime_t *res = &g_state.resources[resource_idx];
     uint64_t now = lcs_now_ms();
+    res->start_error = NULL;
     if (resource_config_is_fenced(resource_idx) || !resource_dependencies_active_locally(resource_idx))
     {
+        res->start_error = "a resource it depends on is not active, or it is being changed";
         lcs_log_warn("auto-place failed %s %s: configuration fence or inactive dependencies", resource_kind(&g_state.cfg.resources[resource_idx]), g_state.cfg.resources[resource_idx].name);
         lease_release_majority(resource_idx, g_state.self_index, epoch, lease_id, epoll_fd);
         resources_clear_local_lease(res, epoch);
@@ -1013,6 +1026,7 @@ int resources_activate_acquired_local(int resource_idx, uint64_t epoch, uint64_t
             peer_broadcast_state_sync(epoll_fd);
             return 0;
         }
+        res->start_error = "the pre_start hook could not be started";
         lcs_log_warn("auto-place failed resource %s: failed to start pre-start hook", g_state.cfg.resources[resource_idx].name);
         lease_release_majority(resource_idx, g_state.self_index, epoch, lease_id, epoll_fd);
         resources_clear_local_lease(res, epoch);
@@ -1169,7 +1183,6 @@ void resources_drop_local(int resource_idx, int epoll_fd)
 
 void resources_begin_graceful_shutdown(int epoll_fd)
 {
-    move_cancel_all(epoll_fd, "daemon is shutting down");
     for (size_t i = 0; i < g_state.cfg.resource_count; i++)
     {
         resource_runtime_t *res = &g_state.resources[i];
@@ -1179,6 +1192,7 @@ void resources_begin_graceful_shutdown(int epoll_fd)
             res->shutdown_release_confirmed = false;
         }
     }
+    move_cancel_all(epoll_fd, "daemon is shutting down");
     resources_progress_graceful_shutdown(epoll_fd);
 }
 
@@ -1344,6 +1358,7 @@ void resources_process_vip_operations(int epoll_fd)
         {
             if (res->owner_node == g_state.self_index && res->owner_instance_id == g_state.instance_id && res->epoch == epoch && res->lease_id == lease_id)
             {
+                res->start_error = "the lease was lost";
                 lcs_log_warn("discarding VIP probe result for %s because its activation lease is no longer valid", g_state.cfg.resources[i].name);
                 lease_release_majority((int)i, g_state.self_index, epoch, lease_id, epoll_fd);
                 resources_clear_local_lease(res, epoch);
@@ -1360,6 +1375,7 @@ void resources_process_vip_operations(int epoll_fd)
         }
         if (result < 0)
         {
+            res->start_error = "the address could not be checked for conflicts";
             lcs_log_warn("auto-place failed VIP %s: conflict probe failed", g_state.cfg.resources[i].name);
             lease_release_majority((int)i, g_state.self_index, epoch, lease_id, epoll_fd);
             resources_clear_local_lease(res, epoch);
@@ -1371,6 +1387,7 @@ void resources_process_vip_operations(int epoll_fd)
         res->vip.lease_id = lease_id;
         if (resources_start_vip_operation((int)i, LCS_VIP_OP_ADD) != 0)
         {
+            res->start_error = "the address could not be added";
             lcs_log_warn("auto-place failed VIP %s: failed to start asynchronous address add", g_state.cfg.resources[i].name);
             lease_release_majority((int)i, g_state.self_index, epoch, lease_id, epoll_fd);
             resources_clear_local_lease(res, epoch);
@@ -1484,6 +1501,7 @@ void resources_process_vip_operations(int epoll_fd)
                 continue;
             }
             res->activation_result = result ? result : LCS_BACKEND_RETRY;
+            res->start_error = result ? "the address could not be added" : "the lease was lost";
             lcs_log_warn("VIP %s add was not confirmed under a current lease; removing it before releasing ownership",
                          g_state.cfg.resources[i].name);
             if (resources_begin_vip_stop((int)i,
@@ -1691,6 +1709,7 @@ void resources_process_service_operations(int epoll_fd)
             else
             {
                 res->activation_result = result ? result : LCS_BACKEND_RETRY;
+                res->start_error = result ? "systemd did not start the unit" : "the lease was lost";
                 resources_start_activation_rollback((int)i, epoch, lease_id, epoll_fd);
             }
             continue;
@@ -2085,6 +2104,7 @@ void resources_process_hooks(int epoll_fd)
                              still_current ? "true" : "false");
                 if (still_current)
                 {
+                    res->start_error = "the pre_start hook failed";
                     lease_release_majority((int)i, g_state.self_index, hook_epoch, hook_lease_id, epoll_fd);
                     resources_clear_local_lease(res, hook_epoch);
                     resources_activation_failed((int)i, rc > 0 && WIFEXITED(status) && WEXITSTATUS(status) != 75 ?

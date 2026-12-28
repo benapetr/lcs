@@ -269,7 +269,9 @@ int lease_apply_commit(const void *payload, size_t len, int source_node_idx, int
     res->lease_id = lease_id;
     res->owner_node = owner_node;
     res->owner_instance_id = sender_instance_id;
-    res->state = LCS_RES_ACTIVE;
+    /* A renewal says nothing about the state; the owner sends that itself. */
+    if (!same_lease || (res->state != LCS_RES_STARTING && res->state != LCS_RES_STOPPING))
+        res->state = LCS_RES_ACTIVE;
     res->lease_deadline_ms = lcs_now_ms() + remaining_ms;
     res->renew_after_ms = 0;
     res->conflict_reason[0] = '\0';

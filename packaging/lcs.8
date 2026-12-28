@@ -366,6 +366,7 @@ For keep-together groups, moving a lower-priority member may be redirected to
 the highest-priority group member so the whole group moves consistently.
 Moving a VIP away from its configured home node blocks automatic return until
 a later manual move back to that home node succeeds.
+The command waits until the resource runs there, and otherwise reports why it does not.
 .TP
 .BI resource " start RESOURCE"
 Clear an administrative stop and allow normal placement to start

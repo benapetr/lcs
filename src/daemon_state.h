@@ -178,6 +178,7 @@ typedef struct
     bool start_failed;
     uint64_t start_trouble_until_ms; /* A start failed here lately; running elsewhere is better. */
     int activation_result, cleanup_result;
+    const char *start_error;         /* Why the last start here failed. */
     unsigned activation_attempts, cleanup_attempts;
     uint64_t next_cleanup_attempt_ms, last_failure_log_ms;
     bool shutdown_release_required;
@@ -330,6 +331,7 @@ typedef enum
     LCS_MOVE_PHASE_WAIT_OLD_LEASE_EXPIRY,
     LCS_MOVE_PHASE_WAIT_LEASE,
     LCS_MOVE_PHASE_RELEASE_FAILED_LEASE,
+    LCS_MOVE_PHASE_WAIT_ACTIVE,
 } move_phase_t;
 
 struct move_runtime;
@@ -374,7 +376,9 @@ typedef struct move_runtime
     unsigned char rpc_resp[LCS_MAX_NODES][LCS_MOVE_RESP_PAYLOAD_SIZE];
     uint32_t rpc_resp_len[LCS_MAX_NODES];
     move_rpc_context_t rpc_ctx[LCS_MAX_NODES];
-    int32_t final_status;
+    bool manual;                     /* Requested by a user here, who may be gone. */
+    bool home_noted, home_before;
+    uint16_t final_code;
     char final_message[128];
 } move_runtime_t;
 
