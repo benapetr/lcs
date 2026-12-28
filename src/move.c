@@ -339,11 +339,48 @@ static void move_start_failed_release(int epoll_fd, move_runtime_t *move)
         move->phase = LCS_MOVE_PHASE_RELEASE_FAILED_LEASE;
 }
 
+/* Wait for the activation which holds the resource's current lease. */
+static void move_wait_active(int epoll_fd, move_runtime_t *move)
+{
+    if (move->origin == LCS_MOVE_ORIGIN_PEER &&
+        g_state.peers[move->source_node_idx].protocol_version < LCS_PROTO_FEATURE_MOVE_RESULT)
+    {
+        move_settle(move, "target node move request failed"); /* It does not wait long enough. */
+        move_complete(epoll_fd, move);
+        return;
+    }
+    move->phase = LCS_MOVE_PHASE_WAIT_ACTIVE;
+    move->deadline_ms = lcs_now_ms() + resources_start_timeout_ms(move->resource_idx);
+    if (move->origin == LCS_MOVE_ORIGIN_CLI_SERVER)
+        g_state.cli_servers[move->cli_server_slot].deadline_ms = move->deadline_ms + 1000u;
+}
+
+/* Automatic placement may have started it here already. */
+static bool move_join_activation(int epoll_fd, move_runtime_t *move)
+{
+    const resource_runtime_t *res = &g_state.resources[move->resource_idx];
+    if (res->owner_node != g_state.self_index || res->owner_instance_id != g_state.instance_id ||
+        (res->state != LCS_RES_STARTING && res->state != LCS_RES_ACTIVE))
+        return false;
+    move->epoch = res->epoch;
+    move->lease_id = res->lease_id;
+    move_wait_active(epoll_fd, move);
+    return true;
+}
+
 static void move_start_lease_acquire(int epoll_fd, move_runtime_t *move)
 {
     unsigned char req[LCS_MAX_FRAME];
     size_t req_len = 0;
     resource_runtime_t *res = &g_state.resources[move->resource_idx];
+    if (lease_operation_active(move->resource_idx))
+    {
+        move->phase = LCS_MOVE_PHASE_WAIT_OLD_LEASE_EXPIRY;
+        move->wait_until_ms = lcs_now_ms(); /* Again as soon as it ended. */
+        return;
+    }
+    if (move_join_activation(epoll_fd, move))
+        return;
     if (!cluster_local_voting_ready())
     {
         move_set_result(move, LCS_DIAG_HOST_NOT_READY, "target node is still recovering and cannot vote");
@@ -406,22 +443,6 @@ static void move_start_lease_acquire(int epoll_fd, move_runtime_t *move)
     move->phase = LCS_MOVE_PHASE_WAIT_LEASE;
 }
 
-/* Wait for the activation which holds the resource's current lease. */
-static void move_wait_active(int epoll_fd, move_runtime_t *move)
-{
-    if (move->origin == LCS_MOVE_ORIGIN_PEER &&
-        g_state.peers[move->source_node_idx].protocol_version < LCS_PROTO_FEATURE_MOVE_RESULT)
-    {
-        move_settle(move, "target node move request failed"); /* It does not wait long enough. */
-        move_complete(epoll_fd, move);
-        return;
-    }
-    move->phase = LCS_MOVE_PHASE_WAIT_ACTIVE;
-    move->deadline_ms = lcs_now_ms() + resources_start_timeout_ms(move->resource_idx);
-    if (move->origin == LCS_MOVE_ORIGIN_CLI_SERVER)
-        g_state.cli_servers[move->cli_server_slot].deadline_ms = move->deadline_ms + 1000u;
-}
-
 static void move_set_start_failed(move_runtime_t *move)
 {
     const resource_runtime_t *res = &g_state.resources[move->resource_idx];
@@ -466,24 +487,13 @@ static void move_finish_activation(int epoll_fd, move_runtime_t *move)
 static void move_start_target(int epoll_fd, move_runtime_t *move)
 {
     resource_runtime_t *res = &g_state.resources[move->resource_idx];
-    if (res->owner_node == g_state.self_index && res->owner_instance_id == g_state.instance_id)
+    if (move_join_activation(epoll_fd, move))
+        return;
+    if (res->owner_node == g_state.self_index && res->owner_instance_id == g_state.instance_id && res->state == LCS_RES_STOPPING)
     {
-        if (res->state == LCS_RES_STARTING)
-        {
-            move->epoch = res->epoch;
-            move->lease_id = res->lease_id;
-            move_wait_active(epoll_fd, move);
-            return;
-        }
-        if (res->state == LCS_RES_ACTIVE || res->state == LCS_RES_STOPPING)
-        {
-            if (res->state == LCS_RES_ACTIVE)
-                move_set_result(move, LCS_DIAG_MOVE_COMPLETED, "already active on target");
-            else
-                move_set_failed(move, "the resource is still stopping on the target node");
-            move_complete(epoll_fd, move);
-            return;
-        }
+        move_set_failed(move, "the resource is still stopping on the target node");
+        move_complete(epoll_fd, move);
+        return;
     }
     /* Check before the owner stops it. */
     if (!cluster_local_voting_ready() || !resource_dependencies_active_locally(move->resource_idx))
@@ -570,6 +580,14 @@ bool move_any_active(void)
         if (g_state.moves[i].active)
             return true;
     }
+    return false;
+}
+
+bool move_brings_here(int resource_idx)
+{
+    for (size_t i = 0; i < LCS_MOVE_OP_MAX; i++)
+        if (g_state.moves[i].active && g_state.moves[i].resource_idx == resource_idx && g_state.moves[i].target_idx == g_state.self_index)
+            return true;
     return false;
 }
 

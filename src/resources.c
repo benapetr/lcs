@@ -1866,6 +1866,8 @@ void resources_auto_place(int epoll_fd)
                            (unsigned long long)res->epoch);
             continue;
         }
+        if (move_brings_here((int)i))
+            continue;
         if (lease_operation_active((int)i))
         {
             lcs_log_debug4("auto-place skip resource %s: lease operation already pending", g_state.cfg.resources[i].name);

@@ -15,6 +15,8 @@ int move_start_peer_request(int epoll_fd, int source_node_idx, uint32_t peer_seq
 int move_start_internal(int epoll_fd, int resource_idx, int target_idx, const char *reason);
 bool move_any_active(void);
 bool move_active_for_resource(int resource_idx);
+/* Whether a move is about to start the resource on this host. */
+bool move_brings_here(int resource_idx);
 void move_process(int epoll_fd);
 void move_cancel_cli_server(int cli_server_slot, uint64_t cli_server_id);
 void move_cancel_all(int epoll_fd, const char *reason);
