@@ -248,6 +248,7 @@ typedef struct
     uint32_t start_failed_mask;
     uint32_t start_trouble_mask;
     uint64_t recovering_since_ms;
+    bool was_ready; /* Voted since it came online. */
     uint64_t connect_deadline_ms;
     uint32_t hello_seq;
     uint32_t backoff_ms;

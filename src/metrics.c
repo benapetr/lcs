@@ -65,9 +65,9 @@ void lcs_metrics_handle_client(int fd)
 
     metrics_append(body, cap, &len, "# HELP lcs_cluster_quorum Whether this node currently sees cluster quorum.\n");
     metrics_append(body, cap, &len, "# TYPE lcs_cluster_quorum gauge\n");
-    metrics_append(body, cap, &len, "lcs_cluster_quorum{cluster=\"%s\"} %u\n", cluster, cluster_has_quorum() ? 1u : 0u);
+    metrics_append(body, cap, &len, "lcs_cluster_quorum{cluster=\"%s\"} %u\n", cluster, cluster_reported_quorum() ? 1u : 0u);
     metrics_append(body, cap, &len, "# TYPE lcs_cluster_votes_seen gauge\n");
-    metrics_append(body, cap, &len, "lcs_cluster_votes_seen{cluster=\"%s\"} %u\n", cluster, g_state.votes_seen);
+    metrics_append(body, cap, &len, "lcs_cluster_votes_seen{cluster=\"%s\"} %u\n", cluster, cluster_reported_votes());
     metrics_append(body, cap, &len, "# TYPE lcs_cluster_votes_needed gauge\n");
     metrics_append(body, cap, &len, "lcs_cluster_votes_needed{cluster=\"%s\"} %u\n", cluster, g_state.quorum_needed);
     uint64_t membership_seconds = g_state.membership_since_ms && now >= g_state.membership_since_ms ?
@@ -91,7 +91,7 @@ void lcs_metrics_handle_client(int fd)
         metrics_append(body, cap, &len,
                        "lcs_node_voting_ready{cluster=\"%s\",node=\"%s\",role=\"%s\"} %u\n",
                        cluster, g_state.cfg.nodes[i].name, role,
-                       cluster_node_state(i) == LCS_NODE_ONLINE ? 1u : 0u);
+                       cluster_reported_node_state(i) == LCS_NODE_ONLINE ? 1u : 0u);
     }
 
     metrics_append(body, cap, &len, "# TYPE lcs_resource_state gauge\n");

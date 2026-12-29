@@ -13,6 +13,11 @@ lcs_node_state_t cluster_node_state(size_t node_idx);
 int         cluster_first_online_full_member(void);
 const char *cluster_node_name_or_none(int node_idx);
 int         cluster_has_quorum(void);
+/* For status, monitoring and metrics. Every configuration change takes the votes
+ * of connected hosts away for a moment, in which their resources keep running. */
+lcs_node_state_t cluster_reported_node_state(size_t node_idx);
+uint32_t    cluster_reported_votes(void);
+bool        cluster_reported_quorum(void);
 bool        cluster_local_voting_ready(void);
 void        cluster_update_recovery_state(void);
 void        cluster_recompute_votes(void);

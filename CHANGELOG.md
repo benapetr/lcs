@@ -23,6 +23,7 @@
 - Without `bind`, `lcsd` accepts IPv6 connections as well as IPv4. IPv6 sources must be listed in `allow_from`, as before.
 - After a crash, leftover addresses and services are removed at once. Previously `lcsd` first waited for DNS, and ended when a name could not be resolved. Names of other hosts are now resolved in the background, until it succeeds.
 - A SIGHUP while `lcsd` starts no longer ends it.
+- `lcs status`, `lcs nrpe` and the metrics no longer report hosts as recovering, or a lost quorum, for a moment during every configuration change.
 - After a crash of `lcsd`, an unfinished lookup of host names no longer occupies its port. The packaged unit was not affected.
 - IPv6 VIPs can be used as soon as they are active. Before, services could not bind to them for another 1-2 seconds.
 - `lcsd` can no longer hang on SIGTERM when nothing reads its log. Services also work with syslog enabled.

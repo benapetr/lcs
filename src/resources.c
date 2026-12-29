@@ -2059,6 +2059,10 @@ void resources_maintain_owned_leases(int epoll_fd)
         return;
     if (!cluster_has_quorum())
     {
+        /* Full members may switch to new definitions before a host which only
+         * votes. It runs nothing, and follows them; what it knows remains true. */
+        if (g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_FULL && cluster_reported_quorum())
+            return;
         if (g_state.had_quorum && !g_state.no_quorum_state_cleared)
             resources_clear_volatile_state_after_quorum_loss(epoll_fd);
         else if (g_state.had_quorum)

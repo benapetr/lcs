@@ -171,8 +171,8 @@ static void cli_server_queue_status(int epoll_fd, int slot_idx, uint32_t seq)
                                  (uint16_t)g_state.cfg.resource_count,
                                  host_position(g_state.self_index),
                                  (uint16_t)g_state.quorum_needed,
-                                 (uint16_t)g_state.votes_seen,
-                                 cluster_has_quorum() ? 1 : 0,
+                                 (uint16_t)cluster_reported_votes(),
+                                 cluster_reported_quorum() ? 1 : 0,
                                  membership_seconds,
                                  g_state.effective_protocol_version) != 0)
     {
@@ -184,7 +184,7 @@ static void cli_server_queue_status(int epoll_fd, int slot_idx, uint32_t seq)
         if (!lcs_config_host_present(&g_state.cfg, i)) continue;
         if (lcs_encode_status_node(&w, host_position((int)i),
                                    (uint16_t)g_state.cfg.nodes[i].role,
-                                   (uint8_t)cluster_node_state(i),
+                                   (uint8_t)cluster_reported_node_state(i),
                                    i == (size_t)g_state.self_index ? 1 : 0,
                                    g_state.cfg.nodes[i].name) != 0)
         {

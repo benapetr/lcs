@@ -64,6 +64,31 @@ bool cluster_local_voting_ready(void)
         (!g_state.resource_generation_enabled || g_state.resource_generation_admitted);
 }
 
+lcs_node_state_t cluster_reported_node_state(size_t node_idx)
+{
+    lcs_node_state_t state = cluster_node_state(node_idx);
+    if (state != LCS_NODE_RECOVERING || !g_state.peers[node_idx].was_ready)
+        return state;
+    /* After a lease without votes, resources are affected. */
+    uint64_t since = g_state.peers[node_idx].recovering_since_ms;
+    return !since || lcs_now_ms() - since < g_state.cfg.lease_ms ? LCS_NODE_ONLINE : state;
+}
+
+uint32_t cluster_reported_votes(void)
+{
+    uint32_t votes = 0;
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+        if (lcs_config_host_votes(&g_state.cfg, i) && cluster_reported_node_state(i) == LCS_NODE_ONLINE)
+            votes++;
+    return votes;
+}
+
+bool cluster_reported_quorum(void)
+{
+    return cluster_has_quorum() || (cluster_reported_node_state((size_t)g_state.self_index) == LCS_NODE_ONLINE &&
+        cluster_reported_votes() >= g_state.quorum_needed);
+}
+
 void cluster_update_recovery_state(void)
 {
     if (g_state.config_application_remapping || (g_state.resource_generation_enabled && !g_state.resource_generation_admitted) ||
@@ -117,6 +142,8 @@ void cluster_recompute_votes(void)
                 lcs_log_info("peer %s offline", g_state.cfg.nodes[i].name);
             g_state.peers[i].online = false;
         }
+        /* The conversion of an upgraded cluster really stops its resources. */
+        g_state.peers[i].was_ready = g_state.resource_generation_enabled && (voting_ready || (online && g_state.peers[i].was_ready));
         if (!online || voting_ready)
             g_state.peers[i].recovering_since_ms = 0;
         else if (!g_state.peers[i].recovering_since_ms)
