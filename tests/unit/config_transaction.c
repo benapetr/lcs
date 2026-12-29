@@ -1239,6 +1239,50 @@ static void await_sync(size_t node, uint64_t now)
     assert(!"checkpoint synchronization timed out");
 }
 
+/* The beginning of a document which its sender, member from, gave up. */
+static void leave_unfinished(size_t from, size_t to, const lcs_config_value_t *value)
+{
+    lcs_config_transfer_metadata_t metadata = { .kind = LCS_CONFIG_TRANSFER_ACCEPT, .id = 77, .revision = value->revision,
+        .ballot = (1u << 5) | (unsigned)from, .length = (uint32_t)value->length };
+    strcpy(metadata.membership, nodes[to].runtime.activation.membership);
+    strcpy(metadata.parent_digest, nodes[to].runtime.agreement.committed.digest);
+    strcpy(metadata.value_digest, value->digest); strcpy(metadata.request_id, value->request_id);
+    unsigned char body[512], payload[550]; size_t count, length;
+    assert(!lcs_config_transfer_encode_begin(&metadata, body, sizeof(body), &count));
+    assert(!lcs_config_tx_wrap(100 + from, 100 + to, body, count, payload, sizeof(payload), &length));
+    assert(!lcs_config_transactions_receive(&nodes[to].transactions, from, 100 + from, LCS_MSG_CONFIG_TX_BEGIN, payload, length, 1000));
+    assert(nodes[to].transactions.peers[from].incoming.document);
+}
+
+static void test_unfinished_document_blocks_nothing(void)
+{
+    /* Catching up from the same member. */
+    setup(); network_errors = 0;
+    lcs_config_value_t value = candidate("activation");
+    seed_decision(&nodes[1], &value);
+    leave_unfinished(1, 0, &value);
+    forbid_io = true;
+    assert(!lcs_config_transactions_sync(&nodes[0].transactions, 1, 101, 1, 1000));
+    await_sync(0, 1000);
+    assert(!network_errors && lcs_config_value_equal(&nodes[0].runtime.agreement.committed, &value));
+    lcs_config_value_clear(&value); cleanup();
+
+    /* Its answer to a proposal, which contains another document. */
+    setup(); network_errors = 0;
+    uint64_t instances[LCS_MAX_NODES] = {100, 101, 0}, now = 1000;
+    lcs_config_value_t accepted = candidate("accepted-before"); value = candidate("another");
+    assert(!lcs_config_agreement_accept(&nodes[1].runtime.agreement, nodes[1].runtime.agreement.committed.digest,
+        (1u << 5) | 1, &accepted, error, sizeof(error)));
+    lcs_config_transactions_observe(&nodes[0].transactions, 1, 101);
+    leave_unfinished(1, 0, &accepted);
+    forbid_io = true;
+    nodes[0].transactions.proposer.observed_ballot = 5u << 5;
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 5, &value, now));
+    assert(until_proposer(LCS_CONFIG_PROPOSER_COMPLETE, &now, 1500)); network_finish(now);
+    assert(!network_errors && lcs_config_value_equal(&nodes[1].runtime.agreement.committed, &accepted));
+    lcs_config_value_clear(&value); lcs_config_value_clear(&accepted); cleanup();
+}
+
 static void test_checkpoint_sync(void)
 {
     setup();
@@ -1437,6 +1481,7 @@ int main(void)
     test_learned_observation_replaces_history();
     test_proposer_observation_failure_retains_decision();
     test_checkpoint_sync();
+    test_unfinished_document_blocks_nothing();
     test_codecs_and_session_admission();
     test_majority_and_recovery();
     test_disconnect_and_uncertain_write();

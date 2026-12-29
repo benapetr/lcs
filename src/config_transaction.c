@@ -325,7 +325,9 @@ int lcs_config_transactions_receive(lcs_config_transactions_t *transactions, siz
         memcpy(control.membership, metadata.membership, sizeof(control.membership));
         memcpy(control.parent, metadata.parent_digest, sizeof(control.parent));
         memcpy(control.value, metadata.value_digest, sizeof(control.value));
-        if (transactions->active || peer->stage || transactions->proposer.peers[node].incoming.document ||
+        /* Documents arrive one after the other, so the sender gave up an unfinished one. */
+        lcs_config_transfer_clear(&transactions->proposer.peers[node].incoming);
+        if (transactions->active || peer->stage ||
             (transactions->coordinator && transactions->coordinator->storage.pid > 0))
         {
             response(transactions, node, &control, metadata.kind == LCS_CONFIG_TRANSFER_ACCEPT ?
@@ -356,7 +358,6 @@ int lcs_config_transactions_receive(lcs_config_transactions_t *transactions, siz
             response(transactions, node, &control, LCS_CONFIG_TX_LEARNED, LCS_CONFIG_TX_REJECTED, now_ms);
             return 0;
         }
-        /* Documents arrive one after the other, so the sender gave up an unfinished one. */
         if (peer->incoming.metadata.id != metadata.id || peer->incoming.metadata.kind != metadata.kind)
             lcs_config_transfer_clear(&peer->incoming);
         return lcs_config_transfer_begin(&peer->incoming, &metadata, runtime->activation.membership, now_ms) < 0 ? -1 : 0;
@@ -689,8 +690,9 @@ static int proposer_transfer(lcs_config_transactions_t *transactions, size_t nod
         if (!control->accepted_ballot || metadata.accepted_ballot != control->accepted_ballot ||
             metadata.ballot != control->ballot || metadata.revision != control->revision || metadata.voters ||
             strcmp(metadata.value_digest, control->value) || strcmp(metadata.parent_digest, control->parent) ||
-            strcmp(metadata.membership, control->membership) || transactions->peers[node].incoming.document)
+            strcmp(metadata.membership, control->membership))
             return -1;
+        lcs_config_transfer_clear(&transactions->peers[node].incoming); /* Given up by the sender. */
         return lcs_config_transfer_begin(&peer->incoming, &metadata, control->membership, now_ms) < 0 ? -1 : 1;
     }
     lcs_buf_reader_t reader;
@@ -1002,8 +1004,7 @@ int lcs_config_transactions_sync(lcs_config_transactions_t *transactions, size_t
         now_ms > UINT64_MAX - LCS_CONFIG_TRANSFER_TIMEOUT_MS || !sync_ready(transactions) ||
         sync_active(transactions) || proposing(&transactions->proposer) || transactions->active ||
         node >= transactions->coordinator->runtime->base->node_count ||
-        (int)node == lcs_config_self_index(transactions->coordinator->runtime->base) ||
-        transactions->peers[node].incoming.document || transactions->proposer.peers[node].incoming.document)
+        (int)node == lcs_config_self_index(transactions->coordinator->runtime->base))
         return -1;
     lcs_config_sync_t *sync = &transactions->sync;
     const lcs_config_agreement_t *agreement = &transactions->coordinator->runtime->agreement;
