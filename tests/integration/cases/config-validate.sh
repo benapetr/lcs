@@ -21,6 +21,7 @@ base = {'schema_version': 1, 'revision': 0, 'cluster': 'integration',
 good = root/'resources.json'; good.write_text(json.dumps(base))
 dynamic = copy.deepcopy(base); dynamic['schema_version'] = 2; dynamic['revision'] = 7
 dynamic['cluster_uuid'] = '3f2b8c1e-5d47-4a90-9c6e-0b1d2e3f4a5b'
+dynamic['timing'] = {'lease_ms': 5000, 'renew_ms': 1000, 'peer_timeout_ms': 5000}
 dynamic['hosts'] = {f'node{i}': {'id': i, 'slot': i - 1, 'role': 'full-member', 'port': 3322} for i in (1, 2, 3)}
 dynamic['next_host_id'] = 4
 for resource in dynamic['resources'].values(): resource['birth_revision'] = 3
@@ -51,6 +52,9 @@ candidate = copy.deepcopy(base); candidate['resources']['public']['depends_on'] 
 candidate = copy.deepcopy(base); candidate['groups'] = {}; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(dynamic); candidate['resources']['app']['birth_revision'] = 8; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(dynamic); del candidate['cluster_uuid']; invalid.append(json.dumps(candidate).encode())
+candidate = copy.deepcopy(dynamic); del candidate['timing']['renew_ms']; invalid.append(json.dumps(candidate).encode())
+candidate = copy.deepcopy(dynamic); candidate['timing']['renew_ms'] = 5000; invalid.append(json.dumps(candidate).encode())
+candidate = copy.deepcopy(base); candidate['timing'] = dynamic['timing']; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(dynamic); candidate['cluster_uuid'] = candidate['cluster_uuid'].upper(); invalid.append(json.dumps(candidate).encode())
 for change in ({'id': 2}, {'id': 4}, {'id': 0}, {'slot': 1}, {'slot': 32}, {'port': 0}, {'role': 'observer'}, {'joining': False}, {'pair_key': 'x'}, {'extra': 1}):
     candidate = copy.deepcopy(dynamic); candidate['hosts']['node1'].update(change); invalid.append(json.dumps(candidate).encode())

@@ -423,9 +423,10 @@ field. Import keeps the receiving cluster's UUID and ignores the source document
 Nodes still on INI authority, including every wire-5 release, have no UUID and are
 identified by cluster name and node list as before.
 
-Two more required fields describe the hosts:
+More required fields describe the lease timing and the hosts:
 
 ```json
+"timing": {"lease_ms": 5000, "renew_ms": 1000, "peer_timeout_ms": 5000},
 "hosts": {
   "server1": {"id": 1, "slot": 0, "role": "full-member", "port": 3322, "address": "192.0.2.11"},
   "server4": {"id": 4, "slot": 3, "role": "full-member", "port": 3322, "address": "192.0.2.14",
@@ -441,9 +442,14 @@ not vote or host resources. Only `lcs host` commands change these fields: import
 the receiving cluster's hosts and ignores those in the document. One decision may add
 or remove one voting host, so that majorities before and after it always overlap.
 
+`timing` holds the lease timing of the cluster, which only `lcs cluster set` changes.
+Import ignores it too. A restarted host waits out the longest timing among the
+definitions it still remembers, and an owner shortens its own lease before it asks
+others to renew it with a shorter one, so changing it cannot make two leases overlap.
+
 The member list which existed when a cluster was created or converted is kept in
 `cluster.json` in the state directory together with this host's name, number and the
-cluster's timing. It identifies the cluster in journals and connections while the host
+timing which the cluster began with. It identifies the cluster in journals and connections while the host
 list changes. `waiting.json` marks a host without a cluster; other state next to it is
 unfinished or obsolete.
 

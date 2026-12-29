@@ -139,6 +139,7 @@ A host with neither `[node]` sections nor saved cluster state is *waiting*: it d
 | `lcs host add ADDRESS [port=PORT] [role=full-member\|quorum-only]` | Add the waiting host at `ADDRESS`, a name or IP which all other members can reach. Run it on a full member. |
 | `lcs host list` | Show all hosts with their permanent number, role, state and address. |
 | `lcs host remove NAME` | Remove a host. Run it on another full member. |
+| `lcs cluster set KEY=VALUE...` | Change `lease_ms`, `renew_ms` or `peer_timeout_ms` of the running cluster, see [Lease timing](#lease-timing). |
 
 The cluster `name` and `secret` must be the same on both sides when a host is added. Afterwards a random cluster UUID identifies the cluster. A new host takes its lease timing from the cluster, not from its file. Its name is `node` from its file, or else its fully qualified host name.
 
@@ -174,7 +175,7 @@ Run this on one host only, and only if the removed hosts are really down: hosts 
 
 ## Clusters upgraded from 1.1
 
-Hosts from `[node]` sections are imported in alphabetical order and get the numbers 1, 2, 3 and so on. All commands above work once every node was upgraded. From then on only the `[cluster]` section of `lcs.conf` counts. All other sections may be deleted; leftovers are ignored, even invalid ones. Only `address` and `port` in the `[node]` section of an original host are still used, by the node whose file contains them. Lease timing also belongs to the cluster now; different values in a file are ignored and mentioned in the log.
+Hosts from `[node]` sections are imported in alphabetical order and get the numbers 1, 2, 3 and so on. All commands above work once every node was upgraded. From then on only the `[cluster]` section of `lcs.conf` counts. All other sections may be deleted; leftovers are ignored, even invalid ones. Only `address` and `port` in the `[node]` section of an original host are still used, by the node whose file contains them. Lease timing also belongs to the cluster now, see [Lease timing](#lease-timing); different values in a file are ignored and mentioned in the log.
 
 ---
 
@@ -207,7 +208,7 @@ rm -rf /var/lib/lcs/*
 
 1. On every host: stop `lcsd`, clear the state, delete all sections except `[cluster]`, check that nothing of the cluster is still running, and start `lcsd`.
 2. On one host: `lcs cluster init`, then `lcs host add` for each other host. Use the same host names as before if resources have a `home_node`.
-3. On the same host: `lcs config import lcs-backup.json`.
+3. On the same host: `lcs config import lcs-backup.json`. It does not include the lease timing; if you had changed it, repeat `lcs cluster set`.
 
 ## A host is lost during the upgrade from 1.1
 
@@ -478,7 +479,7 @@ Commands:
 | `status` | Print cluster quorum, node status, VIP state, ownership, epochs, group metadata, and conflict details as seen by the local daemon. |
 | `nrpe` | Print one monitoring-plugin style line and exit with Nagios-compatible status codes. |
 | `reload` | Refresh cached peer DNS addresses and ask the local daemon to begin the same coordinated resource-configuration reload as `SIGHUP`. DNS failures retain the previous cache. |
-| `cluster init`, `host add`, `host list`, `host remove` | Create a cluster and manage its hosts, see [Hosts](#hosts). |
+| `cluster init`, `cluster set`, `host add`, `host list`, `host remove` | Create a cluster, change its timing and manage its hosts, see [Hosts](#hosts). |
 | `resource list` | Print a compact resource-only view. |
 | `resource move RESOURCE NODE` | Request a controlled cluster-level handoff of `RESOURCE` to `NODE`. The target must be an online `full-member`. |
 | `resource start RESOURCE` | Clear a runtime administrative stop and retry a local permanent start failure. Persistent policy must be enabled. |
@@ -632,13 +633,17 @@ advertises the resource as `stop_failed`, and retries temporary cleanup failures
 be corrected locally or the node must be fenced before the cluster will use the
 resource again. Quorum-only nodes do not perform resource cleanup.
 
-Because recovery is intentionally diskless, `lease_ms` and `peer_timeout_ms`
-must not be reduced during a rolling restart. To reduce either value, stop all
-cluster daemons first, update every configuration, and then start the cluster.
-Increasing either value during a rolling restart is safe. All nodes in a running
-cluster should use identical lease timing settings.
-
 ## Lease timing
+
+`lease_ms`, `renew_ms` and `peer_timeout_ms` in `lcs.conf` count when a cluster is created or converted. From then on the hosts agree on them. Change them on a full member, while the cluster runs:
+
+```
+lcs cluster set lease_ms=10000 renew_ms=2000
+```
+
+This needs quorum, does not interrupt resources, and applies to all hosts, including ones which return or are added later. `lcs config export` shows the current values. Allowed are 500 to 300000 ms, for `renew_ms` 100 to 300000 and less than `lease_ms`. A longer `lease_ms` delays the takeover after a crash; a very short one makes resources stop during short network problems. `config import` does not change the timing.
+
+While a node still runs 1.1, all nodes must have the same values in their files. To reduce `lease_ms` or `peer_timeout_ms` then, stop all daemons, change every file, and start them again.
 
 Lease validity is measured against each node's local monotonic clock. Wall-clock timestamps from different machines are never compared. Durations and epochs are carried in lease messages, but a node's lease is valid only as long as its own monotonic timer has not passed the accepted expiry. If the local timer indicates expiry, the node treats the lease as expired and removes any associated VIP.
 

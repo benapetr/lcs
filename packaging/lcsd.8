@@ -125,7 +125,12 @@ The default is
 .IR /run/lcs/lcsd.sock .
 .TP
 .B lease_ms
-Lease lifetime in milliseconds. The default is 5000.
+Lease lifetime in milliseconds. The default is 5000. This,
+.B renew_ms
+and
+.B peer_timeout_ms
+count when a cluster is created or converted. Afterwards change them with
+.BR "lcs cluster set" .
 .TP
 .B renew_ms
 Lease renewal interval in milliseconds, less than

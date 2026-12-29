@@ -72,6 +72,7 @@ static void usage(FILE *out)
     fprintf(out, "       lcs [OPTIONS] resource enable|disable NAME (persistent dynamic policy)\n");
     fprintf(out, "       lcs [OPTIONS] resource update NAME key=value... | resource delete NAME\n");
     fprintf(out, "       lcs [--json] cluster init [address=ADDRESS]\n");
+    fprintf(out, "       lcs [--json] cluster set [lease_ms=N] [renew_ms=N] [peer_timeout_ms=N]\n");
     fprintf(out, "       lcs [--json] host add ADDRESS [port=PORT] [role=full-member|quorum-only]\n");
     fprintf(out, "       lcs [--json] host list\n");
     fprintf(out, "       lcs [--json] host remove NAME [--force]\n");
@@ -241,6 +242,7 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_ONE_HOST: return "the cluster has quorum; remove one host at a time";
         case LCS_DIAG_BACKEND_USED: return "another resource already uses this address or systemd unit";
         case LCS_DIAG_GROUP_CONFLICT: return "another member of its strict anti-affinity group runs on the target node; move or stop that one first";
+        case LCS_DIAG_INVALID_TIMING: return "lease_ms and peer_timeout_ms must be 500 to 300000, renew_ms 100 to 300000 and lower than lease_ms";
         case LCS_DIAG_MOVE_FAILED: return "the move failed";
         case LCS_DIAG_MOVE_STARTED: return "the resource was moved and is still starting; lcs status shows when it runs";
         default: return "unrecognized server error code; inspect daemon logs";

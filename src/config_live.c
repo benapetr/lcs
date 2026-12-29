@@ -5,6 +5,7 @@
 #include "config_reload.h"
 #include "cluster.h"
 #include "lease.h"
+#include "log.h"
 #include "move.h"
 #include "peer.h"
 #include "resources.h"
@@ -291,6 +292,13 @@ static int install(void *context, const lcs_config_reconcile_view_t *view, char 
     }
     free(old);
     g_state.cfg = *view->target;
+    if (g_state.cfg.lease_ms != view->old_config->lease_ms || g_state.cfg.renew_ms != view->old_config->renew_ms ||
+        g_state.cfg.peer_timeout_ms != view->old_config->peer_timeout_ms)
+    {
+        lcs_log_info("cluster timing changed: lease_ms=%u renew_ms=%u peer_timeout_ms=%u", g_state.cfg.lease_ms, g_state.cfg.renew_ms, g_state.cfg.peer_timeout_ms);
+        for (size_t i = 0; i < g_state.cfg.resource_count; i++)
+            if (locally_owned(i)) g_state.resources[i].renew_after_ms = lcs_now_ms();
+    }
     peer_adopt_hosts(live->epoll_fd, view->old_config);
     g_state.config_application_drain_mask = fence;
     if (live->stops)

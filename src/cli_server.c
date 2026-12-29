@@ -613,7 +613,8 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
     lcs_config_mutation_t *request = malloc(sizeof(*request));
     if (!request) return -1;
     if (lcs_config_mutation_decode(payload, hdr->length, request) ||
-        (!import_document && strcmp(request->argv[0], "resource") && strcmp(request->argv[0], "host")))
+        (!import_document && strcmp(request->argv[0], "resource") && strcmp(request->argv[0], "host") &&
+         strcmp(request->argv[0], "cluster")))
     { free(request); cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, LCS_DIAG_INVALID_REQUEST, "invalid bounded definition mutation");
       g_state.cli_servers[slot_idx].close_after_flush = true; return 0; }
     lcs_config_runtime_t *runtime = &g_state.config_runtime;

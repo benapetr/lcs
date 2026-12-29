@@ -90,7 +90,7 @@ static void test_changes(void)
 
     /* The frozen baseline still names the removed host. */
     static lcs_config_t old; old = base; old.nodes[0].local = false;
-    lcs_resource_config_adopt_hosts(&base, &four, 4);
+    lcs_resource_config_adopt_cluster(&base, &four, 4);
     char *document; size_t length; uint64_t revision;
     assert(!lcs_resource_config_encode(&old, 0, &document, &length, error, sizeof(error)));
     assert(!lcs_resource_config_decode(document, length, &base, &bad, &revision, error, sizeof(error)));

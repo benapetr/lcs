@@ -511,6 +511,17 @@ static void test_frozen_lock_blocks_acquire_but_preserves_renewal(void)
     assert(!active_operation() && g_state.lease_grants[0].promised_epoch == 7);
 }
 
+/* The request shortens the grants of the others, whether or not they answer. */
+static void test_reduced_lease_binds_owner_before_others(void)
+{
+    initialize_state();
+    establish_local_ownership(fake_now_ms + 5000);
+    g_state.cfg.lease_ms = 1000; g_state.cfg.renew_ms = 200;
+    assert(lease_start_renew(0, -1) == 0);
+    assert(g_state.resources[0].lease_deadline_ms == fake_now_ms + 1000);
+    assert(g_state.lease_grants[0].deadline_ms == fake_now_ms + 1000);
+}
+
 static void test_dynamic_recovery_does_not_delay_renewal(void)
 {
     initialize_state();
@@ -533,6 +544,7 @@ static void test_dynamic_recovery_does_not_delay_renewal(void)
 int main(void)
 {
     test_dynamic_recovery_does_not_delay_renewal();
+    test_reduced_lease_binds_owner_before_others();
     test_frozen_lock_blocks_acquire_but_preserves_renewal();
     test_acquire_requires_processed_majority();
     test_acquire_commits_after_majority();

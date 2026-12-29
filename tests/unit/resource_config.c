@@ -267,6 +267,47 @@ static void test_import(void)
     free(document);
 }
 
+static void test_cluster_timing(void)
+{
+    load_base();
+    lcs_config_t *c = malloc(4 * sizeof(*c)); assert(c);
+    uint32_t lease = base.lease_ms, timeout = base.peer_timeout_ms; char err[256], *document; size_t length; uint64_t revision;
+    lcs_diagnostic_t diagnostic;
+    const char *legacy[] = {"cluster", "set", "lease_ms=8000"};
+    assert(lcs_resource_config_edit_diagnostic(&base, 0, 0, 3, legacy, &c[1], err, sizeof(err), &diagnostic) < 0 && diagnostic.code == LCS_DIAG_NOT_ACTIVATED);
+    assert(!lcs_resource_config_assign_identities(&base, 0, &base, &c[0], err, sizeof(err)));
+    assert(c[0].lease_ms == lease && c[0].peer_timeout_ms == timeout);
+    const char *set[] = {"cluster", "set", "lease_ms=8000", "renew_ms=2000", "peer_timeout_ms=9000"};
+    assert(!lcs_resource_config_edit(&c[0], 1, 1, 5, set, &c[1], err, sizeof(err)));
+    assert(c[1].lease_ms == 8000 && c[1].renew_ms == 2000 && c[1].peer_timeout_ms == 9000);
+    assert(!lcs_resource_config_validate_successor(&c[0], 1, &c[1], 2, err, sizeof(err)));
+    assert(c[1].resources[0].birth_revision == c[0].resources[0].birth_revision); /* Nothing restarts. */
+    /* It comes from the document, whatever a host began with. */
+    assert(!lcs_resource_config_encode(&c[1], 2, &document, &length, err, sizeof(err)));
+    assert(!lcs_resource_config_decode(document, length, &base, &c[2], &revision, err, sizeof(err)) && c[2].lease_ms == 8000);
+    uint32_t longest[] = {5000, 20000};
+    lcs_resource_config_longest_timing(document, length, &longest[0], &longest[1]);
+    assert(longest[0] == 8000 && longest[1] == 20000);
+    lcs_resource_config_longest_timing(NULL, 0, &longest[0], &longest[1]); assert(longest[0] == 8000);
+    /* An import, perhaps of an old backup, does not change it. */
+    const char *back[] = {"cluster", "set", "lease_ms=700", "renew_ms=100"};
+    assert(!lcs_resource_config_edit(&c[1], 2, 2, 4, back, &c[2], err, sizeof(err)) && c[2].lease_ms == 700 && c[2].peer_timeout_ms == 9000);
+    assert(!lcs_resource_config_import(&c[2], 3, 3, document, length, &c[3], err, sizeof(err)) && c[3].lease_ms == 700);
+    free(document);
+    const struct { const char *option; uint16_t code; } bad[] = {{"lease_ms=499", LCS_DIAG_INVALID_TIMING}, {"lease_ms=300001", LCS_DIAG_INVALID_TIMING},
+        {"lease_ms=", LCS_DIAG_INVALID_TIMING}, {"lease_ms=1000x", LCS_DIAG_INVALID_TIMING}, {"lease_ms=-1", LCS_DIAG_INVALID_TIMING},
+        {"renew_ms=700", LCS_DIAG_INVALID_TIMING}, {"renew_ms=99", LCS_DIAG_INVALID_TIMING}, {"peer_timeout_ms=0", LCS_DIAG_INVALID_TIMING},
+        {"lease=1000", LCS_DIAG_INVALID_OPTION}, {"lease_ms", LCS_DIAG_INVALID_OPTION}, {"=5", LCS_DIAG_INVALID_OPTION}};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+    {
+        const char *argv[] = {"cluster", "set", bad[i].option};
+        assert(lcs_resource_config_edit_diagnostic(&c[2], 3, 3, 3, argv, &c[3], err, sizeof(err), &diagnostic) < 0 && diagnostic.code == bad[i].code);
+    }
+    c[1] = c[0]; c[1].lease_ms++; /* The conversion must not change it. */
+    assert(lcs_resource_config_validate_successor(&base, 0, &c[1], 1, err, sizeof(err)) < 0);
+    free(c);
+}
+
 static void test_typed_validation(void)
 {
     load_base();
@@ -524,6 +565,7 @@ int main(void)
         LCS_RESOURCE_REVISION_MAX, 3, remove_extra, &candidate, err, sizeof(err)) == -1);
     assert(strstr(err, "exhausted"));
     test_enable_policy();
+    test_cluster_timing();
     test_typed_validation();
     test_incarnations();
     test_cluster_uuid();

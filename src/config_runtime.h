@@ -39,9 +39,12 @@ int lcs_config_runtime_open(lcs_config_runtime_t *runtime,
                              lcs_config_store_t *store, const lcs_config_t *cfg,
                              char *err, size_t err_len);
 void lcs_config_runtime_close(lcs_config_runtime_t *runtime);
-/* Make base->nodes the host list of the latest committed snapshot: the hosts
- * which vote on its successor. Cheap when nothing changed; no I/O. */
+/* Give base the hosts and timing of the latest committed snapshot: the hosts
+ * vote on its successor. Cheap when nothing changed; no I/O. */
 void lcs_config_runtime_sync_hosts(lcs_config_runtime_t *runtime);
+/* How long a restarted host waits before it votes: until no lease which it
+ * granted, perhaps with an earlier and longer timing, can be valid. */
+uint64_t lcs_config_runtime_recovery_ms(const lcs_config_runtime_t *runtime, const lcs_config_t *cfg);
 /* Healthy format-2 revision-zero preparation, with empty bound request history
  * and no readiness barrier, promises, decisions or application work. No I/O.
  * This permits fenced coordination/reaffirming the freeze, never a vote. */

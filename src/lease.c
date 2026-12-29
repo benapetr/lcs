@@ -505,7 +505,13 @@ int lease_start_acquire(int resource_idx, int owner_idx, uint64_t epoch, uint64_
 int lease_start_renew(int resource_idx, int epoll_fd)
 {
     resource_runtime_t *res = &g_state.resources[resource_idx];
-    return lease_start_operation(epoll_fd, LCS_LEASE_OP_RENEW, resource_idx, g_state.self_index, res->epoch, res->lease_id);
+    if (lease_start_operation(epoll_fd, LCS_LEASE_OP_RENEW, resource_idx, g_state.self_index, res->epoch, res->lease_id) != 0)
+        return -1;
+    /* After lease_ms was reduced, this request shortens the grants of others. */
+    uint64_t deadline = lcs_now_ms() + g_state.cfg.lease_ms;
+    if (res->lease_deadline_ms > deadline)
+        res->lease_deadline_ms = deadline;
+    return 0;
 }
 
 static void lease_process_result(lease_runtime_t *op)

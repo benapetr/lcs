@@ -111,9 +111,12 @@ int lcs_config_candidate_validate(const lcs_config_t *active, const lcs_config_t
     REQUIRE_UNCHANGED(peers_only);
     REQUIRE_UNCHANGED(port);
     REQUIRE_UNCHANGED(metrics_port);
-    REQUIRE_UNCHANGED(lease_ms);
-    REQUIRE_UNCHANGED(renew_ms);
-    REQUIRE_UNCHANGED(peer_timeout_ms);
+    if (!candidate->dynamic_hosts) /* Otherwise the hosts agree on them. */
+    {
+        REQUIRE_UNCHANGED(lease_ms);
+        REQUIRE_UNCHANGED(renew_ms);
+        REQUIRE_UNCHANGED(peer_timeout_ms);
+    }
     REQUIRE_UNCHANGED(probe_count);
     REQUIRE_UNCHANGED(probe_timeout_ms);
     REQUIRE_UNCHANGED(hook_timeout_ms);

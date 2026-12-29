@@ -224,7 +224,9 @@ pidfile = /run/lcs/lcsd.pid
 # This is not transport encryption; keep the cluster network isolated.
 secret = change-me-shared-secret
 
-# OPTIONAL: majority lease duration in milliseconds.
+# OPTIONAL: majority lease duration in milliseconds. This and the next two
+# count when a cluster is created or converted. Afterwards all hosts use the
+# agreed values; change them with "lcs cluster set lease_ms=...".
 # Default: 5000.
 lease_ms = 5000
 

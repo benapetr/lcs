@@ -151,6 +151,9 @@ int cluster_encode_state(unsigned char *payload, size_t cap, size_t *len)
     {
         const resource_runtime_t *res = &g_state.resources[i];
         uint16_t owner = res->owner_node < 0 ? UINT16_MAX : (uint16_t)res->owner_node;
+        uint64_t now = lcs_now_ms(), remaining = res->lease_deadline_ms > now ? res->lease_deadline_ms - now : 0;
+        if (remaining > g_state.cfg.lease_ms) /* Granted before lease_ms was reduced. */
+            remaining = g_state.cfg.lease_ms;
         if (lcs_buf_put_u16(&w, (uint16_t)i) != 0 ||
             lcs_buf_put_u16(&w, owner) != 0 ||
             lcs_buf_put_u64(&w, res->owner_instance_id) != 0 ||
@@ -159,8 +162,7 @@ int cluster_encode_state(unsigned char *payload, size_t cap, size_t *len)
                 (g_state.resource_generation_enabled && res->start_trouble_until_ms ? STATE_START_TROUBLE : 0))) != 0 ||
             lcs_buf_put_u64(&w, res->epoch) != 0 ||
             lcs_buf_put_u64(&w, res->lease_id) != 0 ||
-            lcs_buf_put_u64(&w, res->lease_deadline_ms > lcs_now_ms() ?
-                            res->lease_deadline_ms - lcs_now_ms() : 0) != 0 ||
+            lcs_buf_put_u64(&w, remaining) != 0 ||
             lcs_buf_put_u64(&w, res->failover_count) != 0 ||
             lcs_buf_put_u64(&w, res->home_generation) != 0 ||
             lcs_buf_put_u8(&w, res->home_blocked ? 1 : 0) != 0 ||

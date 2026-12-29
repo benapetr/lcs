@@ -105,7 +105,7 @@ int lcs_config_recovery_live_prepare(lcs_config_recovery_live_t *live,
     g_state.config_reload.active_generation++;
     g_state.quorum_needed = lcs_config_quorum(&g_state.cfg);
     if (runtime->base->nodes[g_state.self_index].role != LCS_NODE_JOINING)
-        g_state.voting_not_before_ms = lcs_now_ms() + (uint64_t)g_state.cfg.lease_ms + g_state.cfg.peer_timeout_ms;
+        g_state.voting_not_before_ms = lcs_now_ms() + lcs_config_runtime_recovery_ms(runtime, &g_state.cfg);
     *live = (lcs_config_recovery_live_t){.recovery = recovery, .epoll_fd = epoll_fd, .prepared = true};
     return 0;
 }

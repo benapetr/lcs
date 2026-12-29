@@ -31,6 +31,15 @@ lcs \- command line client for the Lightweight Cluster Service daemon
 .RB [ \-s
 .IR SOCKET | \-\-socket
 .IR SOCKET ]
+.B cluster set
+.RI [lease_ms= N ]
+.RI [renew_ms= N ]
+.RI [peer_timeout_ms= N ]
+.br
+.B lcs
+.RB [ \-s
+.IR SOCKET | \-\-socket
+.IR SOCKET ]
 .B host add
 .I ADDRESS
 .RI [port= PORT ]
@@ -161,6 +170,11 @@ Print usage information and exit.
 .B cluster init
 Create a cluster with this host as its only member. The host must be waiting:
 neither its configuration nor its state directory may name other members.
+.TP
+.B cluster set
+Change the lease timing of the running cluster without interrupting resources.
+Allowed are 500 to 300000 milliseconds, for renew_ms 100 to 300000 and less than
+lease_ms.
 .TP
 .BI "host add " ADDRESS
 Add the waiting host at

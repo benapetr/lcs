@@ -227,8 +227,41 @@ static int decode_hosts(json_t *hosts, json_t *next_id, const lcs_config_t *base
     return full ? 0 : -1;
 }
 
-void lcs_resource_config_adopt_hosts(lcs_config_t *base, const lcs_config_t *snapshot, uint64_t revision)
+static int decode_timing(json_t *timing, lcs_config_t *next)
 {
+    static const char *const keys[] = {"lease_ms", "renew_ms", "peer_timeout_ms", NULL};
+    uint32_t *const fields[] = {&next->lease_ms, &next->renew_ms, &next->peer_timeout_ms};
+    if (!keys_valid(timing, keys)) return -1;
+    for (size_t i = 0; keys[i]; i++)
+    {
+        json_t *value = json_object_get(timing, keys[i]);
+        if (!json_is_integer(value) || json_integer_value(value) < 0 || json_integer_value(value) > UINT32_MAX) return -1;
+        *fields[i] = (uint32_t)json_integer_value(value);
+    }
+    return 0;
+}
+
+static int encode_timing(json_t *root, const lcs_config_t *cfg)
+{
+    return json_object_set_new(root, "timing", json_pack("{s:I,s:I,s:I}", "lease_ms", (json_int_t)cfg->lease_ms,
+        "renew_ms", (json_int_t)cfg->renew_ms, "peer_timeout_ms", (json_int_t)cfg->peer_timeout_ms));
+}
+
+void lcs_resource_config_longest_timing(const char *document, size_t length, uint32_t *lease_ms, uint32_t *peer_timeout_ms)
+{
+    json_error_t error; lcs_config_t *timing = calloc(1, sizeof(*timing));
+    json_t *root = document ? json_loadb(document, length, 0, &error) : NULL;
+    if (timing && !decode_timing(json_object_get(root, "timing"), timing))
+    {
+        if (timing->lease_ms > *lease_ms) *lease_ms = timing->lease_ms;
+        if (timing->peer_timeout_ms > *peer_timeout_ms) *peer_timeout_ms = timing->peer_timeout_ms;
+    }
+    json_decref(root); free(timing);
+}
+
+void lcs_resource_config_adopt_cluster(lcs_config_t *base, const lcs_config_t *snapshot, uint64_t revision)
+{
+    base->lease_ms = snapshot->lease_ms; base->renew_ms = snapshot->renew_ms; base->peer_timeout_ms = snapshot->peer_timeout_ms;
     memcpy(base->nodes, snapshot->nodes, sizeof(base->nodes));
     base->node_count = snapshot->node_count; base->next_host_id = snapshot->next_host_id;
     base->dynamic_hosts = true; base->hosts_revision = revision;
@@ -276,7 +309,7 @@ int lcs_resource_config_decode_diagnostic(const char *document, size_t length,
 {
     lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_DEFINITION, NULL, NULL, NULL);
     static const char *const keys[] = {
-        "schema_version", "cluster", "cluster_uuid", "hosts", "next_host_id", "revision", "groups", "resources", NULL
+        "schema_version", "cluster", "cluster_uuid", "timing", "hosts", "next_host_id", "revision", "groups", "resources", NULL
     };
     if (!document || !length || length > LCS_RESOURCE_DOCUMENT_MAX)
         return fail_code(diagnostic, LCS_DIAG_DOCUMENT_LIMIT, NULL, NULL, NULL, err, err_len, "resource JSON document is empty or exceeds 512 KiB");
@@ -307,7 +340,7 @@ int lcs_resource_config_decode_diagnostic(const char *document, size_t length,
         string_field(root, "cluster", cluster, sizeof(cluster), true) ||
         strcmp(cluster, base->cluster_name) != 0 ||
         (dynamic ? string_field(root, "cluster_uuid", uuid, sizeof(uuid), true) || !lcs_valid_uuid(uuid) :
-                   json_object_get(root, "cluster_uuid") || json_object_get(root, "hosts") ||
+                   json_object_get(root, "cluster_uuid") || json_object_get(root, "timing") || json_object_get(root, "hosts") ||
                    json_object_get(root, "next_host_id")) || !json_is_object(groups) ||
         !json_is_object(resources) || json_object_size(groups) > LCS_MAX_GROUPS ||
         json_object_size(resources) > LCS_MAX_RESOURCES)
@@ -327,6 +360,11 @@ int lcs_resource_config_decode_diagnostic(const char *document, size_t length,
     if (dynamic && decode_hosts(json_object_get(root, "hosts"), json_object_get(root, "next_host_id"), base, next))
     {
         fail_code(diagnostic, LCS_DIAG_INVALID_DOCUMENT, NULL, "hosts", NULL, err, err_len, "invalid host list in resource JSON");
+        goto out;
+    }
+    if (dynamic && decode_timing(json_object_get(root, "timing"), next))
+    {
+        fail_code(diagnostic, LCS_DIAG_INVALID_DOCUMENT, NULL, "timing", NULL, err, err_len, "invalid cluster timing in resource JSON");
         goto out;
     }
     next->group_count = next->resource_count = 0;
@@ -475,7 +513,7 @@ int lcs_resource_config_encode(const lcs_config_t *cfg, uint64_t revision,
             LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION : LCS_RESOURCE_SCHEMA_VERSION)) ||
         put_string(root, "cluster", ordered->cluster_name) ||
         (ordered->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION &&
-         (put_string(root, "cluster_uuid", ordered->cluster_uuid) || encode_hosts(root, ordered))) ||
+         (put_string(root, "cluster_uuid", ordered->cluster_uuid) || encode_timing(root, ordered) || encode_hosts(root, ordered))) ||
         json_object_set_new(root, "revision", json_integer((json_int_t)revision)))
         goto out;
     for (size_t i = 0; i < ordered->group_count; i++)
@@ -780,6 +818,34 @@ static int edit_host(json_t *root, const lcs_config_t *base, int argc, const cha
     return full ? 0 : fail_code(diagnostic, LCS_DIAG_LAST_HOST, name, NULL, NULL, err, err_len, "the cluster needs at least one full member");
 }
 
+/* Values far outside would keep the cluster from ever having quorum again. */
+static int edit_cluster(json_t *root, const lcs_config_t *base, int argc, const char *const *argv,
+                        char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
+{
+    if (base->resource_schema_version != LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION)
+        return fail_code(diagnostic, LCS_DIAG_NOT_ACTIVATED, NULL, NULL, NULL, err, err_len, "cluster changes require dynamic configuration");
+    if (strcmp(argv[1], "set"))
+        return fail_code(diagnostic, LCS_DIAG_INVALID_REQUEST, NULL, NULL, argv[1], err, err_len, "unknown cluster action");
+    static const struct { const char *key; long minimum; } allowed[] = {{"lease_ms", 500}, {"renew_ms", 100}, {"peer_timeout_ms", 500}};
+    json_t *timing = json_object_get(root, "timing");
+    for (int i = 2; i < argc; i++)
+    {
+        const char *eq = strchr(argv[i], '='); size_t option = 0; char *end = NULL;
+        while (eq && option < 3 && (strlen(allowed[option].key) != (size_t)(eq - argv[i]) ||
+               strncmp(argv[i], allowed[option].key, (size_t)(eq - argv[i])))) option++;
+        if (!eq || option == 3)
+            return fail_code(diagnostic, LCS_DIAG_INVALID_OPTION, NULL, NULL, argv[i], err, err_len, "unknown cluster option");
+        long value = strtol(eq + 1, &end, 10);
+        if (eq[1] < '0' || eq[1] > '9' || *end || value < allowed[option].minimum || value > 300000)
+            return fail_code(diagnostic, LCS_DIAG_INVALID_TIMING, NULL, allowed[option].key, eq + 1, err, err_len, "timing is out of range");
+        if (json_object_set_new(timing, allowed[option].key, json_integer(value)))
+            return fail_diagnostic(diagnostic, err, err_len, "cannot set cluster option");
+    }
+    if (json_integer_value(json_object_get(timing, "renew_ms")) >= json_integer_value(json_object_get(timing, "lease_ms")))
+        return fail_code(diagnostic, LCS_DIAG_INVALID_TIMING, NULL, "renew_ms", NULL, err, err_len, "renew_ms must be lower than lease_ms");
+    return 0;
+}
+
 int lcs_resource_config_check_duplicates(const lcs_config_t *base, const lcs_config_t *candidate,
                                          char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {
@@ -813,8 +879,8 @@ int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t curre
     for (int i = 0; i < argc; i++)
         if (!argv[i] || strlen(argv[i]) > LCS_PATH_MAX + 32u)
             return fail_diagnostic(diagnostic, err, err_len, "definition argument is missing or too long");
-    bool host = !strcmp(argv[0], "host");
-    if (strcmp(argv[0], "resource") && !host)
+    bool host = !strcmp(argv[0], "host"), cluster = !strcmp(argv[0], "cluster");
+    if (strcmp(argv[0], "resource") && !host && !cluster)
         return fail_code(diagnostic, LCS_DIAG_INVALID_ARGUMENT_COUNT, NULL, NULL, NULL, err, err_len, "expected a resource definition command");
     char *document = NULL;
     size_t length;
@@ -828,7 +894,12 @@ int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t curre
     int rc = -1;
     json_t *resources = json_object_get(root, "resources");
     json_t *groups = json_object_get(root, "groups");
-    if (host)
+    if (cluster)
+    {
+        if (edit_cluster(root, base, argc, argv, err, err_len, diagnostic))
+            goto out;
+    }
+    else if (host)
     {
         if (edit_host(root, base, argc, argv, err, err_len, diagnostic))
             goto out;
@@ -943,7 +1014,7 @@ int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t curre
     }
     free(document);
 out:
-    if (rc && diagnostic && !*diagnostic->subject)
+    if (rc && diagnostic && !cluster && !*diagnostic->subject)
         snprintf(diagnostic->subject, sizeof(diagnostic->subject), "%s",
             !host && !strcmp(argv[1], "group") && argc >= 4 ? argv[3] : argv[2]);
     json_decref(root);
@@ -962,11 +1033,12 @@ int lcs_resource_config_import_diagnostic(const lcs_config_t *base, uint64_t cur
     lcs_config_t *proposed = malloc(sizeof(*proposed));
     if (!proposed) return fail_code(diagnostic, LCS_DIAG_OUT_OF_MEMORY, NULL, NULL, NULL, err, err_len, "cannot allocate imported definitions");
     uint64_t source_revision;
-    /* Hosts are changed only through host commands, never by an import. */
+    /* Hosts and timing are changed only through their commands, never by an import. */
     json_error_t parse;
     json_t *root = json_loadb(document, length, JSON_REJECT_DUPLICATES, &parse);
     char *local = NULL;
-    if (json_integer_value(json_object_get(root, "schema_version")) == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION && !encode_hosts(root, base))
+    if (json_integer_value(json_object_get(root, "schema_version")) == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION &&
+        !encode_hosts(root, base) && !encode_timing(root, base))
         local = json_dumps(root, JSON_COMPACT);
     json_decref(root);
     int result = lcs_resource_config_decode_diagnostic(local ? local : document, local ? strlen(local) : length, base, proposed,
@@ -1109,12 +1181,13 @@ int lcs_resource_config_validate_successor(const lcs_config_t *base,
         return fail(err, err_len, "host numbers, slots or properties contradict the committed host list");
     if (!active && dynamic)
     {
-        bool same = candidate->dynamic_hosts && candidate->node_count == base->node_count &&
+        bool same = candidate->dynamic_hosts && candidate->node_count == base->node_count && candidate->lease_ms == base->lease_ms &&
+            candidate->renew_ms == base->renew_ms && candidate->peer_timeout_ms == base->peer_timeout_ms &&
             candidate->next_host_id == base->node_count + 1;
         for (size_t i = 0; same && i < base->node_count; i++)
             same = candidate->nodes[i].id == i + 1 && candidate->nodes[i].role == base->nodes[i].role &&
                 !strcmp(candidate->nodes[i].name, base->nodes[i].name);
-        if (!same) return fail(err, err_len, "conversion must keep every configured host in its position");
+        if (!same) return fail(err, err_len, "conversion must keep the timing and every configured host in its position");
     }
     for (size_t i = 0; i < base->resource_count; i++)
         if (base->resources[i].birth_revision > current_revision ||

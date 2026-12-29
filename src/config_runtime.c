@@ -84,6 +84,17 @@ bool lcs_config_runtime_activation_chosen(const lcs_config_runtime_t *runtime)
         !strcmp(runtime->requests.membership, runtime->activation.membership);
 }
 
+uint64_t lcs_config_runtime_recovery_ms(const lcs_config_runtime_t *runtime, const lcs_config_t *cfg)
+{
+    uint32_t lease = cfg->lease_ms, timeout = cfg->peer_timeout_ms;
+    const lcs_config_application_t *application = &runtime->application;
+    const lcs_config_value_t *values[] = {&runtime->agreement.committed, &application->applied, &application->pending,
+        &application->history[0], &application->history[1]};
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++)
+        lcs_resource_config_longest_timing(values[i]->document, values[i]->length, &lease, &timeout);
+    return (uint64_t)lease + timeout;
+}
+
 void lcs_config_runtime_sync_hosts(lcs_config_runtime_t *runtime)
 {
     const lcs_config_value_t *committed = &runtime->agreement.committed;
@@ -92,7 +103,7 @@ void lcs_config_runtime_sync_hosts(lcs_config_runtime_t *runtime)
     lcs_config_t *snapshot = malloc(sizeof(*snapshot)); uint64_t revision; char error[256];
     if (snapshot && !lcs_resource_config_decode(committed->document, committed->length, runtime->base, snapshot,
         &revision, error, sizeof(error)))
-        lcs_resource_config_adopt_hosts(runtime->base, snapshot, revision);
+        lcs_resource_config_adopt_cluster(runtime->base, snapshot, revision);
     free(snapshot);
 }
 
@@ -107,7 +118,7 @@ static void adopt_recorded_hosts(lcs_config_store_t *store, lcs_config_t *cfg)
     char *document = json_is_object(snapshot) ? json_dumps(snapshot, JSON_COMPACT) : NULL;
     lcs_config_t *decoded = malloc(sizeof(*decoded)); uint64_t revision;
     if (document && decoded && !lcs_resource_config_decode(document, strlen(document), cfg, decoded, &revision, error, sizeof(error)) &&
-        revision) lcs_resource_config_adopt_hosts(cfg, decoded, revision);
+        revision) lcs_resource_config_adopt_cluster(cfg, decoded, revision);
     free(decoded); free(document); free(text); json_decref(root);
 }
 

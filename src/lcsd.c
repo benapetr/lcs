@@ -426,7 +426,7 @@ static void initialize_daemon_state(void)
     /* The host of a new cluster, or one which has not finished joining, never
      * granted a lease before. */
     if (!g_first_start && g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_JOINING)
-        g_state.voting_not_before_ms += (uint64_t)g_state.cfg.lease_ms + (uint64_t)g_state.cfg.peer_timeout_ms;
+        g_state.voting_not_before_ms += lcs_config_runtime_recovery_ms(&g_state.config_runtime, &g_state.cfg);
     g_state.quorum_needed = lcs_config_quorum(&g_state.cfg);
     g_state.votes_seen = 0;
     g_state.started_ms = lcs_now_ms();
@@ -580,7 +580,7 @@ static void log_daemon_started(void)
                  LCS_PEER_PROTO_MIN_VERSION, LCS_PEER_PROTO_VERSION,
                  g_state.effective_protocol_version);
     lcs_log_info("restart recovery active; lease voting disabled for %llu ms and until state sync reaches %u votes",
-                 (unsigned long long)((uint64_t)g_state.cfg.lease_ms + (uint64_t)g_state.cfg.peer_timeout_ms),
+                 (unsigned long long)lcs_config_runtime_recovery_ms(&g_state.config_runtime, &g_state.cfg),
                  g_state.quorum_needed);
 }
 
@@ -791,11 +791,6 @@ int main(int argc, char **argv)
     /* "cluster init" leaves only an identity behind. */
     g_first_start = identity == 0 && fstatat(g_state.config_bootstrap.state.directory_fd, "activation.json",
         &frozen, AT_SYMLINK_NOFOLLOW) && errno == ENOENT;
-    if (identity == 0 && ((given.lease_ms != LCS_DEFAULT_LEASE_MS && given.lease_ms != g_state.cfg.lease_ms) ||
-        (given.renew_ms != LCS_DEFAULT_RENEW_MS && given.renew_ms != g_state.cfg.renew_ms) ||
-        (given.peer_timeout_ms != LCS_DEFAULT_PEER_TIMEOUT_MS && given.peer_timeout_ms != g_state.cfg.peer_timeout_ms)))
-        lcs_log_warn("lease timing in %s differs from the cluster's and is not used: lease_ms=%u renew_ms=%u peer_timeout_ms=%u apply",
-                     opts.config_path, g_state.cfg.lease_ms, g_state.cfg.renew_ms, g_state.cfg.peer_timeout_ms);
     if (g_state.cfg.ignored_sections)
         lcs_log_info("hosts and resources are managed with lcs commands; %zu other sections in %s are not used",
                      g_state.cfg.ignored_sections, opts.config_path);
@@ -807,10 +802,15 @@ int main(int argc, char **argv)
         lcs_log_close();
         return 1;
     }
-    /* The committed host list replaces INI, or the one the cluster began with. */
+    /* The committed hosts and timing replace those the cluster began with. */
     const lcs_config_t *hosts = g_state.config_runtime.base;
     if (hosts && hosts->dynamic_hosts)
-        lcs_resource_config_adopt_hosts(&g_state.cfg, hosts, hosts->hosts_revision);
+        lcs_resource_config_adopt_cluster(&g_state.cfg, hosts, hosts->hosts_revision);
+    if (identity == 0 && ((given.lease_ms != LCS_DEFAULT_LEASE_MS && given.lease_ms != g_state.cfg.lease_ms) ||
+        (given.renew_ms != LCS_DEFAULT_RENEW_MS && given.renew_ms != g_state.cfg.renew_ms) ||
+        (given.peer_timeout_ms != LCS_DEFAULT_PEER_TIMEOUT_MS && given.peer_timeout_ms != g_state.cfg.peer_timeout_ms)))
+        lcs_log_warn("lease timing in %s differs from the cluster's and is not used: lease_ms=%u renew_ms=%u peer_timeout_ms=%u apply; change them with lcs cluster set",
+                     opts.config_path, g_state.cfg.lease_ms, g_state.cfg.renew_ms, g_state.cfg.peer_timeout_ms);
     initialize_daemon_state();
     config_reload_init(opts.config_path);
     log_startup_config(&opts, syslog_enabled);

@@ -412,8 +412,11 @@ static bool peer_is_request_type(uint16_t type)
     }
 }
 
-static uint64_t peer_heartbeat_interval_ms(void)
+static uint64_t peer_heartbeat_interval_ms(int node_idx)
 {
+    /* The other host may still use another, much shorter peer timeout. */
+    if (g_state.resource_generation_enabled && !g_state.peers[node_idx].resource_generation_matches)
+        return g_state.cfg.peer_timeout_ms < 750u ? g_state.cfg.peer_timeout_ms / 3u + 1u : 250u;
     uint64_t interval = g_state.cfg.peer_timeout_ms / 3u;
     if (interval < 1000u)
         interval = 1000u;
@@ -1572,7 +1575,7 @@ static int peer_register_connection(int epoll_fd, int node_idx, int fd, bool out
     peer->resource_generation_known = false;
     peer->resource_generation_matches = false;
     memset(&peer->resource_generation, 0, sizeof(peer->resource_generation));
-    peer->next_heartbeat_ms = lcs_now_ms() + peer_heartbeat_interval_ms();
+    peer->next_heartbeat_ms = lcs_now_ms() + peer_heartbeat_interval_ms(node_idx);
     lcs_log_debug("peer %s persistent connection established direction=%s", g_state.cfg.nodes[node_idx].name, outbound ? "outbound" : "inbound");
     return 0;
 }
@@ -2303,7 +2306,7 @@ void peer_poll(int epoll_fd)
                 continue;
             }
             if (!heartbeat_result)
-                g_state.peers[i].next_heartbeat_ms = now + peer_heartbeat_interval_ms();
+                g_state.peers[i].next_heartbeat_ms = now + peer_heartbeat_interval_ms((int)i);
         }
     }
     cluster_update_recovery_state();

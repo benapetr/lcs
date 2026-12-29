@@ -43,6 +43,7 @@ export=json.load(open(sys.argv[3])); baseline=json.loads(intent['baseline'])
 assert export['schema_version']==2 and export['revision']==1
 for r in export['resources'].values(): assert r.pop('birth_revision')==0
 assert len(export.pop('cluster_uuid'))==36
+assert set(export.pop('timing'))=={'lease_ms','renew_ms','peer_timeout_ms'}
 hosts=export.pop('hosts')
 assert [(hosts[n]['id'],hosts[n]['slot']) for n in sorted(hosts)]==[(1,0),(2,1),(3,2)] and export.pop('next_host_id')==4
 export['schema_version']=1; export['revision']=0

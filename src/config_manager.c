@@ -206,7 +206,7 @@ static int record_admission(bool live_application)
  * expires after this delay. Later joiners can then rely on this member. */
 static void schedule_verification(void)
 {
-    manager.verify_ms = lcs_now_ms() + (uint64_t)g_state.cfg.lease_ms + g_state.cfg.peer_timeout_ms;
+    manager.verify_ms = lcs_now_ms() + lcs_config_runtime_recovery_ms(&g_state.config_runtime, &g_state.cfg);
 }
 
 static void process_application(uint64_t now)

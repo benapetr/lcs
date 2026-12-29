@@ -201,7 +201,7 @@ int lcs_membership_join(lcs_config_bootstrap_t *bootstrap, const lcs_config_t *c
     if (self < 0 || agreed->nodes[self].role != LCS_NODE_JOINING || strcmp(agreed->nodes[self].pair_key, key) ||
         strcmp(agreed->cluster_uuid, uuid))
     { fail(err, err_len, "the cluster did not add this host"); goto out; }
-    lcs_resource_config_adopt_hosts(base, agreed, revision);
+    lcs_resource_config_adopt_cluster(base, agreed, revision);
     snprintf(base->self_name, sizeof(base->self_name), "%s", name);
     base->self_id = agreed->nodes[self].id;
     if (lcs_resource_config_decode(baseline, strlen(baseline), base, original, &revision, err, err_len) ||

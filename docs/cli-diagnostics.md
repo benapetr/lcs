@@ -181,6 +181,7 @@ presentation independently. The mnemonic is stable machine-facing output.
 | 78 | `move-started` |
 | 79 | `backend-used` |
 | 80 | `group-conflict` |
+| 81 | `invalid-timing` |
 
 Ordinary local status format **1005** keeps the resource layout and uses its
 former disabled byte as flags: bit 0 runtime stop, bit 1 persistent disable,

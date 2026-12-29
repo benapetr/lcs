@@ -71,8 +71,10 @@ int lcs_resource_config_validate_successor(const lcs_config_t *base,
 /* How many voting hosts were added or removed between two snapshots. Consecutive
  * decisions may differ by one, so that their majorities always overlap. */
 size_t lcs_resource_config_voter_changes(const lcs_config_t *before, const lcs_config_t *after);
-/* Replace base->nodes with the hosts of a decoded newer snapshot, keeping the
+/* Raise both to the timing in a snapshot, if it has one and that is longer. */
+void lcs_resource_config_longest_timing(const char *document, size_t length, uint32_t *lease_ms, uint32_t *peer_timeout_ms);
+/* Give base the timing and hosts of a decoded newer snapshot, keeping the
  * addresses which this node's INI file overrides. */
-void lcs_resource_config_adopt_hosts(lcs_config_t *base, const lcs_config_t *snapshot, uint64_t revision);
+void lcs_resource_config_adopt_cluster(lcs_config_t *base, const lcs_config_t *snapshot, uint64_t revision);
 
 #endif

@@ -50,7 +50,7 @@ static int submit(const char *socket_path, int argc, const char *const *argv, lc
     for (int i = 0; i < argc; i++) request->argv[i] = argv[i];
     int result = cli_submit(socket_path, request, NULL, 0, response);
     free(request);
-    return result || response->result != LCS_CONFIG_MUTATION_APPLIED ? -1 : 0;
+    return result || (response->result != LCS_CONFIG_MUTATION_APPLIED && response->result != LCS_CONFIG_MUTATION_UNCHANGED) ? -1 : 0;
 }
 
 /* The preceding change, or a peer reconnecting after it, needs a moment. */
@@ -318,8 +318,19 @@ int cmd_host(const char *socket_path, int argc, char **argv, bool force, bool js
     return 2;
 }
 
+static int cluster_set(const char *socket_path, int argc, char **argv, bool json_output)
+{
+    if (argc < 1 || argc > 3) return 2;
+    const char *arguments[5] = {"cluster", "set"};
+    for (int i = 0; i < argc; i++) arguments[i + 2] = argv[i];
+    lcs_config_mutation_result_t response;
+    if (submit(socket_path, argc + 2, arguments, &response)) return failure_code(json_output, &response.diagnostic);
+    return success(json_output, "cluster timing %s", response.result == LCS_CONFIG_MUTATION_UNCHANGED ? "unchanged" : "changed");
+}
+
 int cmd_cluster(const char *socket_path, int argc, char **argv, bool json_output)
 {
+    if (argc > 1 && !strcmp(argv[0], "set")) return cluster_set(socket_path, argc - 1, argv + 1, json_output);
     if (argc < 1 || argc > 2 || strcmp(argv[0], "init") || (argc == 2 && (strncmp(argv[1], "address=", 8) || !argv[1][8]))) return 2;
     const char *address = argc == 2 ? argv[1] + 8 : "";
     int fd = connect_socket(socket_path);

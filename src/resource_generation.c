@@ -26,7 +26,8 @@ void peer_hold_new_resources(uint64_t old_revision, uint32_t drained, bool verif
     if (!drained) return; /* Nothing old can conflict; keep any earlier hold. */
     if (now >= g_state.config_hold_until_ms || old_revision < g_state.config_hold_after_revision)
         g_state.config_hold_after_revision = old_revision;
-    g_state.config_hold_until_ms = now + (uint64_t)g_state.cfg.lease_ms + g_state.cfg.peer_timeout_ms;
+    uint64_t until = now + lcs_config_runtime_recovery_ms(&g_state.config_runtime, &g_state.cfg);
+    if (until > g_state.config_hold_until_ms) g_state.config_hold_until_ms = until;
 }
 
 int peer_install_resource_generation(int epoll_fd, const lcs_config_value_t *value)
