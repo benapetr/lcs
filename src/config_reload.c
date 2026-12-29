@@ -570,8 +570,10 @@ static void apply_candidate(int epoll_fd)
     }
 
     g_state.cfg = reload->candidate;
-    if (g_state.config_bootstrap_initialized)
-        lcs_config_bootstrap_request(&g_state.config_bootstrap);
+    char error[256];
+    if (g_state.config_bootstrap_initialized &&
+        lcs_config_bootstrap_prepare(&g_state.config_bootstrap, &g_state.cfg, error, sizeof(error)))
+        lcs_log_error("cannot prepare the conversion of the reloaded configuration: %s", error);
     g_state.self_index = lcs_config_self_index(&g_state.cfg);
     g_state.quorum_needed = lcs_config_quorum(&g_state.cfg);
     g_state.next_placement_ms = lcs_now_ms() + 500u;

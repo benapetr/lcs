@@ -88,7 +88,7 @@ or an acknowledgement from every peer. `reserved` leaves its eventual outcome un
 abort or permission to reuse the ID. Missing/poisoned history is identified
 explicitly. This read-only query remains available during recovery and transitions;
 see [request facts](resource-json.md#inspecting-a-requests-local-facts).
-Mutation failure reasons include the bound cleanup/projection or storage error
+Mutation failure reasons include the bound cleanup or storage error
 when available, with repair instructions. Commitment with blocked admission stays
 pending; uncertain persistence stays unknown. An older/newer request's failure
 cannot change a recorded historical applied result. See
@@ -111,7 +111,7 @@ resources/hooks or changing state. It does not establish live transaction
 eligibility. See [validation details](resource-json.md#validating-a-document-offline).
 After startup recovery, activated nodes apply newly learned definitions live.
 Local mutations and automatic placement pause during that transition while
-backend, hook, lease and peer work continue. Projection/transport failures retain
+backend, hook, lease and peer work continue. Transport failures retain
 fences for retry; failed backend cleanup requires repair and verified restart
 cleanup. See [live application](resource-json.md#activated-startup-recovery).
 
@@ -180,7 +180,7 @@ Hosts from `[node]` sections are imported in alphabetical order and get the numb
 
 # Recovery
 
-With the packaged configuration file, a host keeps its cluster state in `/var/lib/lcs` and a readable copy of the resources in `/etc/lcs/resources.json`. With another file `/path/x.conf` these are `/path/x.conf.state` and `/path/x.conf.resources.json`.
+With the packaged configuration file, a host keeps its cluster state in `/var/lib/lcs`. With another file `/path/x.conf` this is `/path/x.conf.state`. `lcs config export` shows the resources.
 
 **Do not restore `/var/lib/lcs` from a backup or snapshot, and do not copy it to another host.** It contains what this host has promised to the others. Clear it instead and add the host again, as described below. What is worth backing up is the exported configuration:
 
@@ -191,7 +191,7 @@ lcs config export > lcs-backup.json
 To *clear the state* of a host means, while `lcsd` is stopped there:
 
 ```
-rm -rf /var/lib/lcs/* /etc/lcs/resources.json
+rm -rf /var/lib/lcs/*
 ```
 
 ## One host does not start, or lost its state

@@ -87,29 +87,7 @@ start_node node1
 LCS_PIDS[0]="${LCS_PIDS[-1]}"
 wait_until 40 'origin restart admission' admitted_revision node1 12
 "$LCS" -s "$(node_socket node1)" --json --request-id edit-priority resource update vip1 priority=66 >"$TEST_TMP/restarted-retry.json"
-# A committed edit with blocked projection returns pending, never applied/rejected.
-snapshot="$(node_config node1).resources.json"
-mv "$snapshot" "$TEST_TMP/before-block.json"
-ln -s "$(node_config node1).state/agreement.json" "$snapshot"
-for attempt in {1..20}; do
-    result=0
-    "$LCS" -s "$(node_socket node1)" --json --request-id blocked-admission resource update vip1 priority=99 >"$TEST_TMP/pending.json" || result=$?
-    (( result != 1 )) && break
-    grep -Eq 'busy|not admitted' "$TEST_TMP/pending.json" || die 'blocked edit rejected before submission'
-    sleep 0.2
-done
-(( result == 2 )) || die "blocked committed edit returned $result"
-python3 - "$TEST_TMP/pending.json" <<'PYTHON'
-import json,sys
-s=json.load(open(sys.argv[1])); assert s['result']=='pending' and s['committed_revision']==13 and s['applied_revision'] is None,s
-assert s['code']=='committed-blocked' and 'config status' in s['reason'],s
-PYTHON
-retry_result=0
-"$LCS" -s "$(node_socket node1)" --json --request-id blocked-admission resource update vip1 priority=99 >"$TEST_TMP/pending-retry.json" || retry_result=$?
-(( retry_result == 2 )) || die 'exact blocked retry lost commitment'
-grep -Fq 'committed-blocked' "$TEST_TMP/pending-retry.json" || die 'exact retry omitted current projection failure'
-rm "$snapshot"
-for node in node1 node2 node3; do wait_until 40 "$node repaired projection" admitted_revision "$node" 13; done
+mutation after-restart 13 resource update vip1 priority=99
 # Disconnect only after original intent is published; no response is consumed.
 python3 - "$LCS" "$(node_socket node1)" <<'PYTHON'
 import json,socket,struct,subprocess,sys,time

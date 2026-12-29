@@ -719,40 +719,10 @@ static void test_recovery_manager_absent_peer(void)
     lcs_config_startup_t empty = {0}; cleanup(&empty);
 }
 
-static void recovery_projection_open(void)
+/* The state directory stays open in cleanup(). */
+static void bind_storage(void)
 {
-    bool was_forbidden = forbid_io; forbid_io = false;
-    lcs_config_bootstrap_t *bootstrap = &g_state.config_bootstrap;
-    bootstrap->state = store; bootstrap->initialization_locked = true;
-    assert(!mkdirat(store.directory_fd, "snapshots", 0700));
-    char path[128]; snprintf(path, sizeof(path), "%s/snapshots", directory);
-    assert(!lcs_config_store_open(&bootstrap->snapshots, path, error, sizeof(error)));
-    assert(!unlinkat(bootstrap->snapshots.directory_fd, "lock", 0));
-    close(bootstrap->snapshots.lock_fd); bootstrap->snapshots.lock_fd = -1;
-    strcpy(bootstrap->snapshot_name, "resources.json");
-    forbid_io = was_forbidden;
-}
-
-static void recovery_projection_matches(const lcs_config_value_t *value)
-{
-    char *document; size_t length;
-    lcs_config_bootstrap_t *bootstrap = &g_state.config_bootstrap;
-    assert(!lcs_config_store_read(&bootstrap->snapshots, bootstrap->snapshot_name,
-        &document, &length, value->length + 1, error, sizeof(error)));
-    assert(length == value->length && !memcmp(document, value->document, length)); free(document);
-    struct stat st;
-    assert(!fstatat(bootstrap->snapshots.directory_fd, bootstrap->snapshot_name, &st, AT_SYMLINK_NOFOLLOW));
-    assert(S_ISREG(st.st_mode) && (st.st_mode & 0777) == 0600);
-}
-
-static void recovery_projection_close(void)
-{
-    assert(g_state.config_coordinator.storage.pid <= 0);
-    lcs_config_bootstrap_t *bootstrap = &g_state.config_bootstrap;
-    assert(!unlinkat(bootstrap->snapshots.directory_fd, bootstrap->snapshot_name, 0) || errno == ENOENT);
-    assert(!unlinkat(bootstrap->snapshots.directory_fd, ".resources.json.tmp", 0) || errno == ENOENT);
-    lcs_config_store_close(&bootstrap->snapshots);
-    assert(!unlinkat(store.directory_fd, "snapshots", AT_REMOVEDIR));
+    g_state.config_bootstrap.state = store; g_state.config_bootstrap.initialization_locked = true;
 }
 
 static void recovery_live_target(void)
@@ -806,7 +776,7 @@ static void test_concrete_recovery_tables(void)
     memset(&g_state, 0, sizeof(g_state));
     g_state.cfg = *runtime.base; strcpy(g_state.cfg.resources[0].systemd_unit, "wrong-ini.service");
     g_state.config_runtime = runtime; memset(&runtime, 0, sizeof(runtime));
-    recovery_projection_open();
+    bind_storage();
     g_state.self_index = 0; g_state.instance_id = 900;
     for (size_t i = 0; i < g_state.cfg.node_count; i++) g_state.peers[i].fd = -1;
     recovery_bus_t bus = {0}; lcs_config_recovery_t managers[2] = {{0}};
@@ -852,8 +822,7 @@ static void test_concrete_recovery_tables(void)
     recovery_install_t other = {.manager = &managers[1]};
     assert(!lcs_config_recovery_start(&managers[0], &g_state.config_coordinator, &bus.stops[0], 900, lcs_config_recovery_live_install, &live));
     assert(!lcs_config_recovery_start(&managers[1], &peer_coordinator, &bus.stops[1], 901, recovery_install, &other));
-    assert(!symlinkat("../agreement.json", g_state.config_bootstrap.snapshots.directory_fd, "resources.json"));
-    bool checked = false, checked_retry = false, repaired_projection = false;
+    bool checked = false, checked_retry = false;
     for (unsigned i = 0; i < 10000; i++)
     {
         if (!checked && managers[0].phase == LCS_CONFIG_RECOVERY_INSTALL)
@@ -886,23 +855,12 @@ static void test_concrete_recovery_tables(void)
         manager_tick(&bus, managers);
         for (size_t n = 0; n < 2; n++)
             if (managers[n].phase == LCS_CONFIG_RECOVERY_BLOCKED)
-            {
-                if (!n && !repaired_projection && g_state.config_coordinator.completed_projections && g_state.config_coordinator.last_projection_result)
-                {
-                    assert(managers[n].blocked_phase == LCS_CONFIG_RECOVERY_INSTALL && live.attempt == 0 && live_cancellations == 3);
-                    assert(!g_state.config_coordinator.failed && !g_state.config_runtime.agreement.poisoned && !g_state.config_runtime.application.poisoned);
-                    assert(g_state.config_runtime.application.applied.revision == 2 && g_state.config_runtime.application.pending.revision == 3);
-                    assert(g_state.cfg.resource_count == 2 && g_state.lease_grants[0].promised_epoch == 100);
-                    assert(!unlinkat(g_state.config_bootstrap.snapshots.directory_fd, "resources.json", 0));
-                    repaired_projection = true;
-                }
-                    (void)lcs_config_recovery_retry(&managers[n]);
-            }
+                (void)lcs_config_recovery_retry(&managers[n]);
         if (managers[0].phase == LCS_CONFIG_RECOVERY_READY && managers[1].phase == LCS_CONFIG_RECOVERY_READY) break;
         if (i == 9999) fprintf(stderr, "live recovery states %u/%u errors %s / %s\n", managers[0].phase, managers[1].phase, managers[0].error, managers[1].error);
         assert(i < 9999); usleep(1000);
     }
-    assert(checked && checked_retry && repaired_projection && live_cancellations == 6 && live.attempt == 1);
+    assert(checked && checked_retry && live_cancellations == 6 && live.attempt == 1);
     assert(g_state.cfg.resource_count == 3 && !strcmp(g_state.cfg.resources[1].name, "a_parent"));
     assert(g_state.resources[1].epoch == 50 && !memcmp(&g_state.lease_grants[1], &promised, sizeof(promised)));
     assert(g_state.resources[1].disabled && g_state.resources[1].disabled_generation == 10);
@@ -914,8 +872,6 @@ static void test_concrete_recovery_tables(void)
     assert(!g_state.lease_grants[0].promised_epoch && !g_state.lease_grants[2].promised_epoch && !g_state.resources[2].disabled_generation);
     assert(g_state.resource_generation.revision == 3 && !g_state.resource_generation_admitted && g_state.config_runtime.requires_recovery);
     assert(!g_state.voting_ready && !g_state.votes_seen && !lcs_config_coordinator_can_vote(&g_state.config_coordinator));
-    recovery_projection_matches(&g_state.config_runtime.agreement.committed);
-    assert(g_state.config_coordinator.completed_projections == 2);
     assert(bus.stops[0].verified == 3 && !g_state.config_hold_until_ms);
     resource_runtime_t retained = g_state.resources[1]; lease_grant_t private_grant = g_state.lease_grants[1];
     sync_peer(1, 901); /* Cached observations must be discarded at sync admission. */
@@ -959,7 +915,6 @@ static void test_concrete_recovery_tables(void)
     const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "barrier.json", "lock"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) assert(!unlinkat(peer_store.directory_fd, names[i], 0));
     lcs_config_store_close(&peer_store); assert(!rmdir(path));
-    recovery_projection_close();
     runtime = g_state.config_runtime; memset(&g_state, 0, sizeof(g_state));
     lcs_config_startup_t empty = {0}; cleanup(&empty);
 }
@@ -968,7 +923,7 @@ static void test_concrete_quorum_recovery_tables(void)
 {
     setup(false, true); memset(&g_state, 0, sizeof(g_state));
     g_state.cfg = *runtime.base; g_state.config_runtime = runtime; memset(&runtime, 0, sizeof(runtime));
-    recovery_projection_open();
+    bind_storage();
     g_state.self_index = 2; g_state.instance_id = 902;
     for (size_t i = 0; i < g_state.cfg.node_count; i++) g_state.peers[i].fd = -1;
     live_cancellations = 0;
@@ -982,20 +937,15 @@ static void test_concrete_quorum_recovery_tables(void)
     for (unsigned i = 0; i < 5000; i++)
     {
         assert(lcs_config_recovery_process(&manager, lcs_now_ms()) >= 0);
-        if (g_state.config_coordinator.phase == LCS_CONFIG_COORD_PROJECTING) break;
+        if (manager.phase == LCS_CONFIG_RECOVERY_INSTALL) break;
         assert(i < 4999); usleep(1000);
     }
-    assert(live.projection.completion == 1 && live.attempt == 0);
-    for (unsigned i = 0; g_state.config_coordinator.storage.pid > 0 && i < 5000; i++)
-    { (void)lcs_config_coordinator_process(&g_state.config_coordinator, lcs_now_ms()); usleep(1000); }
-    assert(g_state.config_coordinator.storage.pid <= 0 && g_state.config_coordinator.projected_revision == 2);
-    recovery_projection_matches(&g_state.config_runtime.agreement.committed);
-    /* Learn a newer checkpoint before the adapter observes its old publication
-     * completion. It must publish 4, even while its installation target is 2. */
+    assert(live.attempt == 0);
+    /* Learn a newer checkpoint before the older target is installed. */
     char *document; size_t length;
     assert(!lcs_resource_config_encode(&g_state.cfg, 4, &document, &length, error, sizeof(error)));
     lcs_config_value_t value = {0};
-    assert(!lcs_config_value_init(&value, g_state.config_runtime.base, "publication-checkpoint-4", document, length, error, sizeof(error)));
+    assert(!lcs_config_value_init(&value, g_state.config_runtime.base, "learned-checkpoint-4", document, length, error, sizeof(error)));
     lcs_config_agreement_job_t job = {.action = LCS_CONFIG_CHECKPOINT, .ballot = 128, .voters = 5, .value = &value};
     strcpy(job.parent_digest, g_state.config_runtime.agreement.committed.digest);
     assert(!lcs_config_coordinator_start_checkpoint(&g_state.config_coordinator, &job, error, sizeof(error)));
@@ -1003,7 +953,6 @@ static void test_concrete_quorum_recovery_tables(void)
     for (unsigned i = 0; i < 5000; i++)
     {
         assert(lcs_config_recovery_process(&manager, lcs_now_ms()) >= 0);
-        if (g_state.config_coordinator.projected_revision != 4) assert(live.attempt == 0);
         if (manager.phase == LCS_CONFIG_RECOVERY_READY && g_state.config_runtime.application.applied.revision == 4) break;
         assert(i < 4999); usleep(1000);
     }
@@ -1011,9 +960,7 @@ static void test_concrete_quorum_recovery_tables(void)
     assert(manager.phase == LCS_CONFIG_RECOVERY_READY && live.attempt == 2 && live_cancellations == 6);
     assert(g_state.cfg.resource_count == 2 && g_state.resource_generation.revision == 4 && !g_state.resource_generation_admitted);
     assert(g_state.config_application_remapping && g_state.config_runtime.requires_recovery && !g_state.voting_ready);
-    assert(g_state.config_coordinator.completed_projections == 2 && g_state.config_coordinator.projected_revision == 4);
     assert(access(trace, F_OK) < 0 && errno == ENOENT);
-    recovery_projection_matches(&g_state.config_runtime.agreement.committed);
     g_state.resources[0].epoch = 30; g_state.lease_grants[0].promised_epoch = 37;
     assert(!lcs_config_recovery_live_begin_admission(&live, error, sizeof(error)));
     assert(!lcs_config_recovery_process(&manager, lcs_now_ms()));
@@ -1035,7 +982,6 @@ static void test_concrete_quorum_recovery_tables(void)
     }
     lcs_config_value_clear(&value);
     assert(g_state.resources[0].epoch == 30 && g_state.lease_grants[0].promised_epoch == 37);
-    recovery_projection_matches(&g_state.config_runtime.agreement.committed);
     assert(!lcs_config_recovery_live_begin_admission(&live, error, sizeof(error)));
     assert(!lcs_config_recovery_process(&manager, lcs_now_ms()));
     g_state.voting_not_before_ms = 0; sync_peer(0, 900);
@@ -1043,45 +989,7 @@ static void test_concrete_quorum_recovery_tables(void)
     assert(manager.phase == LCS_CONFIG_RECOVERY_COMPLETE && live.admitted && !g_state.config_runtime.requires_recovery);
     assert(g_state.resources[0].epoch == 30 && g_state.lease_grants[0].promised_epoch == 37 && !g_state.config_application_fenced);
     assert(access(trace, F_OK) < 0 && errno == ENOENT);
-    close_admitted_manager(&manager); recovery_projection_close(); runtime = g_state.config_runtime; memset(&g_state, 0, sizeof(g_state));
-    lcs_config_startup_t empty = {0}; cleanup(&empty);
-}
-
-static void test_recovery_projection_cancellation(void)
-{
-    setup(false, true); memset(&g_state, 0, sizeof(g_state));
-    g_state.cfg = *runtime.base; g_state.config_runtime = runtime; memset(&runtime, 0, sizeof(runtime));
-    recovery_projection_open(); g_state.self_index = 2; g_state.instance_id = 902;
-    for (size_t i = 0; i < g_state.cfg.node_count; i++) g_state.peers[i].fd = -1;
-    live_cancellations = 0;
-    lcs_config_recovery_t manager = {0}; lcs_config_recovery_live_t live = {0};
-    assert(!lcs_config_recovery_live_prepare(&live, &manager, -1, error, sizeof(error)));
-    lcs_config_coordinator_init(&g_state.config_coordinator, &g_state.config_runtime, &g_state.config_readiness);
-    assert(!lcs_config_coordinator_recover(&g_state.config_coordinator));
-    lcs_config_claims_t ready = {.stopped = 9, .cleared = 9, .cleared_verified = 1};
-    lcs_config_stops_observe(&g_state.config_stops, 0, &ready);
-    assert(!lcs_config_recovery_start(&manager, &g_state.config_coordinator, &g_state.config_stops, 902, lcs_config_recovery_live_install, &live));
-    stop_writer_sync = true;
-    for (unsigned i = 0; i < 5000; i++)
-    {
-        assert(lcs_config_recovery_process(&manager, lcs_now_ms()) >= 0);
-        if (g_state.config_coordinator.phase == LCS_CONFIG_COORD_PROJECTING) break;
-        assert(i < 4999); usleep(1000);
-    }
-    pid_t writer = g_state.config_coordinator.storage.pid; assert(writer > 0 && live.attempt == 0);
-    bool stopped = false;
-    for (unsigned i = 0; i < 5000; i++)
-    {
-        int status; pid_t got = waitpid(writer, &status, WNOHANG | WUNTRACED);
-        if (got > 0) { assert(WIFSTOPPED(status)); stopped = true; break; }
-        assert(i < 4999); usleep(1000);
-    }
-    assert(stopped && live.projection.completion == 1 && !lcs_config_coordinator_can_close(&g_state.config_coordinator));
-    stop_manager(&manager); stop_writer_sync = false;
-    assert(g_state.config_coordinator.storage.pid <= 0 && !g_state.config_coordinator.completed_projections && !g_state.config_coordinator.completed_applications);
-    assert(g_state.config_runtime.agreement.poisoned && g_state.config_runtime.requires_recovery && !g_state.resource_generation_admitted);
-    assert(g_state.config_runtime.application.applied.revision == 2 && !g_state.config_runtime.application.pending.document);
-    recovery_projection_close(); runtime = g_state.config_runtime; memset(&g_state, 0, sizeof(g_state));
+    close_admitted_manager(&manager); runtime = g_state.config_runtime; memset(&g_state, 0, sizeof(g_state));
     lcs_config_startup_t empty = {0}; cleanup(&empty);
 }
 
@@ -1091,7 +999,7 @@ static void test_recovery_admission_interruption(void)
     {
         setup(false, true); memset(&g_state, 0, sizeof(g_state));
         g_state.cfg = *runtime.base; g_state.config_runtime = runtime; memset(&runtime, 0, sizeof(runtime));
-        recovery_projection_open(); g_state.self_index = 2; g_state.instance_id = 902;
+        bind_storage(); g_state.self_index = 2; g_state.instance_id = 902;
         for (size_t i = 0; i < g_state.cfg.node_count; i++) g_state.peers[i].fd = -1;
         live_cancellations = 0;
         lcs_config_recovery_t manager = {0}; lcs_config_recovery_live_t live = {0};
@@ -1121,7 +1029,7 @@ static void test_recovery_admission_interruption(void)
         assert(!live.synchronizing && !live.admitted && !g_state.resource_generation_admitted && g_state.config_application_remapping);
         assert(!g_state.voting_ready && !g_state.votes_seen && g_state.config_application_fenced && g_state.config_runtime.requires_recovery);
         assert(g_state.lease_grants[0].promised_epoch == 17);
-        recovery_projection_close(); runtime = g_state.config_runtime; memset(&g_state, 0, sizeof(g_state));
+        runtime = g_state.config_runtime; memset(&g_state, 0, sizeof(g_state));
         lcs_config_startup_t empty = {0}; cleanup(&empty);
     }
 }
@@ -1144,7 +1052,7 @@ static void test_chosen_activation_recovery(void)
         }
         memset(&g_state, 0, sizeof(g_state)); g_state.cfg = *runtime.base;
         g_state.config_runtime = runtime; memset(&runtime, 0, sizeof(runtime));
-        recovery_projection_open(); g_state.self_index = q ? 2 : 0; g_state.instance_id = q ? 902 : 900;
+        bind_storage(); g_state.self_index = q ? 2 : 0; g_state.instance_id = q ? 902 : 900;
         for (size_t i = 0; i < g_state.cfg.node_count; i++) g_state.peers[i].fd = -1;
         lcs_config_recovery_t manager = {0}; lcs_config_recovery_live_t live = {0};
         live_cancellations = 0; live_reload = live_cancel_bump = false;
@@ -1224,7 +1132,6 @@ static void test_chosen_activation_recovery(void)
             assert(g_state.config_runtime.application.applied.revision == 1 && g_state.resource_generation_enabled);
             assert(g_state.config_runtime.application.history[0].document && !g_state.config_runtime.application.history[0].revision);
             assert(access(trace, F_OK) < 0 && errno == ENOENT);
-            recovery_projection_matches(&g_state.config_runtime.agreement.committed);
             assert(!lcs_config_recovery_live_begin_admission(&live, error, sizeof(error)));
             assert(!lcs_config_recovery_process(&manager, lcs_now_ms()));
             g_state.voting_not_before_ms = 0; sync_peer(0, 900);
@@ -1232,7 +1139,7 @@ static void test_chosen_activation_recovery(void)
             assert(live.admitted && !g_state.config_runtime.requires_recovery && !g_state.config_application_remapping);
             close_admitted_manager(&manager);
         }
-        recovery_projection_close(); runtime = g_state.config_runtime; memset(&g_state, 0, sizeof(g_state));
+        runtime = g_state.config_runtime; memset(&g_state, 0, sizeof(g_state));
         lcs_config_startup_t empty = {0}; cleanup(&empty);
     }
 }
@@ -1246,7 +1153,7 @@ int main(void)
     test_recovery_manager_skew_and_repairs(); test_quorum_recovery_manager_and_cancellation();
     test_recovery_manager_storage_failure_and_worker_stop(); test_recovery_manager_absent_peer();
     test_concrete_recovery_tables(); test_concrete_quorum_recovery_tables();
-    test_recovery_projection_cancellation(); test_recovery_admission_interruption();
+    test_recovery_admission_interruption();
     test_chosen_activation_recovery();
     puts("authoritative startup cleanup, pending receipt recovery and worker lifetime unit tests passed");
     return 0;

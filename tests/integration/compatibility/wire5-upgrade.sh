@@ -42,7 +42,7 @@ done
 wait_for_owner node1 node1
 if [[ "$LCS_WIRE5_HAS_ALLOW_FROM" == 0 ]]; then
     for node in node2 node3; do
-        [[ ! -e "$(node_config "$node").resources.json" && ! -d "$(node_config "$node").state" ]] ||
+        [[ ! -d "$(node_config "$node").state" ]] ||
             die "released legacy member unexpectedly prepared dynamic state"
     done
 fi
@@ -152,7 +152,7 @@ log "and upgrading once more"
 for pid in "${LCS_PIDS[@]}"; do kill "$pid"; wait "$pid" 2>/dev/null || true; done
 LCS_PIDS=(); LCSD="$new_daemon"
 for node in node1 node2 node3; do
-    rm -rf "$(node_config "$node").state" "$(node_config "$node").resources.json"
+    rm -rf "$(node_config "$node").state"
     grep -q '^allow_from' "$(node_config "$node")" || sed -i '/^\[cluster\]$/a allow_from = 127.0.0.0/8' "$(node_config "$node")"
     start_node "$node"
 done

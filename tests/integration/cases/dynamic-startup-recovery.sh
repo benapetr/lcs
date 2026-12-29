@@ -118,11 +118,10 @@ for node in node1 node2 node3; do
 import json, sys
 from pathlib import Path
 config = Path(sys.argv[1])
-projection = json.loads(Path(str(config) + '.resources.json').read_text())
-assert projection['revision'] == 3
-assert projection['resources']['vip1']['address'] == '127.0.0.202/32'
 catalog = json.loads(Path(str(config) + '.state/application.json').read_text())
-assert json.loads(catalog['applied']['document'])['revision'] == 3 and catalog['pending'] is None
+applied = json.loads(catalog['applied']['document'])
+assert applied['revision'] == 3 and catalog['pending'] is None
+assert applied['resources']['vip1']['address'] == '127.0.0.202/32'
 PY
 done
 assert_no_vip_ops_in_log node3
@@ -131,13 +130,11 @@ grep -Fq '|1|127.0.0.201/32' "$LCS_RECOVERY_TRACE" || die 'applied backend clean
 ! grep -Fq '127.0.0.203/32' "$LCS_RECOVERY_TRACE" || die 'cleanup used edited INI definitions'
 ! grep -q '^node3|' "$LCS_RECOVERY_TRACE" || die 'quorum-only node ran cleanup hooks'
 stop_node node2
-rm "$(node_config node2).resources.json"
 start_node node2
 wait_for_socket node2
-wait_until 35 'node2 admission after restart with missing projection' admitted node2
+wait_until 35 'node2 admission after another restart' admitted node2
 wait_for_quorum node2
 node_status_has node2 'vip1 127.0.0.202/32 dev=lo' || die 'restart loaded stale INI definitions'
-[[ -f "$(node_config node2).resources.json" ]] || die 'restart did not restore projection'
 
 for node in node1 node3; do
     python3 - "$TEST_TMP/$node-requests.json" "$(node_config "$node").state/requests.json" <<'PYTEST'

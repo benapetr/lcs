@@ -6,7 +6,7 @@ source "$SCRIPT_DIR/../lib.sh"
 trap cleanup_cluster EXIT
 
 # The steps of "Recovery" in docs/manual.md. Keep both in step.
-clear_state() { rm -rf "$(node_config "$1").state" "$(node_config "$1").resources.json"; }
+clear_state() { rm -rf "$(node_config "$1").state"; }
 has_vip() { status_text "$1" | grep -Eq "^ *$2 .* state=active"; }
 
 start_waiting_hosts node1 node2 node3

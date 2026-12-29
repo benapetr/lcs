@@ -358,7 +358,7 @@ static void test_request_metadata_gates_and_completions(void)
     assert(!lcs_config_coordinator_can_vote(&coordinator));
     await_request_ready();
     assert(runtime.requests.store && coordinator.completed_requests == 1 && !coordinator.last_request_result);
-    assert(!coordinator.completed_votes && !coordinator.completed_applications && !coordinator.completed_projections);
+    assert(!coordinator.completed_votes && !coordinator.completed_applications);
     coordinator.completed_requests = UINT64_MAX;
     job.action = LCS_CONFIG_REQUEST_OBSERVE;
     assert(lcs_config_coordinator_start_requests(&coordinator, &job, error, sizeof(error)) < 0);
@@ -403,7 +403,7 @@ static void test_request_metadata_gates_and_completions(void)
     assert(!lcs_config_coordinator_start_requests(&coordinator, &job, error, sizeof(error)));
     await_request_ready();
     assert(coordinator.completed_requests == 6 && coordinator.last_request_result == LCS_CONFIG_REQUEST_EXISTS && runtime.requests.records[0].committed);
-    assert(coordinator.completed_votes == 1 && !coordinator.completed_applications && !coordinator.completed_projections);
+    assert(coordinator.completed_votes == 1 && !coordinator.completed_applications);
     assert(runtime.application.applied.revision == 0 && coordinator.application_owner == &owner);
     job.action = LCS_CONFIG_REQUEST_RESERVE;
     strcpy(job.parent_digest, vote.parent_digest);

@@ -123,9 +123,8 @@ dynamic-cluster backend transition test.
    before their replies. No backend changes occur merely because a proposal was
    received or an acceptor voted. Once a value is chosen it cannot be rolled back
    because application failed; finish learning and repair application instead.
-3. Persist the learned decision before reporting it committed. Publish
-   `resources.json` as a projection of that decision. Do not start new backends
-   yet. A projection write failure leaves a committed but pending operation.
+3. Persist the learned decision before reporting it committed. Do not start new
+   backends yet.
 4. Before any local backend operation, persist the last-applied definitions,
    incarnations and the complete cleanup obligations for the transition. This
    catalog must include the old backend details and stop hooks, rather than only
@@ -162,7 +161,6 @@ must not silently weaken its current barriers.
 | Durable state at interruption | Required recovery |
 | --- | --- |
 | Promise or accepted value, no known decision | Recover agreement; a replacement proposer must carry forward any chosen value. Do not assume abort. |
-| Decision committed, projection stale/missing | Verify the local journal/history and rewrite the projection; never reload resource authority from INI. |
 | Cleanup catalog persisted, backend action interrupted | Retry/probe cleanup conservatively using recorded old definitions. Do not vote or host affected resources until resolved. |
 | Cleanup finished, applied marker not persisted | Repeat idempotent reconciliation; do not infer application from a missing backend alone. |
 | Applied marker persisted | Recover the matching incarnation catalog, perform ordinary lease restart recovery, then rejoin resource voting. |
@@ -191,7 +189,7 @@ allow a former minority or stale restored majority to overwrite current history.
 Automatic repair of lost agreement state and membership reconfiguration remain
 unsupported; operators must retain a verified majority's durable state or stop
 and fence the cluster before an explicit history reset. Backup/restore tooling
-must capture journal and application catalogs together, never only resources.json.
+must capture journal and application catalogs together.
 
 ## Implemented local application catalog
 
@@ -256,7 +254,7 @@ the activated daemon manager drives them. Missing-history catch-up remains pendi
 
 `config_reconcile.c` implements the local ordering state machine. It requires an
 explicit start after durable activation authorization and startup fencing. The
-activated daemon manager supplies concrete backend/owner/projection callbacks;
+activated daemon manager supplies concrete backend/owner callbacks;
 this module does not install an automatic authority switch or permissive defaults. An already
 current catalog returns done without adapters; callers must separately establish
 ordinary restart and generation admission, including a crash after applied
@@ -324,10 +322,8 @@ writes and shutdown while a writer is stopped at fsync.
 
 `config_live.c` now supplies explicit local quiesce/drain/install/admit callbacks
 for the reconciliation sequencer. It is not started automatically. Initialization
-requires both a projection publisher and a distributed old-owner barrier provider;
-there are no permissive defaults. The publisher receives the latest learned value,
-which may be newer than a pending application, and must complete an idempotent
-asynchronous publication. The owner provider must establish generation-bound
+requires a distributed old-owner barrier provider;
+there are no permissive defaults. The owner provider must establish generation-bound
 stop, lease-expiry or fencing evidence. Gossip and a timer alone are not that
 proof. Unexpected positive provider statuses block the transition.
 
@@ -374,14 +370,7 @@ status, mandatory barriers, sorted remapping, retained ownership/promises,
 replacement identity reset, lease expiry and generation admission. They do not
 yet constitute an end-to-end dynamic-cluster backend transition test.
 
-## Live installation and admission rechecks
-
-The explicit live adapter rechecks latest-learned publication at the final
-table-installation boundary on full and quorum-only members. A decision learned
-while cleanup/owner proof waits must be published even if the saved pending
-target is older. Projection failure blocks before remapping; repair retries
-retain that pending target. Exact installation retries also recheck publication
-without repeating indexed-session cancellation or remapping.
+## Live admission rechecks
 
 Live generation admission discards cached peer sync/voting flags on entry and
 keeps every resource grant fenced while permitting matching-generation restart
@@ -393,37 +382,6 @@ invalidates synchronization; a retry must synchronize again. Only the sequencer'
 completion callback releases resource fences after transferring its hold.
 The activated daemon manager now drives these adapters for learned-definition
 updates after startup admission. Public definition commands use the guarded submission path described below.
-
-## Durable projection publisher
-
-`config_projection.c` supplies the concrete asynchronous publisher used by
-`lcs_config_live_init_with_projection()`. It borrows the bootstrap snapshot
-directory and the reconciliation coordinator; these must remain open until the
-shared worker exits. The distributed owner barrier is still a required caller
-provider. Neither initializer starts automatic daemon application.
-
-Publication shares the single storage worker with configuration agreement and
-application markers. Only the latest learned dynamic value may be submitted,
-after frozen initialization and the durable activation barrier. The child writes
-the exact schema-2 document, including revision and incarnation metadata, using
-private mode-0600 replacement, file fsync, rename and directory fsync. Parent
-polling performs no filesystem I/O. Agreement and application records remain the
-authority; `resources.json` is a derived projection, never a new decision.
-
-Completion identifies the published revision and value digest. If a newer
-checkpoint arrived before the callback observes completion, it schedules the
-latest projection before reporting success. Repeated calls for the same completed
-value require no new write. A known projection file error blocks application and
-clears that receipt, while retaining healthy agreement/application handles for
-retry after repair. A failure after rename may already have replaced the file;
-retry rewrites the authoritative value. A cancelled, broken or uncertain worker
-retains the existing conservative recovery requirement and must be reaped before
-storage closes. Startup must rewrite/verify projection from recovered authority;
-an in-memory publication receipt does not survive restart.
-
-Tests cover shared-writer exclusion, delayed fsync, exact contents and permissions,
-superseded completion, retry after directory fsync failure, symlink rejection,
-cancellation lifetime, and publication through the local application adapter.
 
 ## Stop claims
 
@@ -659,9 +617,8 @@ requires valid recovered authority and a nonzero applied schema-2 catalog, no
 peer/CLI/handshake sessions, no indexed operations or workers (including removed
 resource slots), and no existing ownership epochs or private lease promises.
 It decodes the exact last-applied definitions from durable state, never the INI
-resource table or a newer pending target. The bootstrap must be frozen with no
-legacy snapshot writer/queued refresh, matching state-directory/lock descriptors,
-and an open projection directory/name. Static settings must still pass the
+resource table or a newer pending target. The bootstrap must be frozen with
+matching state-directory/lock descriptors. Static settings must still pass the
 ordinary resource-only candidate boundary.
 
 Preparation establishes global definition/remapping fences before cancellation,
@@ -705,46 +662,6 @@ state and a quorum-only concrete installation that performs no backend hooks.
 The transport cancellation is simulated in this harness; live daemon/lab startup
 is not claimed. No wire layout, public command or release version changes.
 
-## Recovery projection publication barrier
-
-The concrete recovery adapter now owns a `config_projection` provider borrowing
-the daemon's frozen bootstrap and shared storage coordinator. Every successful
-installation callback requires the **latest learned** value to have been durably
-published to `resources.json`. This includes already-current startup tables,
-quorum-only installations and idempotent retries after generation-session changes.
-Publication is a derived-file obligation, not a decision or ownership certificate.
-
-An existing pending application may be older than the learned checkpoint. The
-adapter publishes the checkpoint, then installs its original immutable pending
-target after the owner barrier. It never overwrites the projection with that
-older target. If a checkpoint advances before a prior projection completion is
-observed, the provider consumes that completion but publishes the new revision
-before reporting success. Completion binds to the coordinator's revision/digest;
-BEGIN/FINISH and projection jobs share the same single writer.
-
-The callback validates its target, mapping, cleanup, owner proof and outstanding
-workers before starting publication. No table changes, generation-session closure
-or promise remapping occur until publication succeeds. A successful projection
-never bypasses catalog application.
-
-Known destination errors (including an unsafe symlink) leave agreement/application
-handles healthy and retain the pending target, old tables, promises and global
-fences. Repair the destination and explicitly retry the blocked installation;
-the provider publishes the current learned value again. A cancelled or broken
-shared writer retains the normal uncertainty requirement and needs disk recovery.
-The bootstrap, state lock and projection directory remain borrowed/immutable until
-the shared writer has exited. Shutdown cancels and reaps that writer before the
-outer owner may close its descriptors, including when the child was stopped
-inside fsync. Parent event-loop code performs no projection fsync/rename.
-
-Regressions cover a full-member symlink failure and repair before table changes,
-a quorum-only checkpoint advancing before an earlier publication is observed,
-exact file contents and mode, and cancellation of a stopped projection writer.
-They verify the application/voting hold, recovery fences and unadmitted generation
-remain intact. Projection errors cannot fall back to INI or turn file edits into
-committed definitions. The startup manager below now drives this publisher;
-there is no wire or catalog format change.
-
 ## Explicit generation and restart admission handoff
 
 `lcs_config_recovery_live_begin_admission()` starts a second stage from exact
@@ -754,7 +671,7 @@ provider callbacks (step, cancel, complete); it installs no permissive admission
 or timeout defaults. Revision-zero initialization cannot use this handoff.
 
 At entry the applied value must equal the latest committed decision, its exact
-definitions/generation must be installed, its projection must be published, and
+definitions/generation must be installed, and
 the writer must be idle. Full members must have retired the exact latest completed
 owner scope, with no pinned receipt, active round or borrowed cleanup worker.
 The verified cleanup/catalog and application/voting hold remain bound throughout.
@@ -830,8 +747,7 @@ The real-process integration regression starts two full members with different
 saved pending revisions and a quorum-only member already applied at the latest
 revision. It checks isolated-node fences, saved historical hook cleanup, exclusion
 of edited INI definitions, failed-cleanup blocking and repair retry,
-convergence/admission/placement, and a node restart
-which recreates a missing projection from the journal. This fixture creates
+convergence/admission/placement, and a node restart. This fixture creates
 offline crash-state records through internal APIs; it is not an administrative
 activation procedure. Missing predecessor history remains unsupported.
 
@@ -840,7 +756,7 @@ reconciler over the transferred coordinator/owner network. New learned decisions
 start application only when the shared writer is available. Backend, hook, lease
 and peer work continue while automatic placement and local mutations pause.
 Completed transitions retain adapter attempts and owner request serials for the
-next decision. Projection and transport failures retry with retained fences and
+next decision. Transport failures retry with retained fences and
 receipts; failed local cleanup proof is never reset by retry. Uncertain durable
 state or lost coordinator eligibility fences and stops the daemon for restart
 recovery. Shutdown stops the reconciler, drains its ordinary resource workers and
@@ -849,11 +765,11 @@ reaps the shared writer before closing its retained plan or borrowed storage.
 A real-process checkpoint fixture advances only a stopped quorum-only store,
 then rejoins over normal wire-6 catch-up. Both full-member processes remain running
 through replacement, creation, priority modification and deletion down to an empty
-catalog. A symlinked projection blocks before old-owner completion; after repair,
+catalog. A failed VIP removal blocks the change; after repair,
 application retries and admits the exact revision. The fixture is not an admin
 mutation or activation interface. Public definition commands use the guarded submission path described below.
 The same case with `LCS_IT_RESTART_DURING_APPLICATION=1` stops a full member while
-its projection is blocked, then verifies pending-catalog restart recovery against
+its cleanup is blocked, then verifies pending-catalog restart recovery against
 the other full member's retained live owner receipt.
 
 ## Durable local admission receipts

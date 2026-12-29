@@ -33,7 +33,7 @@ log 'a reinstalled host must be removed first'
 add_host node1 node2 >/dev/null
 wait_for_hosts node1 '1:node1:online 2:node3:online 3:node2:online'
 kill_host node2
-rm -r "$(node_config node2).state" "$(node_config node2).resources.json"
+rm -r "$(node_config node2).state"
 start_host node2; wait_until_waiting node2
 refused 'if it was reinstalled' add_host node1 node2
 on node1 host remove node2 >/dev/null

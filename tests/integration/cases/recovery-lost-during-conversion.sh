@@ -21,7 +21,7 @@ if node_admitted node1; then die 'the conversion finished without a listed host'
 log 'starting again without the lost host'
 for node in node1 node2; do kill_host "$node"; done
 for node in node1 node2; do
-    rm -rf "$(node_config "$node").state" "$(node_config "$node").resources.json"
+    rm -rf "$(node_config "$node").state"
     sed -i '/^\[node node3\]/,/^$/d' "$(node_config "$node")"
     start_host "$node"
 done

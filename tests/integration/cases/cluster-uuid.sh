@@ -37,15 +37,15 @@ wait_for_admission node2
 log 'a second cluster with the same name and nodes gets its own identity'
 for node in node1 node2 node3; do stop_node "$node"; done
 mkdir "$TEST_TMP/first"
-for node in node1 node2 node3; do mv "$(node_config "$node")".{state,resources.json} "$TEST_TMP/first/"; done
+for node in node1 node2 node3; do mv "$(node_config "$node").state" "$TEST_TMP/first/"; done
 LCS_PIDS=()
 convert
 [[ "$first" != "$ours" ]] || die 'two clusters share one UUID'
 
 log 'a member of the first cluster must not join the second'
 stop_node node2
-rm -r "$(node_config node2)".{state,resources.json}
-cp -r "$TEST_TMP/first/node2.conf.state" "$TEST_TMP/first/node2.conf.resources.json" "$TEST_TMP/"
+rm -r "$(node_config node2).state"
+cp -r "$TEST_TMP/first/node2.conf.state" "$TEST_TMP/"
 start_node node2
 LCS_PIDS[1]="${LCS_PIDS[-1]}"
 wait_for_socket node2

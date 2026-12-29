@@ -72,18 +72,9 @@ static int provider_result(int result, char *err, size_t length)
     return result;
 }
 
-static int publish_current(lcs_config_live_t *live, char *err, size_t length)
-{
-    return provider_result(live->project(live->managed_projection ? &live->projection : live->barrier_context,
-        &g_state.config_runtime.agreement.committed, err, length), err, length);
-}
-
 static int quiesce(void *context, const lcs_config_reconcile_view_t *view, char *err, size_t length)
 {
-    lcs_config_live_t *live = context;
-    if (bind_attempt(live, view, err, length))
-        return -1;
-    return publish_current(live, err, length);
+    return bind_attempt(context, view, err, length) ? -1 : 1;
 }
 
 static bool workers_busy(const resource_runtime_t *resource)
@@ -231,10 +222,6 @@ static int install(void *context, const lcs_config_reconcile_view_t *view, char 
     lcs_config_live_t *live = context;
     if (bind_attempt(live, view, err, length))
         return -1;
-    /* Learning may advance while drain/owner proof waits. Publish the latest
-     * decision again before any table install, including idempotent retries. */
-    int projected = publish_current(live, err, length);
-    if (projected != 1) return projected;
     if (live->installed)
         return definitions_equal(&g_state.cfg, view->target, view->value->revision) ? 1 : -1;
     /* Collection may have completed before a disconnect or cleanup fault.
@@ -384,26 +371,13 @@ static void complete_admission(void *context)
 }
 
 int lcs_config_live_init(lcs_config_live_t *live, int epoll_fd,
-                           lcs_config_live_projection_t project,
                            lcs_config_reconcile_step_t owner_barrier, void *context)
 {
-    if (!project || !owner_barrier)
+    if (!owner_barrier)
         return -1;
     memset(live, 0, sizeof(*live));
-    live->epoll_fd = epoll_fd; live->project = project;
+    live->epoll_fd = epoll_fd;
     live->owner_barrier = owner_barrier; live->barrier_context = context;
-    return 0;
-}
-
-int lcs_config_live_init_with_projection(lcs_config_live_t *live, int epoll_fd,
-                                          lcs_config_coordinator_t *coordinator,
-                                          lcs_config_bootstrap_t *bootstrap,
-                                          lcs_config_reconcile_step_t owner_barrier, void *context)
-{
-    if (!coordinator || !bootstrap || lcs_config_live_init(live, epoll_fd, lcs_config_projection_step, owner_barrier, context))
-        return -1;
-    live->managed_projection = true;
-    lcs_config_projection_init(&live->projection, coordinator, bootstrap);
     return 0;
 }
 
@@ -416,12 +390,9 @@ static int stops_barrier(void *context, const lcs_config_reconcile_view_t *view,
         lcs_now_ms(), &live->verified, err, length);
 }
 
-int lcs_config_live_init_with_stops(lcs_config_live_t *live, int epoll_fd,
-                                    lcs_config_coordinator_t *coordinator,
-                                    lcs_config_bootstrap_t *bootstrap,
-                                    lcs_config_stops_t *stops)
+int lcs_config_live_init_with_stops(lcs_config_live_t *live, int epoll_fd, lcs_config_stops_t *stops)
 {
-    if (!stops || lcs_config_live_init_with_projection(live, epoll_fd, coordinator, bootstrap, stops_barrier, live))
+    if (!stops || lcs_config_live_init(live, epoll_fd, stops_barrier, live))
         return -1;
     live->stops = stops;
     return 0;

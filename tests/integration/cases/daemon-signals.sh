@@ -16,7 +16,6 @@ for i in range(15):
     while time.time()<end and p.poll() is None: p.send_signal(signal.SIGHUP); time.sleep(.001)
     if p.poll() is not None: print('attempt',i,'ended with',p.returncode,p.stderr.read().decode()); sys.exit(1)
     p.kill(); p.wait(); shutil.rmtree(sys.argv[2]+'.state',ignore_errors=True)
-    if os.path.exists(sys.argv[2]+'.resources.json'): os.remove(sys.argv[2]+'.resources.json')
 PY
 
 log 'a host which leaves the cluster can be stopped'

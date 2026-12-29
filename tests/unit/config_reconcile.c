@@ -17,8 +17,8 @@
 
 daemon_state_t g_state;
 static unsigned generation_cancellations;
-static bool generation_reload, expanded_fixture, all_full_fixture, live_mode, project_ready, owners_ready, invalid_owner_result;
-static unsigned released[16], released_count, projected, dropped;
+static bool generation_reload, expanded_fixture, all_full_fixture, live_mode, owners_ready, invalid_owner_result;
+static unsigned released[16], released_count, dropped;
 static bool freeze_mode;
 static unsigned freeze_cancellations;
 void resources_drop_local(int resource_idx, int epoll_fd)
@@ -469,14 +469,6 @@ static void test_generation_installation_and_admission(void)
     lcs_config_value_clear(&first); lcs_config_value_clear(&second); cleanup();
 }
 
-static int project_live(void *context, const lcs_config_value_t *committed, char *err, size_t length)
-{
-    (void)context; (void)err; (void)length;
-    assert(lcs_config_value_equal(committed, &runtime.agreement.committed));
-    projected++;
-    return project_ready ? 1 : 0;
-}
-
 static int owner_live(void *context, const lcs_config_reconcile_view_t *view, char *err, size_t length)
 {
     (void)context; (void)view; (void)err; (void)length;
@@ -540,7 +532,7 @@ static void test_live_drain_and_incarnation_remap(void)
     memset(&g_state, 0, sizeof(g_state));
     g_state.cfg = configs[0]; g_state.self_index = 0; g_state.instance_id = 100;
     g_state.voting_ready = true; g_state.votes_seen = 3;
-    generation_cancellations = 0; generation_reload = false; released_count = projected = 0;
+    generation_cancellations = 0; generation_reload = false; released_count = 0;
     for (size_t i = 0; i < 3; i++)
     {
         g_state.resources[i].owner_node = 0; g_state.resources[i].owner_instance_id = 100;
@@ -551,17 +543,16 @@ static void test_live_drain_and_incarnation_remap(void)
     }
     resource_runtime_t kept = g_state.resources[2]; lease_grant_t grant = g_state.lease_grants[2];
     lcs_config_live_t live;
-    assert(lcs_config_live_init(&live, -1, project_live, NULL, NULL) < 0);
-    assert(!lcs_config_live_init(&live, -1, project_live, owner_live, NULL));
+    assert(lcs_config_live_init(&live, -1, NULL, NULL) < 0);
+    assert(!lcs_config_live_init(&live, -1, owner_live, NULL));
     lcs_config_reconcile_init(&reconcile, &coordinator, lcs_config_live_ops(), &live);
     reconcile.ops.complete_admission = observe_live_completion;
-    live_mode = true; project_ready = owners_ready = invalid_owner_result = false; forbid_io = true;
+    live_mode = true; owners_ready = invalid_owner_result = false; forbid_io = true;
     assert(!lcs_config_reconcile_start(&reconcile));
     until(LCS_CONFIG_RECONCILE_QUIESCE);
     assert(!tick());
     assert(g_state.config_application_fenced && g_state.config_application_drain_mask == 3 && !released_count);
-    assert(projected && resource_config_is_fenced(0) && resource_config_is_fenced(1) && !resource_config_is_fenced(2));
-    project_ready = true;
+    assert(resource_config_is_fenced(0) && resource_config_is_fenced(1) && !resource_config_is_fenced(2));
     until(LCS_CONFIG_RECONCILE_DRAIN);
     assert(!tick() && released_count == 1 && released[0] == 1);
     complete_stopped(1); g_state.resources[1].hook.pid = 999;
@@ -645,188 +636,6 @@ static void test_valid_lease_retention_during_remap(void)
 }
 
 
-/* The projection directory is deliberately separate from the authoritative state. */
-static void projection_open(lcs_config_bootstrap_t *bootstrap)
-{
-    memset(bootstrap, 0, sizeof(*bootstrap));
-    bootstrap->state = store; /* Borrowed; cleanup() owns these descriptors. */
-    bootstrap->initialization_locked = true;
-    assert(!mkdirat(store.directory_fd, "snapshots", 0700));
-    char path[128]; snprintf(path, sizeof(path), "%s/snapshots", directory);
-    assert(!lcs_config_store_open(&bootstrap->snapshots, path, error, sizeof(error)));
-    /* Production snapshot directories borrow the state lock. */
-    assert(!unlinkat(bootstrap->snapshots.directory_fd, "lock", 0));
-    close(bootstrap->snapshots.lock_fd); bootstrap->snapshots.lock_fd = -1;
-    strcpy(bootstrap->snapshot_name, "resources.json");
-}
-
-static void projection_close(lcs_config_bootstrap_t *bootstrap)
-{
-    assert(coordinator.storage.pid <= 0);
-    const char *names[] = {"resources.json", ".resources.json.tmp"};
-    for (size_t i = 0; i < 2; i++)
-        assert(!unlinkat(bootstrap->snapshots.directory_fd, names[i], 0) || errno == ENOENT);
-    lcs_config_store_close(&bootstrap->snapshots);
-    assert(!unlinkat(store.directory_fd, "snapshots", AT_REMOVEDIR));
-}
-
-static void projection_matches(lcs_config_bootstrap_t *bootstrap, const lcs_config_value_t *value)
-{
-    char *data = NULL; size_t length = 0;
-    assert(!lcs_config_store_read(&bootstrap->snapshots, bootstrap->snapshot_name,
-        &data, &length, value->length + 1, error, sizeof(error)));
-    assert(length == value->length && !memcmp(data, value->document, length));
-    free(data);
-    struct stat st;
-    assert(!fstatat(bootstrap->snapshots.directory_fd, bootstrap->snapshot_name, &st, AT_SYMLINK_NOFOLLOW));
-    assert(S_ISREG(st.st_mode) && (st.st_mode & 0777) == 0600);
-}
-
-static void projection_wait(void)
-{
-    for (unsigned i = 0; i < 5000 && coordinator.storage.pid > 0; i++)
-    { (void)lcs_config_coordinator_process(&coordinator, 1000); usleep(1000); }
-    assert(coordinator.storage.pid <= 0);
-}
-
-static void projection_stopped(pid_t writer)
-{
-    for (unsigned i = 0; i < 5000; i++)
-    {
-        int status;
-        if (waitpid(writer, &status, WNOHANG | WUNTRACED) > 0)
-        { assert(WIFSTOPPED(status)); return; }
-        usleep(1000);
-    }
-    assert(!"projection writer did not reach fsync");
-}
-
-static void test_durable_projection(void)
-{
-    setup(false);
-    lcs_config_bootstrap_t bootstrap; projection_open(&bootstrap);
-    lcs_config_projection_t publisher;
-    lcs_config_projection_init(&publisher, &coordinator, &bootstrap);
-    assert(lcs_config_projection_step(&publisher, &runtime.agreement.committed, error, sizeof(error)) < 0);
-    lcs_config_value_t first = successor(&runtime.agreement.committed, false); learn(&first);
-    bootstrap.initialization_locked = false;
-    assert(lcs_config_projection_step(&publisher, &first, error, sizeof(error)) < 0);
-    bootstrap.initialization_locked = true;
-    bootstrap.worker_pid = 123;
-    assert(lcs_config_projection_step(&publisher, &first, error, sizeof(error)) < 0);
-    bootstrap.worker_pid = 0;
-    forbid_io = true; stop_sync = 1;
-    assert(!lcs_config_projection_step(&publisher, &first, error, sizeof(error)));
-    stop_sync = 0;
-    pid_t writer = coordinator.storage.pid; assert(writer > 0);
-    projection_stopped(writer);
-    assert(!lcs_config_projection_step(&publisher, &first, error, sizeof(error)));
-    assert(lcs_config_coordinator_start_application(&coordinator, NULL, NULL, error, sizeof(error)) == 1);
-    struct stat st;
-    assert(fstatat(bootstrap.snapshots.directory_fd, "resources.json", &st, 0) < 0 && errno == ENOENT);
-    assert(!coordinator.completed_projections && !coordinator.completed_applications && !coordinator.completed_votes);
-    assert(!kill(writer, SIGCONT)); projection_wait();
-    assert(lcs_config_projection_step(&publisher, &first, error, sizeof(error)) == 1);
-    projection_matches(&bootstrap, &first);
-    assert(coordinator.completed_projections == 1 && coordinator.projected_revision == 1);
-    assert(lcs_config_projection_step(&publisher, &first, error, sizeof(error)) == 1 && coordinator.storage.pid <= 0);
-    assert(runtime.application.applied.revision == 0 && !runtime.application.pending.document);
-
-    /* Complete a publication, then learn a newer revision before observing it. */
-    coordinator.projected_revision = 0;
-    assert(!lcs_config_projection_step(&publisher, &first, error, sizeof(error)));
-    projection_wait();
-    forbid_io = false;
-    lcs_config_value_t second = successor(&first, true); learn(&second);
-    forbid_io = true;
-    assert(lcs_config_projection_step(&publisher, &first, error, sizeof(error)) < 0);
-    assert(!lcs_config_projection_step(&publisher, &second, error, sizeof(error)));
-    assert(coordinator.storage.pid > 0 && coordinator.projected_revision == 1);
-    projection_wait();
-    assert(lcs_config_projection_step(&publisher, &second, error, sizeof(error)) == 1);
-    projection_matches(&bootstrap, &second);
-
-    /* Retain cleanup obligations even if publication fails after rename. */
-    forbid_io = false;
-    assert(!lcs_config_application_begin(&runtime.application, &runtime.agreement, error, sizeof(error)));
-    forbid_io = true;
-    /* A directory fsync error after rename is retryable for this derived file. */
-    coordinator.projected_revision = 0; fail_sync = 2;
-    assert(!lcs_config_projection_step(&publisher, &second, error, sizeof(error)));
-    fail_sync = 0; projection_wait();
-    assert(lcs_config_projection_step(&publisher, &second, error, sizeof(error)) < 0);
-    assert(!coordinator.failed && !runtime.agreement.poisoned && !runtime.application.poisoned);
-    assert(!coordinator.projected_revision && !coordinator.completed_applications && !coordinator.completed_votes);
-    assert(lcs_config_value_equal(&runtime.agreement.committed, &second));
-    assert(lcs_config_value_equal(&runtime.application.pending, &second) && runtime.application.applied.revision == 0);
-    assert(!lcs_config_projection_step(&publisher, &second, error, sizeof(error)));
-    projection_wait();
-    assert(lcs_config_projection_step(&publisher, &second, error, sizeof(error)) == 1);
-    projection_matches(&bootstrap, &second);
-
-    /* Unsafe destination rejection must not touch the authoritative journal. */
-    assert(!unlinkat(bootstrap.snapshots.directory_fd, "resources.json", 0));
-    assert(!symlinkat("../agreement.json", bootstrap.snapshots.directory_fd, "resources.json"));
-    coordinator.projected_revision = 0;
-    assert(!lcs_config_projection_step(&publisher, &second, error, sizeof(error)));
-    projection_wait();
-    assert(lcs_config_projection_step(&publisher, &second, error, sizeof(error)) < 0 && !coordinator.failed);
-    assert(!unlinkat(bootstrap.snapshots.directory_fd, "resources.json", 0));
-    assert(!lcs_config_projection_step(&publisher, &second, error, sizeof(error)));
-    projection_wait();
-    assert(lcs_config_projection_step(&publisher, &second, error, sizeof(error)) == 1);
-    projection_matches(&bootstrap, &second);
-    projection_close(&bootstrap);
-    lcs_config_value_clear(&first); lcs_config_value_clear(&second); cleanup();
-}
-
-static void test_projection_cancellation(void)
-{
-    setup(false);
-    lcs_config_bootstrap_t bootstrap; projection_open(&bootstrap);
-    lcs_config_value_t first = successor(&runtime.agreement.committed, false); learn(&first);
-    lcs_config_projection_t publisher;
-    lcs_config_projection_init(&publisher, &coordinator, &bootstrap);
-    forbid_io = true; stop_sync = 1;
-    assert(!lcs_config_projection_step(&publisher, &first, error, sizeof(error)));
-    stop_sync = 0;
-    pid_t writer = coordinator.storage.pid; projection_stopped(writer);
-    lcs_config_coordinator_stop(&coordinator);
-    assert(coordinator.storage.pid == writer && !lcs_config_coordinator_can_close(&coordinator));
-    assert(lcs_config_projection_step(&publisher, &first, error, sizeof(error)) < 0);
-    projection_wait();
-    assert(!coordinator.completed_projections && runtime.agreement.poisoned);
-    projection_close(&bootstrap);
-    lcs_config_value_clear(&first); cleanup();
-}
-
-static void test_live_managed_projection(bool quorum_only)
-{
-    setup(quorum_only);
-    lcs_config_bootstrap_t bootstrap; projection_open(&bootstrap);
-    lcs_config_value_t first = successor(&runtime.agreement.committed, false); learn(&first);
-    memset(&g_state, 0, sizeof(g_state)); g_state.cfg = *runtime.base;
-    g_state.self_index = 0; g_state.instance_id = 100;
-    g_state.self_index = quorum_only ? 2 : 0;
-    g_state.resources[0].owner_node = -1;
-    generation_cancellations = 0; generation_reload = false; released_count = 0;
-    owners_ready = true; invalid_owner_result = false;
-    lcs_config_live_t live;
-    assert(!lcs_config_live_init_with_projection(&live, -1, &coordinator, &bootstrap, owner_live, NULL));
-    lcs_config_reconcile_init(&reconcile, &coordinator, lcs_config_live_ops(), &live);
-    live_mode = true; forbid_io = true;
-    assert(!lcs_config_reconcile_start(&reconcile));
-    until(LCS_CONFIG_RECONCILE_ADMIT);
-    assert(coordinator.completed_projections == 1 && coordinator.completed_applications == 2);
-    projection_matches(&bootstrap, &first);
-    assert(!tick()); live_synchronized();
-    until(LCS_CONFIG_RECONCILE_DONE);
-    live_mode = false; memset(&g_state, 0, sizeof(g_state));
-    projection_close(&bootstrap);
-    lcs_config_value_clear(&first); cleanup();
-}
-
-
 /* Member 0 is the observer, 1 a full member and 2 the quorum-only voter. */
 static void test_stop_claims(void)
 {
@@ -901,52 +710,6 @@ static void test_unverified_grant_hold(void)
     memset(&g_state, 0, sizeof(g_state));
 }
 
-static void test_live_projection_at_install(bool quorum_only)
-{
-    setup(quorum_only);
-    lcs_config_bootstrap_t bootstrap; projection_open(&bootstrap);
-    lcs_config_value_t first = successor(&runtime.agreement.committed, false); learn(&first);
-    lcs_config_value_t second = successor(&first, true);
-    memset(&g_state, 0, sizeof(g_state)); g_state.cfg = *runtime.base;
-    g_state.self_index = quorum_only ? 2 : 0; g_state.instance_id = 100; g_state.resources[0].owner_node = -1;
-    generation_cancellations = released_count = 0; generation_reload = false;
-    owners_ready = true; invalid_owner_result = false;
-    lcs_config_live_t live;
-    assert(!lcs_config_live_init_with_projection(&live, -1, &coordinator, &bootstrap, owner_live, NULL));
-    lcs_config_reconcile_init(&reconcile, &coordinator, lcs_config_live_ops(), &live);
-    live_mode = true; forbid_io = true;
-    assert(!lcs_config_reconcile_start(&reconcile)); until(LCS_CONFIG_RECONCILE_INSTALL);
-    /* Seed the old projection even on a quorum-only member, whose INSTALL is
-     * its first projection callback. Then learn a successor before installing 1. */
-    (void)lcs_config_projection_step(&live.projection, &first, error, sizeof(error));
-    projection_wait();
-    assert(lcs_config_projection_step(&live.projection, &first, error, sizeof(error)) == 1);
-    lcs_config_agreement_job_t checkpoint = {.action = LCS_CONFIG_CHECKPOINT, .ballot = 64, .voters = 3, .value = &second};
-    strcpy(checkpoint.parent_digest, first.digest);
-    assert(!lcs_config_coordinator_start_checkpoint(&coordinator, &checkpoint, error, sizeof(error)));
-    projection_wait();
-    assert(runtime.agreement.committed.revision == 2 && runtime.application.applied.revision == 1);
-    assert(!unlinkat(bootstrap.snapshots.directory_fd, "resources.json", 0));
-    assert(!symlinkat("../agreement.json", bootstrap.snapshots.directory_fd, "resources.json"));
-    assert(!tick() && !live.installed && coordinator.storage.pid > 0);
-    projection_wait();
-    assert(tick() < 0 && reconcile.phase == LCS_CONFIG_RECONCILE_BLOCKED && !live.installed);
-    assert(!generation_cancellations && !g_state.config_application_remapping && !coordinator.failed);
-    assert(!unlinkat(bootstrap.snapshots.directory_fd, "resources.json", 0));
-    assert(!lcs_config_reconcile_retry(&reconcile)); until(LCS_CONFIG_RECONCILE_ADMIT);
-    projection_matches(&bootstrap, &second);
-    assert(live.installed && generation_cancellations == 3 && runtime.application.applied.revision == 1);
-    /* An exact install retry rechecks publication but does not close/remap twice. */
-    lcs_config_reconcile_view_t view = {.old_config = &reconcile.configs[0], .target = &reconcile.configs[1],
-        .plan = &reconcile.plan, .value = &reconcile.value, .attempt = reconcile.attempt};
-    assert(lcs_config_live_ops()->install(&live, &view, error, sizeof(error)) == 1 && generation_cancellations == 3);
-    until(LCS_CONFIG_RECONCILE_BEGIN);
-    until(LCS_CONFIG_RECONCILE_ADMIT); assert(!tick()); live_synchronized(); until(LCS_CONFIG_RECONCILE_DONE);
-    assert(runtime.application.applied.revision == 2 && generation_cancellations == 6);
-    live_mode = false; memset(&g_state, 0, sizeof(g_state));
-    projection_close(&bootstrap); lcs_config_value_clear(&first); lcs_config_value_clear(&second); cleanup();
-}
-
 static void test_live_admission_cancellation(unsigned fault)
 {
     setup(false);
@@ -954,9 +717,9 @@ static void test_live_admission_cancellation(unsigned fault)
     memset(&g_state, 0, sizeof(g_state)); g_state.cfg = *runtime.base;
     g_state.self_index = 0; g_state.instance_id = 100; g_state.resources[0].owner_node = -1;
     generation_cancellations = released_count = 0; generation_reload = false;
-    project_ready = owners_ready = true; invalid_owner_result = false;
+    owners_ready = true; invalid_owner_result = false;
     lcs_config_live_t live;
-    assert(!lcs_config_live_init(&live, -1, project_live, owner_live, NULL));
+    assert(!lcs_config_live_init(&live, -1, owner_live, NULL));
     lcs_config_reconcile_init(&reconcile, &coordinator, lcs_config_live_ops(), &live);
     live_mode = true; forbid_io = true;
     assert(!lcs_config_reconcile_start(&reconcile)); until(LCS_CONFIG_RECONCILE_ADMIT);
@@ -1004,7 +767,6 @@ static void test_live_admission_cancellation(unsigned fault)
 static void test_live_stop_claims(unsigned mode)
 {
     setup(false);
-    lcs_config_bootstrap_t bootstrap; projection_open(&bootstrap);
     lcs_config_value_t first = successor(&runtime.agreement.committed, false); learn(&first);
     assert(!lcs_config_application_begin(&runtime.application, &runtime.agreement, error, sizeof(error)));
     assert(!lcs_config_application_finish(&runtime.application, first.digest, error, sizeof(error)));
@@ -1015,7 +777,7 @@ static void test_live_stop_claims(unsigned mode)
     g_state.self_index = 0; g_state.instance_id = 100; g_state.resources[0].owner_node = -1;
     generation_cancellations = 0; generation_reload = false; released_count = 0;
     lcs_config_live_t live;
-    assert(!lcs_config_live_init_with_stops(&live, -1, &coordinator, &bootstrap, &g_state.config_stops));
+    assert(!lcs_config_live_init_with_stops(&live, -1, &g_state.config_stops));
     lcs_config_reconcile_init(&reconcile, &coordinator, lcs_config_live_ops(), &live);
     live_mode = true; forbid_io = true; claims_announced = false;
     lcs_config_stops_process(&g_state.config_stops, &g_state.cfg, mode == 2 ? 0 : 2, lcs_now_ms());
@@ -1056,20 +818,18 @@ static void test_live_stop_claims(unsigned mode)
         assert(!tick()); live_synchronized(); until(LCS_CONFIG_RECONCILE_DONE);
     }
     live_mode = false; memset(&g_state, 0, sizeof(g_state));
-    projection_close(&bootstrap);
     lcs_config_value_clear(&first); lcs_config_value_clear(&second); cleanup();
 }
 
 static void test_live_quorum_only_follows(void)
 {
     setup(true);
-    lcs_config_bootstrap_t bootstrap; projection_open(&bootstrap);
     lcs_config_value_t first = successor(&runtime.agreement.committed, false); learn(&first);
     memset(&g_state, 0, sizeof(g_state)); g_state.cfg = *runtime.base;
     g_state.self_index = 2; g_state.instance_id = 100; g_state.resources[0].owner_node = -1;
     generation_cancellations = 0; generation_reload = false; claims_announced = true;
     lcs_config_live_t live;
-    assert(!lcs_config_live_init_with_stops(&live, -1, &coordinator, &bootstrap, &g_state.config_stops));
+    assert(!lcs_config_live_init_with_stops(&live, -1, &g_state.config_stops));
     lcs_config_reconcile_init(&reconcile, &coordinator, lcs_config_live_ops(), &live);
     live_mode = true; forbid_io = true;
     assert(!lcs_config_reconcile_start(&reconcile)); until(LCS_CONFIG_RECONCILE_OWNERS);
@@ -1079,7 +839,7 @@ static void test_live_quorum_only_follows(void)
     lcs_config_stops_observe(&g_state.config_stops, 0, &claim);
     until(LCS_CONFIG_RECONCILE_ADMIT); assert(live.installed && generation_cancellations == 3);
     live_mode = false; memset(&g_state, 0, sizeof(g_state));
-    projection_close(&bootstrap); lcs_config_value_clear(&first); cleanup();
+    lcs_config_value_clear(&first); cleanup();
 }
 
 static void test_frozen_ini_drain(void)
@@ -1164,16 +924,10 @@ int main(void)
     test_generation_installation_and_admission();
     test_live_drain_and_incarnation_remap();
     test_valid_lease_retention_during_remap();
-    test_durable_projection();
-    test_projection_cancellation();
-    test_live_managed_projection(false);
-    test_live_managed_projection(true);
     test_stop_claims();
     test_unverified_grant_hold();
     for (unsigned mode = 0; mode < 4; mode++) test_live_stop_claims(mode);
     test_live_quorum_only_follows();
-    test_live_projection_at_install(false);
-    test_live_projection_at_install(true);
     for (unsigned fault = 0; fault < 4; fault++) test_live_admission_cancellation(fault);
     puts("durable configuration reconciliation ordering and safety barriers unit tests passed");
     return 0;

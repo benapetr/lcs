@@ -29,10 +29,9 @@ from it once, at conversion; afterwards hosts are managed by `lcs host` commands
 
 Implemented default paths:
 
-- `/etc/lcs/resources.json`: daemon-maintained projection of the committed dynamic
-  configuration, next to the static configuration. Operators inspect/export it but
-  use CLI transactions to change it; this file alone is not a complete backup of
-  agreement and application history.
+- No copy of the resources in `/etc/lcs`. A readable `resources.json` was written at
+  first, but nothing used it and its failures stopped changes. `lcs config export`
+  replaces it; steps below which mention a projection refer to that file.
 - `/var/lib/lcs/`: durable configuration transaction and recovery metadata.
   Its contents must survive daemon restarts, machine reboots, and package upgrades.
 - `/run/lcs/`: existing temporary sockets and other runtime files.

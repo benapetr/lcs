@@ -22,10 +22,9 @@ startup cleanup failures can retry before migration installs resource-frame fenc
 
 ## Storage and upgrades
 
-Starting `lcsd` automatically prepares `/etc/lcs/resources.json` from the effective
-groups and resources in `/etc/lcs/lcs.conf`. It leaves the INI file untouched.
-It also creates `/var/lib/lcs/bootstrap.state`, recording initialization and
-cluster identity, and holds an exclusive `/var/lib/lcs/lock` while running.
+Before the conversion, `lcsd` takes groups and resources from `/etc/lcs/lcs.conf`
+and stores nothing. The conversion saves them in `/var/lib/lcs/`, and leaves the
+INI file untouched. `lcsd` holds an exclusive `/var/lib/lcs/lock` while running.
 Packages create `/var/lib/lcs/` with mode `0700` before service restart; generated
 files use mode `0600`. Jansson (MIT license) is the JSON parser; OpenSSL libcrypto
 provides SHA-256 for agreement identities and journal checksums. Development
@@ -34,29 +33,17 @@ builds require `libjansson-dev` and `libssl-dev` on Debian/Ubuntu, or
 The CLI also links Jansson for offline validation through the same parser as the
 daemon. The existing LCS package already requires this runtime library.
 
-A custom configuration `/path/node.conf` uses `/path/node.conf.resources.json`
-and `/path/node.conf.state/`. Paths are derived from the resolved INI filename,
-so relative aliases use the same lock. Multiple configurations in one directory
-have independent state. The daemon user must own both directories, which must
-not be writable by group or others. Direct execution creates the state directory
-without requiring systemd; its parent must already exist.
+A custom configuration `/path/node.conf` uses `/path/node.conf.state/`. The path is
+derived from the resolved INI filename, so relative aliases use the same lock.
+Multiple configurations in one directory have independent state. The daemon user
+must own the directory, which must not be writable by group or others. Direct
+execution creates it without requiring systemd; its parent must already exist.
 
-Successful coordinated INI reloads schedule a background snapshot refresh.
-Writes and filesystem syncs run outside the lease-processing event loop.
-Concurrent refresh requests are serialized, with the latest applied INI
-configuration prepared after the current worker completes. Refresh failure is
-logged and does not undo an already committed legacy reload.
+After a coordinated INI reload before the conversion, the reloaded definitions are
+the ones which will be converted. Packages do not remove a populated state
+directory during normal upgrades/removal.
 
-An interrupted first initialization can resume automatically. Once initialization
-is recorded as prepared, missing or invalid JSON causes startup to fail with a
-diagnostic instead of silently reimporting INI. An unknown initialization record,
-cluster mismatch, or nonzero JSON revision is also rejected by this bootstrap-only
-implementation. These conditions require investigation/recovery, not deletion of
-state files to force conversion. Packages do not overwrite generated snapshots
-or remove populated state directories during normal upgrades/removal.
-
-Normal legacy startup writes bootstrap metadata only. Before any INI
-snapshot refresh or opening listeners, startup checks for `activation.json`, `barrier.json`, `agreement.json` and
+Before using INI definitions or opening listeners, startup checks for `activation.json`, `barrier.json`, `agreement.json` and
 `application.json` in the state directory and validates existing records against
 the local node and membership. Partial, corrupt, foreign or conflicting records
 fail recovery without replacing snapshots or recreating missing records. Valid
@@ -140,12 +127,9 @@ catch-up available. The activation and live application controllers use these AP
 
 The explicit local backend adapter now drains affected resources with old hooks,
 waits for dependents and indexed workers, and remaps matching incarnations without
-changing their ownership or promises. Its concrete asynchronous publisher writes
-the latest learned snapshot through the shared storage worker; file errors block
-application for retry without changing configuration authority. The activated
+changing their ownership or promises. The activated
 daemon manager drives these callbacks for learned-definition updates, following
-startup recovery. See [projection durability](dynamic-config-application.md#durable-projection-publisher)
-and [local backend transitions](dynamic-config-application.md#local-backend-drain-and-runtime-adapter).
+startup recovery. See [local backend transitions](dynamic-config-application.md#local-backend-drain-and-runtime-adapter).
 [Stop claims](dynamic-config-application.md#stop-claims) decide when a member may
 leave the old definitions; an unreachable full member does not block changes;
 missing mandatory history still requires recovery; automatic activation cannot
@@ -238,14 +222,12 @@ Before opening listeners, the daemon restores the exact last-applied JSON
 definitions and fences resource grants, configuration votes and CLI mutations.
 It cleans applied and retained historical backends using their saved hooks,
 honors an interrupted pending revision even when a newer revision is learned,
-collects exact fresh full-member cleanup/application evidence, and publishes the
-latest learned JSON through the shared storage writer. Quorum-only members
+and collects exact fresh full-member cleanup/application evidence. Quorum-only members
 participate in configuration and synchronization without running cleanup hooks or
 backends. Edited INI resource sections cannot replace the activated definitions.
-A missing projection is recreated from the validated journal; it does not
-authorize INI fallback or reconstruction of missing agreement/application records.
+Missing agreement/application records are never reconstructed from INI.
 
-Recovery retries blocked cleanup/projection/owner rounds with fresh evidence.
+Recovery retries blocked cleanup/owner rounds with fresh evidence.
 Unavailable full members or failed cleanup keep recovery blocked; a timeout
 never substitutes for proof. Once caught up, the daemon requires the restart
 waiting period, fresh matching-generation synchronization and quorum before
@@ -264,11 +246,10 @@ During live application, normal backend/hook/lease/peer progress continues, whil
 local mutations pause. Old definitions/hooks remain in use until affected
 backends drain and every reachable full member confirms that it stopped them.
 Unaffected resources keep running and failing over in the meantime.
-Latest JSON publication, incarnation remapping, durable FINISH and fresh generation
+Incarnation remapping, durable FINISH and fresh generation
 admission precede placement of changed resources. If a full member was unreachable, they
 additionally wait until its last lease must have expired. A new checkpoint cannot
-erase an older pending cleanup target. Repairable projection errors retry with fences
-held. Failed backend cleanup never becomes success on a timer: repair the backend
+erase an older pending cleanup target. Failed backend cleanup never becomes success on a timer: repair the backend
 and restart for verified startup cleanup. Uncertain catalog writes or lost
 coordinator authority stop the daemon with fences held for restart recovery.
 Read-only config status reports live progress using the existing application-state
@@ -383,7 +364,7 @@ and contiguous offsets, then writes stdout only after complete receipt. Transfer
 errors return exit status 1; invalid command syntax returns 2.
 
 Export reads effective/validated memory without opening configuration or journal
-files, refreshing a projection, initializing state or submitting a transaction.
+files, initializing state or submitting a transaction.
 The document contains resource/group definitions; static daemon settings and
 agreement/application recovery records are managed separately. Use shell
 redirection to save it, for example `lcs config export > resources-export.json`.
@@ -679,12 +660,11 @@ proofs and majority agreement.
 A mutation's `reason` includes the local blocking error and the next recovery
 step when that evidence is available. A committed edit with failed cleanup stays
 `pending`, identifying the resource and requiring verified cleanup/fencing and
-restart where appropriate. Repairable projection failures can retry after the
-file/path problem is corrected. New submissions are rejected while that fence
+restart where appropriate. New submissions are rejected while that fence
 remains, with the current blocking cause. Use `config status` and daemon logs for
 full details; the response reason is bounded.
 
-An exact retry includes a cleanup/projection error only when its request ID,
+An exact retry includes a cleanup error only when its request ID,
 revision and digest match the actual blocked application attempt. A node can
 still be cleaning an older target after learning a later value: that older error
 is not attributed to the newer request, and an unrelated later failure does not
@@ -713,7 +693,7 @@ lcs --request-id replace-from-stdin config import - < resources.json
 `config import FILE|-` replaces the entire resource and group definition in one
 majority transaction. Omitted resources/groups are deleted; this is not a merge.
 An empty `resources` and `groups` object deliberately removes all definitions.
-The old-owner cleanup, projection and admission barriers also apply to imports;
+The old-owner cleanup and admission barriers also apply to imports;
 dependent resources can be removed together only when the final complete document
 has valid dependencies. Resource/group/backend validation is shared with the
 individual commands. The file must belong to the same cluster and satisfy schema

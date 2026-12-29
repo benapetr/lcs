@@ -357,7 +357,7 @@ schema, ordinary status or release-version change.
 ## Mutation diagnostic text
 
 Mutation result format 1 retains its existing outcome/fact fields and bounded
-256-byte `reason`. Blocked-attempt cleanup/projection details and fatal
+256-byte `reason`. Blocked-attempt cleanup details and fatal
 configuration-storage recovery instructions refine that text; no result code,
 wire/local format, disk schema or release version changes. Reasons are diagnostic
 text, not a machine-stable error-code enumeration. Exact origin retries and
@@ -469,7 +469,7 @@ format 4. Peer wire 6, peer message layouts, disk formats, the ordinary local
 protocol number and release version remain unchanged.
 
 Chosen activation recovery uses the existing serialized application, cleanup,
-old-owner, projection and admission sequence. It preserves the majority decision,
+old-owner and admission sequence. It preserves the majority decision,
 records baseline predecessor history at FINISH, and does not fabricate a dynamic
 revision-zero generation. Crash/restart after BEGIN or failed cleanup retains
 all fences until safe application and fresh sync/quorum admission. Automatic

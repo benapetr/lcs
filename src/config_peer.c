@@ -305,7 +305,7 @@ int config_peer_resume_frozen(char *err, size_t err_len)
     bool pristine = !g_state.config_coordinator.initialized && !g_state.config_coordinator.closing &&
         !g_state.config_coordinator.failed && !g_state.config_coordinator.storage.pid && !g_state.config_status.serial &&
         !g_state.resource_generation_enabled && !g_state.voting_ready && !g_state.votes_seen && g_state.instance_id &&
-        !config_reload_in_progress() && !g_state.config_bootstrap.worker_pid && !g_state.config_bootstrap.refresh_pending;
+        !config_reload_in_progress();
     for (size_t i = 0; i < g_state.cfg.node_count; i++) if (g_state.peers[i].fd >= 0) pristine = false;
     for (size_t i = 0; i < LCS_HANDSHAKE_MAX; i++) if (g_state.handshakes[i].active) pristine = false;
     for (size_t i = 0; i < LCS_CLI_SERVER_MAX; i++) if (g_state.cli_servers[i].active) pristine = false;
@@ -416,8 +416,7 @@ static uint8_t freeze_status(const lcs_config_freeze_message_t *query)
     uint64_t instances[LCS_MAX_NODES];
     if (!resources_startup_cleanup_complete() || !freeze_instances(instances) || g_state.resource_generation_enabled || runtime->requires_recovery ||
         runtime->base || !g_state.config_bootstrap_initialized || !g_state.config_bootstrap.prepared ||
-        g_state.config_bootstrap.initialization_locked || g_state.config_bootstrap.refresh_pending ||
-        g_state.config_bootstrap.worker_pid > 0) return LCS_INITIALIZATION_BUSY;
+        g_state.config_bootstrap.initialization_locked) return LCS_INITIALIZATION_BUSY;
     if (!coordinator->initialized)
         lcs_config_coordinator_init(coordinator, &g_state.config_runtime, &g_state.config_readiness);
     char error[256];
@@ -446,7 +445,7 @@ static void process_first_freeze(void)
         !g_state.instance_id || !g_state.voting_ready || g_state.resource_generation_enabled || runtime->requires_recovery ||
         runtime->base || runtime->activation.store || coordinator->closing || coordinator->failed ||
         config_reload_in_progress() || !g_state.config_bootstrap_initialized || !bootstrap->prepared ||
-        bootstrap->initialization_locked || bootstrap->refresh_pending || bootstrap->worker_pid > 0 ||
+        bootstrap->initialization_locked ||
         bootstrap->state.directory_fd < 0 || bootstrap->state.lock_fd < 0 || config_peer_refresh()) return;
     uint64_t instances[LCS_MAX_NODES];
     if (!freeze_instances(instances)) return;

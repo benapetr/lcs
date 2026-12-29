@@ -847,9 +847,9 @@ static void test_automatic_first_freeze(void)
     assert(!g_state.config_coordinator.storage.pid);
     g_state.peers[2].config_status = g_state.config_status;
     reload_busy = true; config_peer_process(-1); assert(!g_state.config_coordinator.storage.pid);
-    reload_busy = false; g_state.config_bootstrap.refresh_pending = true;
+    reload_busy = false; g_state.config_bootstrap.prepared = false;
     config_peer_process(-1); assert(!g_state.config_coordinator.storage.pid);
-    g_state.config_bootstrap.refresh_pending = false;
+    g_state.config_bootstrap.prepared = true;
     /* Already locked peers may withdraw advisory preparation without blocking
      * our local freeze; their later durable receipt remains mandatory. */
     g_state.peers[2].config_status.prepared = false;

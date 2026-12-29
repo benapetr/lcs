@@ -45,7 +45,7 @@ static int finish(lcs_config_store_t *store, char *err, size_t err_len)
 int lcs_membership_discard(lcs_config_bootstrap_t *bootstrap, char *err, size_t err_len)
 {
     static const char *const files[] = {"cluster.json", "activation.json", "barrier.json", "agreement.json",
-        "application.json", "requests.json", "bootstrap.state"};
+        "application.json", "requests.json"};
     int directory = bootstrap->state.directory_fd;
     if (lcs_config_store_write(&bootstrap->state, MARKER, "{}\n", 3, err, err_len)) return -1;
     if (mkdirat(directory, "removed", 0700) && errno != EEXIST) return fail_errno(err, err_len, "create state/removed");
@@ -57,9 +57,6 @@ int lcs_membership_discard(lcs_config_bootstrap_t *bootstrap, char *err, size_t 
             return fail_errno(err, err_len, "set old cluster state aside");
     }
     if (fsync(directory)) return fail_errno(err, err_len, "sync the state directory");
-    /* Only a projection for people; the agreed copy was moved above. */
-    if (unlinkat(bootstrap->snapshots.directory_fd, bootstrap->snapshot_name, 0) && errno != ENOENT)
-        return fail_errno(err, err_len, "remove the old resource file");
     return 0;
 }
 

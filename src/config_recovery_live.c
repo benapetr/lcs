@@ -60,22 +60,12 @@ static bool pristine(void)
     return true;
 }
 
-static bool projection_storage_ready(const lcs_config_runtime_t *runtime)
+static bool storage_bound(const lcs_config_runtime_t *runtime)
 {
     const lcs_config_bootstrap_t *bootstrap = &g_state.config_bootstrap;
-    return runtime->agreement.store && bootstrap->initialization_locked && bootstrap->worker_pid <= 0 &&
-        !bootstrap->refresh_pending && bootstrap->snapshots.directory_fd >= 0 &&
+    return runtime->agreement.store && bootstrap->initialization_locked && bootstrap->state.lock_fd >= 0 &&
         bootstrap->state.directory_fd == runtime->agreement.store->directory_fd &&
-        bootstrap->state.lock_fd == runtime->agreement.store->lock_fd && bootstrap->state.lock_fd >= 0 &&
-        memchr(bootstrap->snapshot_name, 0, sizeof(bootstrap->snapshot_name)) && *bootstrap->snapshot_name;
-}
-
-static int publish_current(lcs_config_recovery_live_t *live, char *err, size_t err_len)
-{
-    if (live->projection.coordinator != &g_state.config_coordinator || live->projection.bootstrap != &g_state.config_bootstrap ||
-        !projection_storage_ready(&g_state.config_runtime))
-        return reject(err, err_len, "recovery projection lost its frozen shared-writer storage binding");
-    return lcs_config_projection_step(&live->projection, &g_state.config_runtime.agreement.committed, err, err_len);
+        bootstrap->state.lock_fd == runtime->agreement.store->lock_fd;
 }
 
 static void empty_tables(void)
@@ -93,7 +83,7 @@ int lcs_config_recovery_live_prepare(lcs_config_recovery_live_t *live,
     const lcs_config_runtime_t *runtime = &g_state.config_runtime;
     bool activation = lcs_config_runtime_activation_chosen(runtime);
     if (!live || live->prepared || !recovery || recovery->coordinator || recovery->phase != LCS_CONFIG_RECOVERY_IDLE ||
-        !runtime->requires_recovery || !runtime->base || !projection_storage_ready(runtime) || (!runtime->application.applied.revision && !activation) || !g_state.instance_id ||
+        !runtime->requires_recovery || !runtime->base || !storage_bound(runtime) || (!runtime->application.applied.revision && !activation) || !g_state.instance_id ||
         g_state.self_index != lcs_config_self_index(runtime->base) || config_reload_in_progress() ||
         g_state.resource_generation_enabled || g_state.voting_ready || g_state.config_reload.active_generation == UINT64_MAX ||
         !lcs_config_barrier_valid(&runtime->barrier, &runtime->activation, &runtime->agreement, &runtime->application) || !pristine())
@@ -117,7 +107,6 @@ int lcs_config_recovery_live_prepare(lcs_config_recovery_live_t *live,
     if (runtime->base->nodes[g_state.self_index].role != LCS_NODE_JOINING)
         g_state.voting_not_before_ms = lcs_now_ms() + (uint64_t)g_state.cfg.lease_ms + g_state.cfg.peer_timeout_ms;
     *live = (lcs_config_recovery_live_t){.recovery = recovery, .epoll_fd = epoll_fd, .prepared = true};
-    lcs_config_projection_init(&live->projection, &g_state.config_coordinator, &g_state.config_bootstrap);
     return 0;
 }
 
@@ -128,7 +117,7 @@ int lcs_config_recovery_live_attach_activation(lcs_config_recovery_live_t *live,
     const lcs_config_runtime_t *runtime = &g_state.config_runtime;
     const lcs_config_coordinator_t *coordinator = &g_state.config_coordinator;
     if (!live || live->prepared || !recovery || recovery->coordinator || recovery->phase != LCS_CONFIG_RECOVERY_IDLE ||
-        !lcs_config_runtime_activation_chosen(runtime) || !projection_storage_ready(runtime) ||
+        !lcs_config_runtime_activation_chosen(runtime) || !storage_bound(runtime) ||
         !coordinator->initialized || coordinator->runtime != runtime || coordinator->readiness != &g_state.config_readiness ||
         coordinator->failed || coordinator->closing || coordinator->application_owner ||
         !g_state.instance_id || g_state.self_index != lcs_config_self_index(runtime->base) ||
@@ -150,7 +139,6 @@ int lcs_config_recovery_live_attach_activation(lcs_config_recovery_live_t *live,
      * indices. Only the existing recovery controller may acquire the writer hold
      * and later replace tables after physical cleanup/old-owner proof. */
     *live = (lcs_config_recovery_live_t){.recovery = recovery, .epoll_fd = epoll_fd, .prepared = true};
-    lcs_config_projection_init(&live->projection, &g_state.config_coordinator, &g_state.config_bootstrap);
     return 0;
 }
 
@@ -179,7 +167,7 @@ int lcs_config_recovery_live_install(void *context, const lcs_config_reconcile_v
             g_state.resource_generation.revision != view->value->revision || strcmp(g_state.resource_generation.digest, view->value->digest) ||
             strcmp(g_state.resource_generation.membership, runtime->agreement.membership))
             return reject(err, err_len, "stale or conflicting recovery installation attempt");
-        return publish_current(live, err, err_len);
+        return 1;
     }
     if (!matches(&g_state.cfg, &runtime->application.applied) || !matches(view->old_config, &runtime->application.applied) ||
         lcs_config_candidate_validate(&g_state.cfg, view->target, err, err_len) || g_state.config_reload.active_generation == UINT64_MAX)
@@ -191,8 +179,6 @@ int lcs_config_recovery_live_install(void *context, const lcs_config_reconcile_v
             !lcs_config_backend_equal(&view->old_config->resources[old], &view->target->resources[i]))) old = -1;
         if (view->plan->new_to_old[i] != old) return reject(err, err_len, "recovery incarnation remapping plan is inconsistent");
     }
-    int published = publish_current(live, err, err_len);
-    if (published != 1) return published;
     /* Tell peers before closing sessions, so that they can follow at once. */
     lcs_config_stops_clear(recovery->stops, view->value->revision, !recovery->current_install && recovery->verified);
     if (!config_peer_claims_announced()) return 0;
@@ -261,14 +247,6 @@ static bool generation_matches_applied(void)
         matches(&g_state.cfg, &runtime->application.applied);
 }
 
-static bool projection_matches_applied(const lcs_config_recovery_live_t *live)
-{
-    const lcs_config_runtime_t *runtime = &g_state.config_runtime;
-    return !live->projection.completion && projection_storage_ready(runtime) &&
-        g_state.config_coordinator.projected_revision == runtime->application.applied.revision &&
-        !strcmp(g_state.config_coordinator.projected_digest, runtime->application.applied.digest);
-}
-
 static int admit(void *context, const lcs_config_reconcile_view_t *view, char *err, size_t err_len)
 {
     lcs_config_recovery_live_t *live = context;
@@ -278,8 +256,8 @@ static int admit(void *context, const lcs_config_reconcile_view_t *view, char *e
         !g_state.config_application_fenced || g_state.config_application_drain_mask != UINT32_MAX ||
         !lcs_config_value_equal(view->value, &g_state.config_runtime.application.applied) ||
         !g_state.quorum_needed || g_state.quorum_needed != lcs_config_quorum(&g_state.cfg) ||
-        !generation_matches_applied() || !projection_matches_applied(live))
-        return reject(err, err_len, "admission generation, projection or recovery fences changed");
+        !generation_matches_applied())
+        return reject(err, err_len, "admission generation or recovery fences changed");
     if (work_busy()) return 0;
     if (!live->synchronizing)
     {
@@ -345,7 +323,7 @@ int lcs_config_recovery_live_begin_admission(lcs_config_recovery_live_t *live, c
         live->attempt != live->recovery->attempt || strcmp(live->digest, g_state.config_runtime.application.applied.digest) ||
         !g_state.config_application_fenced || !g_state.config_application_remapping ||
         g_state.config_application_drain_mask != UINT32_MAX || g_state.resource_generation_admitted || g_state.voting_ready ||
-        !generation_matches_applied() || !projection_matches_applied(live) ||
+        !generation_matches_applied() ||
         lcs_config_recovery_begin_admission(live->recovery, admit, cancel_admission, complete_admission, live))
         return reject(err, err_len, "recovery is not ready for explicit generation/restart admission");
     return 0;

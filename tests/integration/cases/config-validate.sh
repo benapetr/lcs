@@ -75,6 +75,6 @@ for arguments in (['-c', config, 'status'], ['-c', config, 'config', 'validate']
     p = subprocess.run([cli]+arguments, capture_output=True, timeout=5)
     assert p.returncode == 2 and not p.stdout, (arguments, p)
 assert snapshot() == before, 'offline validation rewrote an input file'
-assert not list(root.glob('*.state')) and not list(root.glob('*.resources.json')) and not list(root.glob('*.sock'))
+assert not list(root.glob('*.state')) and not list(root.glob('*.sock'))
 PY
 log 'offline JSON validation, schema checks, bounds and no-write regression passed'

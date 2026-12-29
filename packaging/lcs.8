@@ -271,7 +271,7 @@ inline for recovery. JSON retains complete request facts. The CLI waits up to
 30 seconds for local admission. Exit codes: 0 applied, 1 rejected, 2 committed but pending admission,
 3 unknown. Usage errors retain exit 2. Supports
 .BR --json .
-Reasons include bound backend/projection errors and repair instructions when
+Reasons include bound backend errors and repair instructions when
 available. Committed cleanup failures stay pending; uncertain storage failures
 stay unknown. Fatal shutdown attempts a nonblocking diagnostic to existing waiters,
 but lost delivery still leaves unknown. Historical admission is never undone by

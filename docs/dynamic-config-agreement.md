@@ -859,7 +859,7 @@ absence is never authorization for automatic repair after history loss.
 The transaction coordinator now schedules explicit OPEN (existing history only),
 RESERVE and OBSERVE jobs on its single storage worker. Its request phase blocks
 other configuration writers and voting until completion. Request completion has
-its own counter/result: it does not advance vote, application or projection
+its own counter/result: it does not advance vote or application
 counters, and records neither admission nor a final client outcome. Logical
 EXISTS/CONFLICT/CAPACITY results keep the coordinator usable; uncertain persistence
 or cancellation poisons the handles and requires child reaping and disk recovery.
@@ -993,13 +993,12 @@ agreement/application record or release version changes accompany this core.
 - Automatically agree on an activation value that changes authority without
   changing resource definitions. This application-specific rule must be enforced
   by the activation manager; the generic agreement core does not enforce it.
-- Persist authority and project the committed snapshot to `resources.json`.
-  After activation, the journal/decision history is authoritative; JSON is a
-  recoverable projection. Never refresh active state from stale INI sections.
+- Persist authority.
+  After activation, the journal/decision history is authoritative. Never refresh active state from stale INI sections.
 - Persist a last-applied snapshot and a cleanup catalog before touching backends.
   A committed snapshot alone cannot identify a deleted resource still running
   after a crash. Keep old/pending backend definitions until cleanup and the
-  applied marker are durable; missing projection/catalog state requires safe
+  applied marker are durable; missing catalog state requires safe
   recovery or fencing, not blind regeneration of only the newest definitions.
 - Serialize local application across revisions and require the applied revision
   to match before admitting normal resource votes. Do not lose intermediate

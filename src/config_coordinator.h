@@ -13,7 +13,6 @@ typedef enum
     LCS_CONFIG_COORD_READY,
     LCS_CONFIG_COORD_VOTING,
     LCS_CONFIG_COORD_APPLYING,
-    LCS_CONFIG_COORD_PROJECTING,
     LCS_CONFIG_COORD_REQUESTING,
     LCS_CONFIG_COORD_ACCEPT_RESERVING,
     LCS_CONFIG_COORD_OBSERVING,
@@ -39,15 +38,11 @@ typedef struct
     bool record_vote_decision; /* LEARN/checkpoint completion schedules history observation. */
     uint64_t completed_applications;
     int last_application_result;
-    uint64_t completed_projections;
-    int last_projection_result;
     uint64_t completed_requests; /* Local storage completions, not client outcomes. */
     int last_request_result;
     lcs_config_value_t accepting; /* Owned across reservation; cleared before voting/shutdown. */
     uint64_t accepting_ballot;
     char accepting_parent[LCS_CONFIG_DIGEST_SIZE];
-    uint64_t projecting_revision, projected_revision;
-    char projecting_digest[LCS_CONFIG_DIGEST_SIZE], projected_digest[LCS_CONFIG_DIGEST_SIZE];
     const void *application_owner; /* Reconciler holds voting through admission. */
     lcs_config_coordinator_phase_t phase;
     bool initialized;
@@ -119,13 +114,6 @@ int lcs_config_coordinator_start_checkpoint(lcs_config_coordinator_t *coordinato
 int lcs_config_coordinator_start_application(lcs_config_coordinator_t *coordinator,
                                              const void *owner, const lcs_config_agreement_job_t *job,
                                              char *err, size_t err_len);
-/* Derived projection only. Requires the existing durable barrier and excludes
- * all other configuration writers, but does not change authority or application.
- * Completion records the exact projected revision/digest, separately from votes
- * and catalogs. A completed I/O error leaves agreement/catalog handles healthy. */
-int lcs_config_coordinator_start_projection(lcs_config_coordinator_t *coordinator,
-                                            lcs_config_bootstrap_t *bootstrap,
-                                            char *err, size_t err_len);
 /* Request metadata through the SAME writer. OPEN recovers existing history only;
  * initialization authorization is deliberately not inferred here. RESERVE for a
  * new ID requires voting eligibility and a valid dynamic successor. Known IDs

@@ -87,9 +87,7 @@ static _Noreturn void execute_child(lcs_config_agreement_t *agreement,
                             const lcs_config_runtime_t *barrier_runtime,
                             int pipe_fd, pid_t parent)
 {
-    int keep[] = {agreement->store->directory_fd, agreement->store->lock_fd, pipe_fd,
-        job && job->action == LCS_CONFIG_PROJECTION && job->projection ? job->projection->snapshots.directory_fd : -1,
-        job && job->action == LCS_CONFIG_PROJECTION && job->projection ? job->projection->snapshots.lock_fd : -1};
+    int keep[] = {agreement->store->directory_fd, agreement->store->lock_fd, pipe_fd};
     const size_t keep_count = sizeof(keep) / sizeof(keep[0]);
     qsort(keep, keep_count, sizeof(keep[0]), compare_fd);
     unsigned first = 3;
@@ -108,8 +106,7 @@ static _Noreturn void execute_child(lcs_config_agreement_t *agreement,
     signal(SIGPIPE, SIG_DFL);
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent)
         _exit(1);
-    /* A projection is only a copy; its failure is reported and repaired by the daemon. */
-    lcs_config_store_persistent = lcs_config_agreement_worker_persistent && !(job && job->action == LCS_CONFIG_PROJECTION);
+    lcs_config_store_persistent = lcs_config_agreement_worker_persistent;
     worker_result_t result = {0};
     if (barrier_runtime)
     {
@@ -233,23 +230,6 @@ static _Noreturn void execute_child(lcs_config_agreement_t *agreement,
     else if (job->action == LCS_CONFIG_CHECKPOINT)
         result.result = lcs_config_agreement_checkpoint(agreement, job->parent_digest,
             job->ballot, job->voters, job->value, result.error, sizeof(result.error));
-    else if (job->action == LCS_CONFIG_PROJECTION)
-    {
-        lcs_config_t *decoded = malloc(sizeof(*decoded));
-        uint64_t revision;
-        if (!decoded || lcs_resource_config_decode(job->value->document, job->value->length,
-            agreement->base, decoded, &revision, result.error, sizeof(result.error)) ||
-            decoded->resource_schema_version != LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION || revision != job->value->revision)
-        {
-            result.result = -1;
-            if (!*result.error)
-                snprintf(result.error, sizeof(result.error), "projection requires a learned dynamic configuration");
-        }
-        else
-            result.result = lcs_config_store_write(&job->projection->snapshots, job->projection->snapshot_name,
-                job->value->document, job->value->length, result.error, sizeof(result.error));
-        free(decoded);
-    }
     else if (job->action == LCS_CONFIG_APPLICATION_BEGIN)
         result.result = lcs_config_application_begin(application, agreement,
                                                       result.error, sizeof(result.error));
@@ -339,22 +319,14 @@ static int start(lcs_config_agreement_worker_t *worker,
           !memchr(job->parent_digest, 0, sizeof(job->parent_digest)) ||
           !memchr(job->client_digest, 0, sizeof(job->client_digest)))))))
         return fail(err, err_len, "invalid request history job or recovery required");
-    bool projection_job = job && job->action == LCS_CONFIG_PROJECTION;
     bool application_job = job && (job->action == LCS_CONFIG_APPLICATION_BEGIN ||
                                    job->action == LCS_CONFIG_APPLICATION_FINISH);
     if (!candidate && !barrier_runtime && (agreement->poisoned || !job || application_job != (application != NULL) ||
         (application && (application->poisoned || application->store != agreement->store ||
          strcmp(application->member, agreement->member) ||
          strcmp(application->membership, agreement->membership))) ||
-        (!application_job && !request_job && (job->action < LCS_CONFIG_PREPARE || (job->action > LCS_CONFIG_LEARN && job->action != LCS_CONFIG_CHECKPOINT && !projection_job) ||
+        (!application_job && !request_job && (job->action < LCS_CONFIG_PREPARE || (job->action > LCS_CONFIG_LEARN && job->action != LCS_CONFIG_CHECKPOINT) ||
          (job->action != LCS_CONFIG_PREPARE && !job->value))) ||
-        (projection_job && (!job->projection || !job->projection->initialization_locked ||
-            job->projection->worker_pid > 0 || job->projection->snapshots.directory_fd < 0 ||
-            job->projection->state.directory_fd != agreement->store->directory_fd ||
-            job->projection->state.lock_fd != agreement->store->lock_fd || agreement->store->lock_fd < 0 ||
-            !memchr(job->projection->snapshot_name, 0, sizeof(job->projection->snapshot_name)) ||
-            !*job->projection->snapshot_name || !job->value->revision ||
-            !lcs_config_value_equal(job->value, &agreement->committed))) ||
         (job->action == LCS_CONFIG_APPLICATION_FINISH &&
          (!memchr(job->application_digest, 0, sizeof(job->application_digest)) ||
           !application->pending.document || strcmp(job->application_digest, application->pending.digest)))))
@@ -399,16 +371,6 @@ int lcs_config_agreement_worker_start(lcs_config_agreement_worker_t *worker,
                     char *err, size_t err_len)
 {
     return start(worker, agreement, NULL, NULL, job, NULL, NULL, false, NULL, err, err_len);
-}
-
-int lcs_config_agreement_worker_start_projection(lcs_config_agreement_worker_t *worker,
-                                                 lcs_config_agreement_t *agreement,
-                                                 lcs_config_bootstrap_t *bootstrap,
-                                                 char *err, size_t err_len)
-{
-    lcs_config_agreement_job_t job = { .action = LCS_CONFIG_PROJECTION,
-        .value = &agreement->committed, .projection = bootstrap };
-    return start(worker, agreement, NULL, NULL, &job, NULL, NULL, false, NULL, err, err_len);
 }
 
 int lcs_config_agreement_worker_start_application(lcs_config_agreement_worker_t *worker,
@@ -539,7 +501,7 @@ int lcs_config_agreement_worker_start_initialization(lcs_config_agreement_worker
     lcs_config_runtime_t *runtime, lcs_config_bootstrap_t *bootstrap, const lcs_config_t *cfg,
     bool allow_initialize, char *err, size_t err_len)
 {
-    if (worker->pid > 0 || bootstrap->worker_pid > 0 || bootstrap->refresh_pending) return 1;
+    if (worker->pid > 0) return 1;
     bool from_freeze = frozen_runtime(runtime, &runtime->activation.baseline);
     if ((!from_freeze && (!empty_runtime(runtime) || runtime->requires_recovery ||
          bootstrap->initialization_locked || !bootstrap->prepared)) ||
@@ -576,7 +538,7 @@ int lcs_config_agreement_worker_start_freeze(lcs_config_agreement_worker_t *work
     lcs_config_runtime_t *runtime, lcs_config_bootstrap_t *bootstrap, const lcs_config_t *cfg,
     char *err, size_t err_len)
 {
-    if (worker->pid > 0 || bootstrap->worker_pid > 0 || bootstrap->refresh_pending) return 1;
+    if (worker->pid > 0) return 1;
     if (!empty_runtime(runtime) || runtime->requires_recovery || bootstrap->initialization_locked ||
         !bootstrap->prepared || bootstrap->state.directory_fd < 0 || bootstrap->state.lock_fd < 0)
         return fail(err, err_len, "freeze requires fresh runtime and prepared idle storage");
@@ -600,7 +562,7 @@ int lcs_config_agreement_worker_start_initialization_round(lcs_config_agreement_
     lcs_config_initialization_round_t *round, const uint64_t instances[LCS_MAX_NODES],
     uint64_t generation, uint64_t now_ms, char *err, size_t err_len)
 {
-    if (worker->pid > 0 || bootstrap->worker_pid > 0 || bootstrap->refresh_pending) return 1;
+    if (worker->pid > 0) return 1;
     if (!round || lcs_config_initialization_authorize(round, cfg, instances, generation, now_ms, err, err_len))
         return fail(err, err_len, "initialization requires a complete current all-member freeze round");
     int result = lcs_config_agreement_worker_start_initialization(worker, runtime, bootstrap, cfg, true, err, err_len);

@@ -376,8 +376,7 @@ void config_manager_process(int epoll_fd)
             (unsigned long long)runtime->application.applied.revision);
         if (lcs_config_recovery_close(&manager.recovery)) { fail("cannot release completed recovery controller"); return; }
         manager.started = false;
-        if (lcs_config_live_init_with_stops(&manager.application_live, epoll_fd, &g_state.config_coordinator,
-            &g_state.config_bootstrap, &g_state.config_stops))
+        if (lcs_config_live_init_with_stops(&manager.application_live, epoll_fd, &g_state.config_stops))
         { fail("cannot prepare live application after startup admission"); return; }
         lcs_config_reconcile_init(&manager.application, &g_state.config_coordinator, lcs_config_live_ops(), &manager.application_live);
         manager.application_initialized = true;

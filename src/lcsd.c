@@ -837,14 +837,13 @@ int main(int argc, char **argv)
     }
     else
     {
-        if (lcs_config_bootstrap_refresh(&g_state.config_bootstrap, &g_state.cfg, bootstrap_error, sizeof(bootstrap_error)))
+        if (lcs_config_bootstrap_prepare(&g_state.config_bootstrap, &g_state.cfg, bootstrap_error, sizeof(bootstrap_error)))
         {
             lcs_log_error("cannot prepare resource configuration: %s", bootstrap_error);
             close_startup_storage(); lcs_log_close(); return 1;
         }
-        g_state.config_bootstrap.prepared = true;
         g_state.config_bootstrap_initialized = true;
-        lcs_log_info("resource JSON bootstrap prepared; INI remains authoritative, dynamic mutations are not enabled");
+        lcs_log_info("resources come from the configuration file until all nodes support dynamic configuration");
     }
 
     if (config_peer_refresh())

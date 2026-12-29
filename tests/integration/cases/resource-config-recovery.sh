@@ -20,19 +20,16 @@ expect_recovery_failure()
 
 prepare_cluster
 state="$(node_config node1).state"
-snapshot="$(node_config node1).resources.json"
 mkdir -m 0700 "$state"
 log "checking orphan readiness blocks first INI import"
 printf '{orphan' >"$state/barrier.json"
 expect_recovery_failure node1
-[[ ! -e "$snapshot" && ! -e "$state/bootstrap.state" && ! -e "$state/activation.json" ]] ||
+[[ ! -e "$state/activation.json" ]] ||
     die "orphan barrier imported or initialized configuration"
 rm "$state/barrier.json"
 log "checking corrupt durable history blocks first INI import"
 printf '{broken' >"$state/agreement.json"
 expect_recovery_failure node1
-[[ ! -e "$snapshot" && ! -e "$state/bootstrap.state" ]] ||
-    die "failed recovery imported INI or initialized bootstrap metadata"
 [[ "$(cat "$state/agreement.json")" == '{broken' ]] ||
     die "failed recovery changed the journal"
 rm "$state/agreement.json"
@@ -42,7 +39,7 @@ printf '{orphan' >"$state/application.json"
 expect_recovery_failure node1
 grep -Fq "journal is missing" "$TEST_TMP/recovery-failure.log" ||
     die "missing agreement diagnostic did not require recovery"
-[[ ! -e "$state/agreement.json" && ! -e "$snapshot" ]] ||
+[[ ! -e "$state/agreement.json" ]] ||
     die "startup silently recreated distributed state"
 rm "$state/application.json"
 
@@ -57,22 +54,19 @@ for node in node1 node2 node3; do
     wait_for_quorum "$node"
 done
 wait_for_owner node1 node1
+snapshot="$TEST_TMP/definitions.json"
+"$LCS" -s "$(node_socket node2)" config export >"$snapshot"
 stop_node node2
 state="$(node_config node2).state"
-snapshot="$(node_config node2).resources.json"
-cp "$snapshot" "$TEST_TMP/snapshot-before.json"
-cp "$state/bootstrap.state" "$TEST_TMP/bootstrap-before.state"
 sed -i 's|127.0.0.200/32|127.0.0.202/32|' "$(node_config node2)"
 printf '{broken' >"$state/agreement.json"
-log "checking recovery precedes refresh of an existing INI shadow"
+log "checking recovery precedes the use of INI definitions"
 expect_recovery_failure node2
-cmp "$snapshot" "$TEST_TMP/snapshot-before.json" || die "recovery failure overwrote the old snapshot"
-cmp "$state/bootstrap.state" "$TEST_TMP/bootstrap-before.state" || die "recovery failure changed initialization state"
 wait_for_owner node1 node1
 log "checking an interrupted frozen initialization resumes without importing edited INI"
 rm "$state/agreement.json"
 "$LCS" -s "$(node_socket node1)" --json config status >"$TEST_TMP/prepared-status.json"
-# Build an independent on-disk crash fixture from the real prepared snapshot.
+# Build an independent on-disk crash fixture from the real definitions.
 # A prior coordinator is assumed to have durably authorized this exact intent;
 # this is not a supported administrative method of starting activation.
 python3 - "$state/activation.json" "$TEST_TMP/prepared-status.json" "$snapshot" <<'PYFIXTURE'
@@ -107,8 +101,6 @@ assert application["pending"] is None
 assert all((root / name).stat().st_mode & 0o777 == 0o600
            for name in ("activation.json", "agreement.json", "application.json"))
 PYRECOVERY
-cmp "$snapshot" "$TEST_TMP/snapshot-before.json" || die "resuming initialization overwrote the frozen shadow"
-cmp "$state/bootstrap.state" "$TEST_TMP/bootstrap-before.state" || die "initialization reset legacy metadata"
 log "checking exact durable all-member readiness and invalid proof recovery"
 for variant in partial foreign-member foreign-membership foreign-baseline version unknown checksum valid; do
     python3 - "$state" "$variant" <<'PYBARRIER'
@@ -139,7 +131,6 @@ PYBARRIER
         grep -Fq "invalid, corrupt, or foreign durable barrier" "$TEST_TMP/recovery-failure.log" ||
             die "invalid readiness was not diagnosed: $variant"
     fi
-    cmp "$snapshot" "$TEST_TMP/snapshot-before.json" || die "readiness recovery refreshed INI"
 done
 # Prepared recovery must not recreate a lost catalog or replace the baseline.
 rm "$state/application.json"

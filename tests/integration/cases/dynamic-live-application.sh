@@ -13,6 +13,7 @@ read -r -a fixture_flags <<<"$(pkg-config --cflags --libs jansson libcrypto)"
 for node in node1 node2 node3; do "$TEST_TMP/fixture" "$(node_config "$node")"; done
 # Track learned outcomes on node1 while preserving missing-history compatibility on node2.
 "$TEST_TMP/fixture" "$(node_config node1)" history
+export LCS_EXTRA_ENV_node2="LCS_VIP_FAIL_DEL_FILE=$TEST_TMP/undeletable"
 start_node node1
 start_node node2
 start_node node3
@@ -27,6 +28,7 @@ assert s["pending_revision"] is None
 }
 for node in node1 node2 node3; do wait_until 40 "$node startup admission" admitted_revision "$node" 3; done
 wait_until 15 'initial latest VIP placement' node_status_has node1 'vip1 127.0.0.202/32 dev=lo state=active owner='
+"$LCS" -s "$(node_socket node2)" resource move vip1 node2 >/dev/null
 full1="${LCS_PIDS[0]}" full2="${LCS_PIDS[1]}"
 advance_witness() {
     stop_node node3
@@ -37,11 +39,9 @@ advance_witness() {
 
 # Both full members remain running. The stopped witness supplies a validated
 # checkpoint through real wire-6 catch-up; there is no test/public mutation API.
-snapshot="$(node_config node2).resources.json"
-mv "$snapshot" "$TEST_TMP/old-projection.json"
-ln -s "$(node_config node2).state/agreement.json" "$snapshot"
+touch "$TEST_TMP/undeletable"
 advance_witness
-blocked_projection() {
+blocked_cleanup() {
     "$LCS" -s "$(node_socket node2)" --json config status 2>/dev/null | python3 -c '
 import json, sys
 s = json.load(sys.stdin)
@@ -49,7 +49,7 @@ assert s["committed_revision"] == 4 and s["applied_revision"] == 3 and s["pendin
 assert s["application_state"] == "blocked" and not s["admitted"] and s["error"]
 ' 2>/dev/null
 }
-wait_until 25 'live projection failure keeps application fenced' blocked_projection
+wait_until 25 'failed cleanup to block the change' blocked_cleanup
 "$LCS" -s "$(node_socket node2)" config export >"$TEST_TMP/committed-export.json"
 "$LCS" -s "$(node_socket node2)" config export applied >"$TEST_TMP/applied-export.json"
 python3 - "$TEST_TMP" <<'PY'
@@ -61,7 +61,7 @@ applied = json.loads((root/'applied-export.json').read_text())
 assert committed['revision'] == 4 and committed['resources']['vip1']['address'] == '127.0.0.203/32'
 assert applied['revision'] == 3 and applied['resources']['vip1']['address'] == '127.0.0.202/32'
 PY
-if "$LCS" -s "$(node_socket node2)" --json resource stop vip1 >"$TEST_TMP/cli-error.log" 2>&1; then
+if "$LCS" -s "$(node_socket node2)" --json resource move vip1 node1 >"$TEST_TMP/cli-error.log" 2>&1; then
     die 'live application allowed CLI mutation'
 fi
 python3 -c 'import json,sys; assert json.load(sys.stdin)["code"]=="definitions-fenced"' <"$TEST_TMP/cli-error.log" || die 'missing application fence diagnostic'
@@ -71,13 +71,13 @@ if [[ "${LCS_IT_RESTART_DURING_APPLICATION:-0}" == 1 ]]; then
     # it while the other full member retains its live pinned owner receipt.
     stop_node node2
     grep -Fq 'lcsd stopped' "$TEST_TMP/logs/node2.log" || die 'blocked application did not shut down cleanly'
-    rm "$snapshot"
+    rm "$TEST_TMP/undeletable"
     start_node node2
     LCS_PIDS[1]="${LCS_PIDS[-1]}"
     full2="${LCS_PIDS[1]}"
     wait_for_socket node2
 else
-    rm "$snapshot"
+    rm "$TEST_TMP/undeletable"
 fi
 for revision in 4 5 6 7 8; do
     if (( revision > 4 )); then advance_witness; fi
@@ -97,9 +97,9 @@ for revision in 4 5 6 7 8; do
 import json, sys
 from pathlib import Path
 root, revision = sys.argv[1], int(sys.argv[2])
-p = json.loads(Path(root + '.resources.json').read_text())
 a = json.loads(Path(root + '.state/application.json').read_text())
-assert p['revision'] == revision and json.loads(a['applied']['document']) == p and a['pending'] is None
+p = json.loads(a['applied']['document'])
+assert p['revision'] == revision and a['pending'] is None
 assert len(p['resources']) == (0 if revision == 8 else 2 if revision in (5, 6) else 1)
 history_path = Path(root + '.state/requests.json')
 if history_path.exists():

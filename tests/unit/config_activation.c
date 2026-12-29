@@ -300,7 +300,7 @@ static void await_stopped(lcs_config_agreement_worker_t *worker)
 
 static lcs_config_bootstrap_t bootstrap_for_test(void)
 {
-    lcs_config_bootstrap_t bootstrap = { .state = store, .prepared = true, .worker_pipe = -1 };
+    lcs_config_bootstrap_t bootstrap = { .state = store, .prepared = true };
     return bootstrap;
 }
 
@@ -311,15 +311,6 @@ static void test_initialization_worker_success(void)
     lcs_config_runtime_t runtime = {0};
     lcs_config_agreement_worker_t worker;
     lcs_config_agreement_worker_init(&worker);
-    /* Initialization must wait for both active and queued INI preparation. */
-    bootstrap.refresh_pending = true;
-    assert(lcs_config_agreement_worker_start_initialization(&worker, &runtime, &bootstrap,
-                                                            &config, true, error, sizeof(error)) == 1);
-    bootstrap.refresh_pending = false;
-    bootstrap.worker_pid = getpid();
-    assert(lcs_config_agreement_worker_start_initialization(&worker, &runtime, &bootstrap,
-                                                            &config, true, error, sizeof(error)) == 1);
-    bootstrap.worker_pid = 0;
     int sockets[2];
     assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets));
     stop_sync = 1;
@@ -340,10 +331,7 @@ static void test_initialization_worker_success(void)
                                                             &config, true, error, sizeof(error)) == 1);
     lcs_config_agreement_job_t job = { .action = LCS_CONFIG_PREPARE };
     assert(lcs_config_agreement_worker_start(&worker, &runtime.agreement, &job, error, sizeof(error)) == 1);
-    lcs_config_bootstrap_request(&bootstrap);
-    assert(!bootstrap.refresh_pending);
-    assert(!lcs_config_bootstrap_process(&bootstrap, &changed, error, sizeof(error)));
-    assert(lcs_config_bootstrap_refresh(&bootstrap, &changed, error, sizeof(error)) == -1);
+    assert(lcs_config_bootstrap_prepare(&bootstrap, &changed, error, sizeof(error)) == -1);
     lcs_config_agreement_t wrong_handle = {0};
     assert(lcs_config_agreement_worker_poll(&worker, &wrong_handle, &operation, error, sizeof(error)) == -1);
     assert(worker.pid > 0 && !runtime.agreement.poisoned);
@@ -400,7 +388,6 @@ static void test_initialization_worker_sync_failures(void)
         assert(runtime.agreement.poisoned && runtime.application.poisoned && runtime.activation.poisoned);
         assert(lcs_config_agreement_worker_start_initialization(&worker, &runtime, &bootstrap,
                                                                 &changed, true, error, sizeof(error)) == -1);
-        assert(!lcs_config_bootstrap_process(&bootstrap, &changed, error, sizeof(error)));
         forbid_parent_io = false;
         lcs_config_runtime_close(&runtime);
         assert(!lcs_config_runtime_open(&runtime, &store, &changed, error, sizeof(error)));
@@ -985,11 +972,6 @@ static void test_initialization_round_worker(void)
     assert(!worker.pid && !bootstrap.initialization_locked && !runtime.requires_recovery && !round.consumed);
     assert(!lcs_config_initialization_begin(&round, &config, instances, 7, 2, 100, error, sizeof(error)));
     freeze_all(&round);
-    bootstrap.refresh_pending = true;
-    assert(lcs_config_agreement_worker_start_initialization_round(&worker, &runtime, &bootstrap,
-        &config, &round, instances, 7, 101, error, sizeof(error)) == 1);
-    assert(!round.consumed && !round.failed);
-    bootstrap.refresh_pending = false;
     assert(lcs_config_agreement_worker_start_initialization_round(&worker, &runtime, &bootstrap,
         &changed, &round, instances, 7, 101, error, sizeof(error)) == -1);
     assert(!worker.pid && !bootstrap.initialization_locked && !runtime.requires_recovery && !round.consumed);
@@ -1021,9 +1003,6 @@ static void test_durable_freeze_worker_and_promotion(void)
     lcs_config_runtime_t runtime = {0};
     lcs_config_agreement_worker_t worker;
     lcs_config_agreement_worker_init(&worker);
-    bootstrap.refresh_pending = true;
-    assert(lcs_config_agreement_worker_start_freeze(&worker, &runtime, &bootstrap, &config, error, sizeof(error)) == 1);
-    bootstrap.refresh_pending = false;
     stop_sync = 1; forbid_parent_io = true;
     assert(!lcs_config_agreement_worker_start_freeze(&worker, &runtime, &bootstrap, &config, error, sizeof(error)));
     assert(bootstrap.initialization_locked && !bootstrap.prepared && runtime.requires_recovery && !runtime.base);
@@ -1049,7 +1028,7 @@ static void test_durable_freeze_worker_and_promotion(void)
     assert(runtime.requires_recovery && runtime.activation.phase == LCS_CONFIG_ACTIVATION_FROZEN);
     assert(!strcmp(runtime.base->resources[0].address, config.resources[0].address));
     assert_no_initialized_history();
-    assert(lcs_config_bootstrap_refresh(&bootstrap, &changed, error, sizeof(error)) == -1);
+    assert(lcs_config_bootstrap_prepare(&bootstrap, &changed, error, sizeof(error)) == -1);
     /* A changed candidate or incomplete round cannot promote a recovered freeze. */
     assert(lcs_config_agreement_worker_start_initialization(&worker, &runtime, &bootstrap, &changed, true, error, sizeof(error)) == -1);
     assert(lcs_config_agreement_worker_start_initialization(&worker, &runtime, &bootstrap, &config, false, error, sizeof(error)) == -1);
