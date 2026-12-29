@@ -186,6 +186,7 @@ int lcs_write_frame(int fd, uint16_t type, uint32_t seq, const void *payload, ui
 
 uint32_t lcs_next_seq(void)
 {
+    if (!g_seq) g_seq = 1; /* Receivers refuse 0. */
     return g_seq++;
 }
 
