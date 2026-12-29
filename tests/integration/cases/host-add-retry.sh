@@ -62,7 +62,7 @@ remove_and_rename()
 }
 
 start_waiting_hosts node1
-on node1 cluster init >/dev/null
+on node1 cluster init address=127.0.0.1 >/dev/null
 create_vip1 node1
 
 log 'the join data does not arrive, and the host gets another name'

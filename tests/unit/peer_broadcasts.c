@@ -132,6 +132,24 @@ static void test_config_status_feature_gate(void)
     assert(ntohs(header.type) == LCS_MSG_CONFIG_TX_CONTROL);
 }
 
+/* A document for a slow host leaves room for messages which cannot wait. */
+static void test_long_document_leaves_room(void)
+{
+    memset(&g_state, 0, sizeof(g_state));
+    g_state.cfg.node_count = 2;
+    peer_runtime_t *peer = &g_state.peers[1];
+    peer->fd = 1; peer->outbuf = output[1]; peer->conn_state = LCS_PEER_ESTABLISHED; peer->protocol_version = 6;
+    static unsigned char payload[LCS_MAX_FRAME];
+    size_t chunks = 0;
+    while (!peer_queue_config_transaction(-1, 1, LCS_MSG_CONFIG_TX_CHUNK, payload, 16u * 1024u)) assert(++chunks < 100);
+    assert(chunks == 4);
+    assert(!peer_queue_config_status(-1, 1, payload, sizeof(payload)));
+    assert(!peer_queue_config_status(-1, 1, payload, sizeof(payload)));
+    /* It continues once enough was sent. */
+    peer->out_off = peer->out_len - 1000;
+    assert(!peer_queue_config_transaction(-1, 1, LCS_MSG_CONFIG_TX_CHUNK, payload, 16u * 1024u));
+}
+
 static void test_resource_generation_admission(void)
 {
     memset(&g_state, 0, sizeof(g_state));
@@ -242,6 +260,7 @@ int main(void)
 {
     test_broadcasts_wait_for_handshake();
     test_config_status_feature_gate();
+    test_long_document_leaves_room();
     test_resource_generation_admission();
     test_generation_cancels_only_resource_rpcs();
     return 0;

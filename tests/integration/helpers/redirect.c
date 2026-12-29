@@ -3,6 +3,7 @@
  * Names "*.test" resolve to 127.0.0.1, but not while LCS_DNS_DOWN exists. A
  * query while LCS_DNS_SLOW exists waits for its end, and gets 127.0.0.9.
  * The host name is the content of the file LCS_TEST_HOSTNAME, if set.
+ * TCP buffers have LCS_TEST_BUFFERS bytes, if set.
  * Connections of a process come from the address LCS_TEST_SOURCE, if set. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -14,6 +15,23 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+static void shrink(int fd)
+{
+    const char *bytes = getenv("LCS_TEST_BUFFERS");
+    if (!bytes) return;
+    int size = atoi(bytes);
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+}
+
+int listen(int fd, int backlog)
+{
+    static int (*real)(int, int);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "listen");
+    shrink(fd); /* Accepted connections inherit it. */
+    return real(fd, backlog);
+}
 
 int connect(int fd, const struct sockaddr *address, socklen_t length)
 {
@@ -27,6 +45,7 @@ int connect(int fd, const struct sockaddr *address, socklen_t length)
         strcpy(other.sun_path, target);
         return real(fd, (const struct sockaddr *)&other, sizeof(other));
     }
+    if (address->sa_family == AF_INET) shrink(fd);
     const char *source = getenv("LCS_TEST_SOURCE");
     struct sockaddr_in own = {.sin_family = AF_INET};
     if (source && address->sa_family == AF_INET && inet_pton(AF_INET, source, &own.sin_addr) == 1)

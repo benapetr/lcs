@@ -880,6 +880,10 @@ int peer_queue_config_transaction(int epoll_fd, int node_idx, uint16_t type,
     if (peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED ||
         peer->protocol_version < LCS_PROTO_FEATURE_CONFIG_TRANSACTIONS)
         return 1;
+    /* The caller tries again. When the other host reads slowly, a long document must
+     * not take the room of heartbeats and lease requests, which cannot wait. */
+    if (peer->out_len - peer->out_off >= LCS_MAX_FRAME)
+        return 1;
     return peer_queue_frame(epoll_fd, node_idx, type, lcs_next_seq(), payload, length);
 }
 
