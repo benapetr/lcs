@@ -52,7 +52,7 @@ on node1 resource move same2 "$place" >/dev/null
 log 'the other member goes home when the first one leaves, and is not joined there'
 on node1 resource move same1 "$other" >/dev/null
 on node1 resource move same2 node1 >/dev/null
-runs same2 node1 || die 'the home is not free'
+runs same2 node1 node1 || die 'the home is not free'
 on node1 resource stop same1 >/dev/null; sleep 1; on node1 resource start same1 >/dev/null
 wait_until 15 'the first member beside its occupied home' runs same1 'node[23]'
 sleep 3
