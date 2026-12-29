@@ -489,6 +489,8 @@ typedef struct
     lease_runtime_t lease_ops[LCS_LEASE_OP_MAX];
     resource_runtime_t resources[LCS_MAX_RESOURCES];
     lease_grant_t lease_grants[LCS_MAX_RESOURCES];
+    uint32_t old_lease_ms, old_renew_ms; /* Before the timing changed; see lease_timing_changed. */
+    uint64_t old_timing_until_ms;
     config_reload_runtime_t config_reload;
     lcs_resource_generation_t resource_generation;
     bool resource_generation_enabled, resource_generation_admitted;

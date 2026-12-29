@@ -2136,13 +2136,13 @@ void resources_maintain_owned_leases(int epoll_fd)
         }
         if (lease_start_renew((int)i, epoll_fd) != 0)
         {
-            if (now + g_state.cfg.renew_ms >= res->lease_deadline_ms)
+            if (now + lease_renew_ms() >= res->lease_deadline_ms)
             {
                 lcs_log_warn("dropping resource %s because lease renewal could not start", g_state.cfg.resources[i].name);
                 resources_release_local_internal((int)i, epoll_fd, false);
             } else
             {
-                res->renew_after_ms = now + g_state.cfg.renew_ms;
+                res->renew_after_ms = now + lease_renew_ms();
             }
         }
     }

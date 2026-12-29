@@ -522,6 +522,49 @@ static void test_reduced_lease_binds_owner_before_others(void)
     assert(g_state.lease_grants[0].deadline_ms == fake_now_ms + 1000);
 }
 
+/* A longer renew_ms does not apply to a lease which still has the old length. */
+static void test_longer_timing_keeps_short_lease(void)
+{
+    initialize_state();
+    establish_local_ownership(fake_now_ms + 1200);
+    g_state.cfg.lease_ms = 9000; g_state.cfg.renew_ms = 1000; g_state.cfg.peer_timeout_ms = 5000;
+    lease_timing_changed(1200, 250);
+    /* The others refuse while they still switch. */
+    fake_now_ms += 300;
+    assert(lease_start_renew(0, -1) == 0);
+    finish_rpc(1, -1); finish_rpc(2, -1); lease_process_operations(-1);
+    assert(!lease_operation_active(0) && drop_count == 0);
+    assert(g_state.resources[0].renew_after_ms == fake_now_ms + 250);
+    /* One does not answer. */
+    fake_now_ms += 250;
+    assert(lease_start_renew(0, -1) == 0);
+    finish_rpc(1, -1);
+    fake_now_ms += 390;
+    lease_process_operations(-1);
+    assert(lease_operation_active(0));
+    fake_now_ms += 10;
+    lease_process_operations(-1);
+    /* 250 ms before its end the lease is given up, as with the old timing. */
+    assert(!lease_operation_active(0) && drop_count == 1);
+}
+
+static void test_repeated_timing_changes(void)
+{
+    initialize_state();
+    lease_timing_changed(1200, 250);
+    assert(lease_renew_ms() == 250);
+    /* A second change meanwhile does not forget the shorter values. */
+    g_state.cfg.renew_ms = 2000;
+    lease_timing_changed(9000, 1000);
+    assert(lease_renew_ms() == 250);
+    fake_now_ms += 9000;
+    assert(lease_renew_ms() == 2000);
+    /* A shorter interval applies at once. */
+    g_state.cfg.renew_ms = 300;
+    lease_timing_changed(9000, 2000);
+    assert(lease_renew_ms() == 300);
+}
+
 static void test_dynamic_recovery_does_not_delay_renewal(void)
 {
     initialize_state();
@@ -545,6 +588,8 @@ int main(void)
 {
     test_dynamic_recovery_does_not_delay_renewal();
     test_reduced_lease_binds_owner_before_others();
+    test_longer_timing_keeps_short_lease();
+    test_repeated_timing_changes();
     test_frozen_lock_blocks_acquire_but_preserves_renewal();
     test_acquire_requires_processed_majority();
     test_acquire_commits_after_majority();

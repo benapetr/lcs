@@ -54,6 +54,7 @@ void lease_cancel_all_operations(void)
     if (freeze_mode) { freeze_cancellations++; return; }
     assert(generation_cancellations % 3 == 1); generation_cancellations++;
 }
+void lease_timing_changed(uint32_t lease_ms, uint32_t renew_ms) { (void)lease_ms; (void)renew_ms; }
 void peer_adopt_hosts(int epoll_fd, const lcs_config_t *previous)
 { (void)epoll_fd; (void)previous; }
 

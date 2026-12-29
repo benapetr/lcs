@@ -44,6 +44,10 @@ int  lease_start_acquire(int resource_idx, int owner_idx, uint64_t epoch, uint64
 // instance. Peers must acknowledge the existing epoch and lease ID before the
 // local lease deadline is extended.
 int  lease_start_renew(int resource_idx, int epoll_fd);
+/* Tell the previous values after the timing in g_state.cfg changed. */
+void lease_timing_changed(uint32_t lease_ms, uint32_t renew_ms);
+/* How long to wait before a failed renewal is repeated. */
+uint32_t lease_renew_ms(void);
 
 bool lease_operation_active(int resource_idx);
 

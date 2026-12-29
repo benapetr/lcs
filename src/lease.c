@@ -441,12 +441,37 @@ static void lease_op_release_grants(int epoll_fd, lease_runtime_t *op)
     }
 }
 
+/* Leases granted before a change of the timing may be much shorter than the new
+ * renew_ms. Until they are gone, renew them as often as before. */
+void lease_timing_changed(uint32_t lease_ms, uint32_t renew_ms)
+{
+    uint64_t now = lcs_now_ms(), until = now + lease_ms;
+    if (now < g_state.old_timing_until_ms)
+    {
+        if (lease_ms > g_state.old_lease_ms) lease_ms = g_state.old_lease_ms;
+        if (renew_ms > g_state.old_renew_ms) renew_ms = g_state.old_renew_ms;
+    }
+    if (g_state.old_timing_until_ms < until) g_state.old_timing_until_ms = until;
+    g_state.old_lease_ms = lease_ms;
+    g_state.old_renew_ms = renew_ms;
+}
+
+static uint32_t shorter_ms(uint32_t current, uint32_t old)
+{
+    return old < current && lcs_now_ms() < g_state.old_timing_until_ms ? old : current;
+}
+
+uint32_t lease_renew_ms(void)
+{
+    return shorter_ms(g_state.cfg.renew_ms, g_state.old_renew_ms);
+}
+
 /* An unanswered renewal is repeated while the lease is still valid. */
 static uint64_t lease_op_timeout_ms(lease_op_type_t type)
 {
-    uint64_t timeout = g_state.cfg.lease_ms / 3u;
-    if (timeout < g_state.cfg.renew_ms)
-        timeout = g_state.cfg.renew_ms;
+    uint64_t timeout = shorter_ms(g_state.cfg.lease_ms, g_state.old_lease_ms) / 3u;
+    if (timeout < lease_renew_ms())
+        timeout = lease_renew_ms();
     return type == LCS_LEASE_OP_RENEW && timeout < g_state.cfg.peer_timeout_ms ? timeout : g_state.cfg.peer_timeout_ms;
 }
 
@@ -636,7 +661,7 @@ static void lease_finish_renew(int epoll_fd, lease_runtime_t *op)
     if (g_state.config_application_fenced && now < res->lease_deadline_ms &&
         (!cluster_has_quorum() || op->votes < (int)g_state.quorum_needed))
     {
-        res->renew_after_ms = now + g_state.cfg.renew_ms;
+        res->renew_after_ms = now + lease_renew_ms();
         lease_op_clear(op);
         return;
     }
@@ -660,13 +685,13 @@ static void lease_finish_renew(int epoll_fd, lease_runtime_t *op)
             lcs_log_warn("dropping resource %s because renewed grants expired before completion", g_state.cfg.resources[op->resource_idx].name);
             resources_drop_local(op->resource_idx, epoll_fd);
         }
-    } else if (now + g_state.cfg.renew_ms >= res->lease_deadline_ms)
+    } else if (now + lease_renew_ms() >= res->lease_deadline_ms)
     {
         lcs_log_warn("dropping resource %s because lease renewal failed", g_state.cfg.resources[op->resource_idx].name);
         resources_drop_local(op->resource_idx, epoll_fd);
     } else
     {
-        res->renew_after_ms = lease_op_next_renewal(op);
+        res->renew_after_ms = op->grant_deadline_ms - g_state.cfg.lease_ms + lease_renew_ms();
     }
     lease_op_clear(op);
 }
