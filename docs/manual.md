@@ -50,7 +50,7 @@ A host with neither `[node]` sections nor saved cluster state is *waiting*: it d
 
 The cluster `name` and `secret` must be the same on both sides when a host is added. Afterwards a random cluster UUID identifies the cluster. A new host takes its lease timing from the cluster, not from its file. Its name is `node` from its file, or else its fully qualified host name.
 
-A new host first copies the configuration and counts for quorum only once it is connected and up to date. If `lcs host add` is interrupted, run it again. Running resources are not interrupted by adding hosts, nor by removing hosts which do not run them.
+A new host first copies the configuration and counts for quorum only once it is connected and up to date. If `lcs host add` is interrupted, run it again with the same values. To change them, remove the host first. Running resources are not interrupted by adding hosts, nor by removing hosts which do not run them.
 
 Hosts are changed one at a time and need quorum. Mind how it changes with the size of the cluster:
 

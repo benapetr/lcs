@@ -175,6 +175,22 @@ static int write_journals(lcs_config_store_t *store, const lcs_config_t *cfg, co
     return result;
 }
 
+/* Find this installation in the host list. Its host name does not tell, since it
+ * may have changed after the cluster asked for it. */
+static bool added_as(const char *snapshot, const char *pair_key, char name[LCS_NAME_MAX + 1])
+{
+    json_error_t error; const char *other; json_t *root = json_loads(snapshot, 0, &error), *host;
+    bool found = false;
+    json_object_foreach(json_object_get(root, "hosts"), other, host)
+    {
+        const char *key = json_string_value(json_object_get(host, "pair_key"));
+        if (found || !key || strcmp(key, pair_key) || !json_object_get(host, "joining") || strlen(other) > LCS_NAME_MAX) continue;
+        strcpy(name, other); found = true;
+    }
+    json_decref(root);
+    return found;
+}
+
 int lcs_membership_join(lcs_config_bootstrap_t *bootstrap, const lcs_config_t *cfg, const char *package, size_t length,
                         char *err, size_t err_len)
 {
@@ -184,7 +200,7 @@ int lcs_membership_join(lcs_config_bootstrap_t *bootstrap, const lcs_config_t *c
     json_int_t ballot, voters; int format;
     lcs_config_t *configs = calloc(3, sizeof(*configs));
     lcs_config_value_t value = {0}; uint64_t revision;
-    char member[LCS_NAME_MAX + 1], name[LCS_NAME_MAX + 1], key[LCS_UUID_SIZE];
+    char member[LCS_NAME_MAX + 1], key[LCS_UUID_SIZE];
     int result = -1;
     if (!configs || !root || json_unpack(root, "{s:i,s:s,s:s,s:s,s:s,s:s,s:s,s:s,s:s,s:s,s:I,s:I}", "format", &format,
             "cluster", &cluster, "secret", &secret, "uuid", &uuid, "record", &record, "baseline", &baseline,
@@ -199,15 +215,20 @@ int lcs_membership_join(lcs_config_bootstrap_t *bootstrap, const lcs_config_t *c
     *base = *cfg;
     /* Its own [node] sections, if any, describe another cluster. */
     memset(base->nodes, 0, sizeof(base->nodes)); base->node_count = base->group_count = base->resource_count = 0;
-    if (lcs_membership_host_name(cfg, name, err, err_len) || lcs_membership_pair_key(&bootstrap->state, key, err, err_len) ||
-        lcs_cluster_record_decode(record, strlen(record), base, member, err, err_len) ||
-        lcs_resource_config_decode(snapshot, strlen(snapshot), base, agreed, &revision, err, err_len)) goto out;
-    int self = lcs_config_node_index(agreed, name);
-    if (self < 0 || agreed->nodes[self].role != LCS_NODE_JOINING || strcmp(agreed->nodes[self].pair_key, key) ||
-        strcmp(agreed->cluster_uuid, uuid))
+    if (lcs_membership_pair_key(&bootstrap->state, key, err, err_len)) goto out;
+    if (!added_as(snapshot, key, base->self_name))
     { fail(err, err_len, "the cluster did not add this host"); goto out; }
+    if (cfg->self_named && strcmp(cfg->self_name, base->self_name))
+    {
+        if (err && err_len) snprintf(err, err_len, "it was first added as %s, but its configuration says node = %s; run lcs host remove %s",
+            base->self_name, cfg->self_name, base->self_name);
+        goto out;
+    }
+    if (lcs_cluster_record_decode(record, strlen(record), base, member, err, err_len) ||
+        lcs_resource_config_decode(snapshot, strlen(snapshot), base, agreed, &revision, err, err_len)) goto out;
+    int self = lcs_config_node_index(agreed, base->self_name);
+    if (self < 0 || strcmp(agreed->cluster_uuid, uuid)) { fail(err, err_len, "the cluster did not add this host"); goto out; }
     lcs_resource_config_adopt_cluster(base, agreed, revision);
-    snprintf(base->self_name, sizeof(base->self_name), "%s", name);
     base->self_id = agreed->nodes[self].id;
     if (lcs_resource_config_decode(baseline, strlen(baseline), base, original, &revision, err, err_len) ||
         lcs_config_value_init(&value, base, request, snapshot, strlen(snapshot), err, err_len) ||

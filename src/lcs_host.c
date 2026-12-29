@@ -151,13 +151,6 @@ static int send_join(const char *address, const char *port, const char *text, ui
 static const char *string_of(json_t *object, const char *key)
 { const char *value = json_string_value(json_object_get(object, key)); return value ? value : ""; }
 
-static json_t *hosts_of(json_t *join, json_t **snapshot)
-{
-    json_error_t error;
-    *snapshot = json_loads(string_of(join, "snapshot"), 0, &error);
-    return json_object_get(*snapshot, "hosts");
-}
-
 static int refused(json_t *answer, const char *address, bool json_output)
 {
     const char *error = string_of(answer, "error");
@@ -165,6 +158,16 @@ static int refused(json_t *answer, const char *address, bool json_output)
         !strcmp(error, "cluster-name") ? "it is configured for a cluster with another name" :
         !strcmp(error, "secret") ? "its cluster secret differs" :
         !strcmp(error, "host-name") ? string_of(answer, "message") : "it refused the request");
+}
+
+/* An unfinished attempt is recognized by the installation, since the name of a
+ * waiting host may have changed. It continues under the name it began with. */
+static json_t *find_host(json_t *snapshot, const char **name, const char *pair_key)
+{
+    json_t *hosts = json_object_get(snapshot, "hosts"), *host; const char *other;
+    json_object_foreach(hosts, other, host)
+        if (json_object_get(host, "joining") && !strcmp(string_of(host, "pair_key"), pair_key)) { *name = other; return host; }
+    return json_object_get(hosts, *name);
 }
 
 /* A removed host which was down learns about it when it reaches another host, or
@@ -210,7 +213,9 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
     bool waiting = !strcmp(string_of(answer, "state"), "waiting");
     if (!waiting && strcmp(string_of(answer, "uuid"), uuid))
     { result = failure(json_output, "cannot add %s: it already belongs to another cluster", name); goto out; }
-    json_t *known = json_object_get(hosts_of(join, &snapshot), name);
+    json_error_t parse;
+    snapshot = json_loads(string_of(join, "snapshot"), 0, &parse);
+    json_t *known = find_host(snapshot, &name, key);
     if (!known && !waiting)
     {
         json_t *later = pair_when_waiting(address, port, join, snapshot, json_integer_value(json_object_get(answer, "id")), deadline);
@@ -222,12 +227,19 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
         json_decref(answer); answer = later;
         if (*string_of(answer, "error")) { result = refused(answer, address, json_output); goto out; }
         name = string_of(answer, "name"); key = string_of(answer, "pair_key"); waiting = true;
-        known = json_object_get(json_object_get(snapshot, "hosts"), name);
+        known = find_host(snapshot, &name, key);
     }
     if (known && (!json_object_get(known, "joining") || strcmp(string_of(known, "pair_key"), key)))
     {
         result = failure(json_output, waiting ? "host %s is already in the cluster; if it was reinstalled or removed, run lcs host remove %s first" :
             "host %s is already in the cluster", name, name);
+        goto out;
+    }
+    if (known && (strcmp(string_of(known, "role"), role) || strcmp(string_of(known, "address"), address) ||
+        json_integer_value(json_object_get(known, "port")) != strtol(port, NULL, 10)))
+    {
+        result = failure(json_output, "host %s is already being added as %s at %s port %lld; repeat the command with these values, or run lcs host remove %s first",
+            name, string_of(known, "role"), string_of(known, "address"), (long long)json_integer_value(json_object_get(known, "port")), name);
         goto out;
     }
     if (!known)

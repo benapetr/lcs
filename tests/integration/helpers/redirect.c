@@ -2,11 +2,13 @@
 /* Preloaded into lcsd. LCS_FAKE_SYSLOG is a socket used instead of /dev/log.
  * Names "*.test" resolve to 127.0.0.1, but not while LCS_DNS_DOWN exists. A
  * query while LCS_DNS_SLOW exists waits for its end, and gets 127.0.0.9.
+ * The host name is the content of the file LCS_TEST_HOSTNAME, if set.
  * Connections of a process come from the address LCS_TEST_SOURCE, if set. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <netdb.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -30,6 +32,18 @@ int connect(int fd, const struct sockaddr *address, socklen_t length)
     if (source && address->sa_family == AF_INET && inet_pton(AF_INET, source, &own.sin_addr) == 1)
         (void)bind(fd, (const struct sockaddr *)&own, sizeof(own));
     return real(fd, address, length);
+}
+
+int gethostname(char *name, size_t size)
+{
+    static int (*real)(char *, size_t);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "gethostname");
+    const char *path = getenv("LCS_TEST_HOSTNAME");
+    FILE *file = path ? fopen(path, "r") : NULL;
+    if (!file) return real(name, size);
+    if (!fgets(name, (int)size, file)) *name = 0;
+    name[strcspn(name, "\n")] = 0;
+    return fclose(file);
 }
 
 int getaddrinfo(const char *name, const char *service, const struct addrinfo *hints, struct addrinfo **result)
