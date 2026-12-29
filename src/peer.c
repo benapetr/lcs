@@ -1044,8 +1044,10 @@ static void peer_receive_removed(int node_idx, const void *payload, size_t lengt
     char uuid[LCS_UUID_SIZE];
     uint64_t revision;
     if (lcs_buf_get_fixed_string(&r, uuid, sizeof(uuid), LCS_UUID_SIZE) != 0 || lcs_buf_get_u64(&r, &revision) != 0 ||
-        r.off != r.len || !runtime->base || !runtime->base->dynamic_hosts || strcmp(uuid, g_state.cfg.cluster_uuid) != 0 ||
-        revision <= runtime->agreement.committed.revision || cluster_has_quorum())
+        r.off != r.len || !runtime->base || revision <= runtime->agreement.committed.revision || cluster_has_quorum())
+        return;
+    /* A host which did not finish the conversion does not know the UUID yet. */
+    if (runtime->base->dynamic_hosts ? strcmp(uuid, g_state.cfg.cluster_uuid) != 0 : !runtime->requires_recovery)
         return;
     lcs_log_warn("%s says that this host was removed from the cluster (revision %llu)",
                  g_state.cfg.nodes[node_idx].name, (unsigned long long)revision);
@@ -2213,7 +2215,7 @@ static bool peer_should_ask(size_t node_idx, uint64_t now)
 {
     uint64_t since = g_state.peers[node_idx].last_seen_ms > g_state.started_ms ?
         g_state.peers[node_idx].last_seen_ms : g_state.started_ms;
-    return g_state.cfg.dynamic_hosts && !cluster_has_quorum() &&
+    return (g_state.cfg.dynamic_hosts || g_state.config_runtime.requires_recovery) && !cluster_has_quorum() &&
         now - since > 2u * (uint64_t)g_state.cfg.peer_timeout_ms + 1000u;
 }
 

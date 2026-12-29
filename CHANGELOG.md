@@ -36,6 +36,7 @@
 - Changes submitted on two hosts at the same moment are both made, one after the other.
 - Hosts have permanent numbers and quorum follows the agreed list. A new host counts only once it is synchronized. Dead hosts can be removed, also without a majority (`--force`), and learn about it when they return.
 - Made matching resource enable/disable commands succeed without another configuration revision or runtime action.
+- A host which crashed during the automatic conversion and was removed before it returned now notices that, and can be added again.
 - Kept established peer connections during dynamic definition changes, using monotonic generation envelopes and fresh resource synchronization to fence stale messages. Lease acquisition and renewal skip recovering non-voting peers so their unanswered requests do not delay a healthy majority.
 
 - Added persistent dynamic `resource enable/disable`, separate from runtime start/stop, with enable initiating placement and disable draining resources.

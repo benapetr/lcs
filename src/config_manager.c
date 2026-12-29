@@ -100,7 +100,9 @@ bool config_manager_storage_stalled(void)
 bool config_manager_failed(void) { return manager.failed; }
 bool config_manager_may_leave(void)
 {
-    return manager.enabled && (manager.active || (manager.recovery.cleanup && !manager.recovery.next_cleanup));
+    if (!manager.enabled) /* The conversion never finished here. */
+        return resources_startup_cleanup_complete();
+    return manager.active || (manager.recovery.cleanup && !manager.recovery.next_cleanup);
 }
 
 /* Blocked locally, or waiting for another member whose cleanup needs repair. */
