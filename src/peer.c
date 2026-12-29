@@ -13,6 +13,7 @@
 #include "move.h"
 #include "protocol.h"
 #include "util.h"
+#include "worker.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -141,7 +142,7 @@ static void peer_dns_refresh_start(void)
         return;
     }
     memset(result, 0, sizeof(*result));
-    pid_t pid = fork();
+    pid_t parent = getpid(), pid = fork();
     if (pid < 0)
     {
         lcs_log_warn("DNS cache refresh worker could not start: %s", strerror(errno));
@@ -150,6 +151,8 @@ static void peer_dns_refresh_start(void)
     }
     if (pid == 0)
     {
+        lcs_worker_bind_parent(parent);
+        (void)close_range(3, ~0u, 0); /* Not the sockets of the daemon. */
         const char *forced_failure = getenv("LCS_DNS_REFRESH_TEST_FAILURE");
         for (size_t n = 0; n < g_state.cfg.node_count; n++)
         {

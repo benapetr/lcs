@@ -21,6 +21,12 @@ touch "$LCS_DNS_SLOW"
 start_with_names node1
 wait_until 3 'the cleanup of node1' cleaned node1
 node_status_has node1 'node1 role=full-member' || die 'the daemon does not serve commands'
+
+log 'a crash during a lookup does not occupy the port'
+lookups() { (( $(grep -c 'started asynchronous DNS cache refresh' "$TEST_TMP/logs/node1.log") >= 2 )); }
+wait_until 20 'a lookup by the running daemon' lookups
+kill_host node1; rm "$TEST_TMP/logs/node1.log"; start_with_names node1
+wait_until 3 'node1 to run again' node_status_has node1 'node1 role=full-member'
 kill_host node1; rm "$LCS_DNS_SLOW" "$TEST_TMP/logs/node1.log"
 
 log 'the name service fails, and works later'
