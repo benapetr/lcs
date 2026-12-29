@@ -688,8 +688,9 @@ static void process_checkpoint_sync(void)
      * it becomes a member, running leases already depend on it: follow a peer
      * which announces a newer revision without waiting for the next round. */
     bool behind = false;
-    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+    for (size_t scanned = 0; scanned < g_state.cfg.node_count; scanned++)
     {
+        size_t i = (sync->cursor + scanned) % g_state.cfg.node_count; /* Another one after each attempt. */
         const peer_runtime_t *peer = &g_state.peers[i];
         if ((int)i == g_state.self_index || peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED || !peer->config_status_known ||
             peer->config_status.claims.stopped <= runtime->agreement.committed.revision) continue;

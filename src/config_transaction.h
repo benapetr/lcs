@@ -47,6 +47,7 @@ typedef struct
     uint32_t offset;
     uint8_t stage;
     uint64_t deadline_ms;
+    lcs_config_tx_control_t owed; /* Kind set: refusal to send after the present response. */
 } lcs_config_tx_peer_t;
 
 typedef enum
@@ -81,6 +82,7 @@ typedef struct
     lcs_config_proposer_peer_t peers[LCS_MAX_NODES];
     uint64_t id, deadline_ms, completion;
     uint64_t observed_ballot; /* Correlated hint for the next PREPARE, never vote evidence. */
+    uint64_t retry_ms, give_up_ms; /* A client's proposal is repeated until give_up_ms. */
     lcs_config_proposer_phase_t phase;
 } lcs_config_network_proposal_t;
 
@@ -94,6 +96,8 @@ typedef enum
     LCS_CONFIG_SYNC_COMPLETE,
     LCS_CONFIG_SYNC_UNKNOWN,
 } lcs_config_sync_phase_t;
+
+#define LCS_CONFIG_PROPOSAL_RETRY_MS 25000u
 
 typedef struct
 {
@@ -109,6 +113,7 @@ typedef struct
     lcs_config_coordinator_t *coordinator;
     uint64_t instance;
     lcs_config_tx_peer_t peers[LCS_MAX_NODES];
+    uint64_t connected[LCS_MAX_NODES]; /* Instances reported by observe. */
     lcs_config_tx_control_t pending;
     uint64_t completion;
     size_t pending_node, cursor;
@@ -136,13 +141,15 @@ int lcs_config_transactions_receive(lcs_config_transactions_t *transactions, siz
  * with a new transport ID. Missing history is not initialized here. Completion means
  * the chosen value was learned locally; it can be a recovered earlier request.
  * UNKNOWN requires a new ballot/recovery, never assumes the request was aborted.
- * No application, CLI mutation, automatic retry or reconnect catch-up here. */
+ * No application, CLI mutation or reconnect catch-up here. */
 int lcs_config_transactions_propose(lcs_config_transactions_t *transactions,
                                      const uint64_t instances[LCS_MAX_NODES],
                                      uint64_t id, const lcs_config_value_t *requested, uint64_t now_ms);
 /* Origin submission variant: reserve a canonical client descriptor digest in
  * the SAME durable write as original intent, before PREPARE. Empty retains the
  * internal/peer behavior. This evidence stays local; it is not sent to peers.
+ * An undecided attempt is repeated with a higher ballot, also asking hosts which
+ * connected meanwhile, for LCS_CONFIG_PROPOSAL_RETRY_MS: within a client's wait.
  * Known IDs still require status lookup, never another proposal. */
 int lcs_config_transactions_propose_client(lcs_config_transactions_t *transactions,
                                             const uint64_t instances[LCS_MAX_NODES],

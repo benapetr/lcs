@@ -37,6 +37,8 @@
 
 - Clusters no longer have to be described in the configuration file. With only `name` and optionally `secret` configured, `lcs cluster init` creates a cluster and `lcs host add/list/remove` manage its hosts at runtime, without interrupting running resources. Existing `[node]` sections are imported once after an upgrade.
 - Changes submitted on two hosts at the same moment are both made, one after the other.
+- A change needs any majority of working hosts. A host which stalls after its first answer, or a needed one which returns within about 20 seconds, no longer makes it end as `unknown`.
+- A returning host catches up although the storage of another host hangs.
 - Hosts have permanent numbers and quorum follows the agreed list. A new host counts only once it is synchronized. Dead hosts can be removed, also without a majority (`--force`), and learn about it when they return.
 - Commands and imports which would change nothing succeed without another configuration revision or runtime action.
 - `lcs cluster set lease_ms=... renew_ms=... peer_timeout_ms=...` changes the lease timing of a running cluster without interrupting resources. The values in `lcs.conf` count only when a cluster is created or converted.

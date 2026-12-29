@@ -27,10 +27,10 @@ log 'an unsuccessful change is submitted again on another host'
 reserved() { on node1 --json config request-status deploy-2 2>/dev/null | grep -Eq '"state": *"reserved"'; }
 for attempt in 1 2 3; do
     kill -STOP "${LCS_PIDS[1]}" "${LCS_PIDS[2]}"
-    timeout 40 "$LCS" -s "$(node_socket node1)" --request-id deploy-2 resource update one priority=7 >"$TEST_TMP/lost" 2>&1 & lost=$!
-    sleep 12 # Longer than one attempt to reach the others lasts.
+    # Silent until node1 gives up; otherwise the change would still be made.
+    answer=0; timeout 40 "$LCS" -s "$(node_socket node1)" --request-id deploy-2 resource update one priority=7 >"$TEST_TMP/lost" 2>&1 || answer=$?
     kill -CONT "${LCS_PIDS[1]}" "${LCS_PIDS[2]}"
-    if wait "$lost"; then die 'a change was made without the other hosts'; fi
+    (( answer )) || die 'a change was made without the other hosts'
     if reserved; then break; fi
     # node1 was busy until it noticed the silence, and refused at once.
     grep -Fq 'no quorum' "$TEST_TMP/lost" || die "unexpected answer: $(cat "$TEST_TMP/lost")"

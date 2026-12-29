@@ -5,7 +5,7 @@
 #include <string.h>
 
 static void proposer_process(lcs_config_transactions_t *, uint64_t, lcs_config_tx_send_t, void *);
-static int proposer_control(lcs_config_transactions_t *, size_t, const lcs_config_tx_control_t *);
+static int proposer_control(lcs_config_transactions_t *, size_t, const lcs_config_tx_control_t *, uint64_t);
 static int proposer_transfer(lcs_config_transactions_t *, size_t, uint16_t, const void *, size_t, uint64_t);
 static void proposer_clear(lcs_config_network_proposal_t *);
 
@@ -153,12 +153,14 @@ void lcs_config_transactions_disconnect(lcs_config_transactions_t *transactions,
     lcs_config_transfer_clear(&peer->incoming);
     lcs_config_value_clear(&peer->outgoing);
     memset(peer, 0, sizeof(*peer));
+    transactions->connected[node] = 0;
     if (transactions->active && transactions->pending_node == node)
         transactions->reply_pending = false;
 }
 
 void lcs_config_transactions_observe(lcs_config_transactions_t *transactions, size_t node, uint64_t instance)
 {
+    if (node < LCS_MAX_NODES) transactions->connected[node] = instance;
     /* A restarted daemon is a different voter; this proposal never asked it. */
     if (node < LCS_MAX_NODES && instance && transactions->proposer.peers[node].instance != instance)
         transactions->proposer.peers[node].instance = 0;
@@ -183,17 +185,35 @@ static void response(lcs_config_transactions_t *transactions, size_t node,
 {
     lcs_config_tx_peer_t *peer = &transactions->peers[node];
     if (peer->stage)
-        return; /* Bounded one-response slot: caller retries if backpressured. */
+    {
+        /* One response at a time. Without the refusal, the peer would not ask again. */
+        if (result != LCS_CONFIG_TX_BUSY && result != LCS_CONFIG_TX_NOT_READY) return;
+        peer->owed = *request;
+        peer->owed.kind = kind; peer->owed.result = result;
+        return;
+    }
     peer->response = *request;
     peer->response.sender_instance = transactions->instance;
     peer->response.target_instance = peer->instance;
     peer->response.kind = kind;
     peer->response.result = result;
     peer->response.promised = peer->response.accepted_ballot = 0;
+    if (kind == LCS_CONFIG_TX_SYNC_STATUS) peer->response.ballot = 0;
     peer->offset = 0;
     memset(peer->response.value, 0, sizeof(peer->response.value));
     peer->stage = 1;
     peer->deadline_ms = now_ms + LCS_CONFIG_TRANSFER_TIMEOUT_MS;
+}
+
+static void response_done(lcs_config_transactions_t *transactions, size_t node, uint64_t now_ms)
+{
+    lcs_config_tx_peer_t *peer = &transactions->peers[node];
+    lcs_config_value_clear(&peer->outgoing);
+    peer->offset = peer->stage = 0;
+    if (!peer->owed.kind) return;
+    lcs_config_tx_control_t owed = peer->owed;
+    memset(&peer->owed, 0, sizeof(peer->owed));
+    response(transactions, node, &owed, owed.kind, owed.result, now_ms);
 }
 
 static bool decision_retry(const lcs_config_transactions_t *transactions, uint64_t revision,
@@ -271,7 +291,7 @@ int lcs_config_transactions_receive(lcs_config_transactions_t *transactions, siz
         if (control.kind >= LCS_CONFIG_TX_SYNC_QUERY)
             return sync_control(transactions, node, &control, now_ms);
         if (control.kind != LCS_CONFIG_TX_PREPARE)
-            return proposer_control(transactions, node, &control);
+            return proposer_control(transactions, node, &control, now_ms);
         if ((control.ballot & 31u) != node)
             return -1;
         if (transactions->coordinator && transactions->coordinator->initialized &&
@@ -336,6 +356,9 @@ int lcs_config_transactions_receive(lcs_config_transactions_t *transactions, siz
             response(transactions, node, &control, LCS_CONFIG_TX_LEARNED, LCS_CONFIG_TX_REJECTED, now_ms);
             return 0;
         }
+        /* Documents arrive one after the other, so the sender gave up an unfinished one. */
+        if (peer->incoming.metadata.id != metadata.id || peer->incoming.metadata.kind != metadata.kind)
+            lcs_config_transfer_clear(&peer->incoming);
         return lcs_config_transfer_begin(&peer->incoming, &metadata, runtime->activation.membership, now_ms) < 0 ? -1 : 0;
     }
     /* The rest of a document whose beginning was answered with busy. */
@@ -434,9 +457,7 @@ void lcs_config_transactions_process(lcs_config_transactions_t *transactions, ui
             continue;
         if (now_ms >= peer->deadline_ms)
         {
-            lcs_config_value_clear(&peer->outgoing);
-            peer->offset = 0;
-            peer->stage = 0;
+            response_done(transactions, node, now_ms);
             continue;
         }
         size_t length = 0, body_length = 0;
@@ -481,7 +502,7 @@ void lcs_config_transactions_process(lcs_config_transactions_t *transactions, ui
             continue;
         budget--;
         if (peer->stage == 1 && !peer->outgoing.document)
-            peer->stage = 0;
+            response_done(transactions, node, now_ms);
         else if (peer->stage == 1)
             peer->stage = 2;
         else if (peer->stage == 2)
@@ -489,10 +510,7 @@ void lcs_config_transactions_process(lcs_config_transactions_t *transactions, ui
         else if (type == LCS_MSG_CONFIG_TX_CHUNK)
             peer->offset += (uint32_t)(body_length - 13u);
         else
-        {
-            lcs_config_value_clear(&peer->outgoing);
-            peer->offset = peer->stage = 0;
-        }
+            response_done(transactions, node, now_ms);
     }
 }
 
@@ -574,6 +592,7 @@ int lcs_config_transactions_propose_client(lcs_config_transactions_t *transactio
     proposer->observed_ballot = observed;
     proposer->id = id;
     proposer->deadline_ms = now_ms + LCS_CONFIG_TRANSFER_TIMEOUT_MS;
+    proposer->give_up_ms = *client_digest ? now_ms + LCS_CONFIG_PROPOSAL_RETRY_MS : 0;
     for (size_t i = 0; i < agreement->base->node_count; i++)
         proposer->peers[i].instance = lcs_config_host_votes(agreement->base, i) ? instances[i] : 0;
     proposer->phase = LCS_CONFIG_PROPOSER_RESERVING;
@@ -608,7 +627,7 @@ static bool matches(const lcs_config_transactions_t *transactions, size_t node, 
         !strcmp(control->parent, proposer->proposal.parent_digest);
 }
 
-static int proposer_control(lcs_config_transactions_t *transactions, size_t node, const lcs_config_tx_control_t *control)
+static int proposer_control(lcs_config_transactions_t *transactions, size_t node, const lcs_config_tx_control_t *control, uint64_t now_ms)
 {
     lcs_config_network_proposal_t *proposer = &transactions->proposer;
     if (!matches(transactions, node, control)) return 0;
@@ -617,6 +636,10 @@ static int proposer_control(lcs_config_transactions_t *transactions, size_t node
      * a vote or alter this attempt's immutable proposal. Persist via PREPARE. */
     if (lcs_config_agreement_ballot_valid(agreement, control->promised) &&
         control->promised > proposer->observed_ballot) proposer->observed_ballot = control->promised;
+    /* This voter will never agree to this ballot. Unless the others do at once, try a higher one. */
+    if (proposer->give_up_ms && control->result != LCS_CONFIG_TX_OK && control->promised > proposer->proposal.ballot &&
+        (proposer->phase == LCS_CONFIG_PROPOSER_PROMISES || proposer->phase == LCS_CONFIG_PROPOSER_ACKS) &&
+        proposer->deadline_ms > now_ms + 1000u) proposer->deadline_ms = now_ms + 1000u;
     /* Not a vote against the proposal. The member may still be applying the
      * previous change, and without it there may be no majority at all. */
     if (control->result == LCS_CONFIG_TX_BUSY || control->result == LCS_CONFIG_TX_NOT_READY)
@@ -790,10 +813,46 @@ void lcs_config_transactions_abandon(lcs_config_transactions_t *transactions)
         proposer_phase(proposer, LCS_CONFIG_PROPOSER_UNKNOWN);
 }
 
+/* The last attempt ended without a decision: votes were missing, or another host
+ * has asked for them with a higher ballot. Start again, not in step with others. */
+static void proposer_retry(lcs_config_transactions_t *transactions, uint64_t now_ms)
+{
+    lcs_config_network_proposal_t *proposer = &transactions->proposer;
+    if (proposer->phase != LCS_CONFIG_PROPOSER_UNKNOWN || !proposer->give_up_ms) return;
+    const lcs_config_coordinator_t *coordinator = transactions->coordinator;
+    const lcs_config_agreement_t *agreement = &coordinator->runtime->agreement;
+    int self = lcs_config_self_index(agreement->base);
+    if (now_ms >= proposer->give_up_ms || coordinator->failed || coordinator->closing || self < 0 ||
+        agreement->committed.revision >= proposer->proposal.revision || proposer->id == UINT64_MAX)
+    { proposer->give_up_ms = 0; return; }
+    if (!proposer->retry_ms) proposer->retry_ms = now_ms + 1500u + 250u * (unsigned)self;
+    if (now_ms < proposer->retry_ms || !eligible(transactions) || sync_active(transactions) ||
+        transactions->active || coordinator->storage.pid > 0) return;
+    uint32_t available = UINT32_C(1) << self;
+    for (size_t i = 0; i < agreement->base->node_count; i++)
+        if (transactions->connected[i] && lcs_config_host_votes(agreement->base, i)) available |= UINT32_C(1) << i;
+    if (!lcs_config_agreement_has_quorum(agreement, available)) return;
+    lcs_config_proposal_t next = {0};
+    uint64_t ballot = lcs_config_agreement_next_ballot(agreement, proposer->observed_ballot);
+    if (!lcs_config_requests_find(&coordinator->runtime->requests, proposer->proposal.requested.request_id) ||
+        !ballot || lcs_config_proposal_init(&next, agreement, ballot, &proposer->proposal.requested))
+    { proposer->give_up_ms = 0; return; }
+    uint64_t id = proposer->id + 1, observed = proposer->observed_ballot, give_up = proposer->give_up_ms;
+    proposer_clear(proposer);
+    proposer->proposal = next;
+    proposer->id = id; proposer->observed_ballot = observed; proposer->give_up_ms = give_up;
+    proposer->deadline_ms = now_ms + LCS_CONFIG_TRANSFER_TIMEOUT_MS < give_up ? now_ms + LCS_CONFIG_TRANSFER_TIMEOUT_MS : give_up;
+    for (size_t i = 0; i < agreement->base->node_count; i++)
+        if ((available & (UINT32_C(1) << i)) && (int)i != self) proposer->peers[i].instance = transactions->connected[i];
+    proposer->peers[self].instance = transactions->instance;
+    proposer->phase = LCS_CONFIG_PROPOSER_PREPARING;
+}
+
 static void proposer_process(lcs_config_transactions_t *transactions, uint64_t now_ms,
                                lcs_config_tx_send_t send, void *context)
 {
     lcs_config_network_proposal_t *proposer = &transactions->proposer;
+    proposer_retry(transactions, now_ms);
     if (!proposing(proposer))
         return;
     lcs_config_coordinator_t *coordinator = transactions->coordinator;
@@ -821,6 +880,7 @@ static void proposer_process(lcs_config_transactions_t *transactions, uint64_t n
         if (coordinator->completed_requests != proposer->completion ||
             coordinator->last_request_result != LCS_CONFIG_REQUEST_RECORDED)
         {
+            proposer->give_up_ms = 0;
             proposer_phase(proposer, LCS_CONFIG_PROPOSER_UNKNOWN);
             return;
         }
@@ -886,6 +946,7 @@ static void proposer_process(lcs_config_transactions_t *transactions, uint64_t n
         return;
     unsigned budget = 4;
     bool pending = false;
+    /* Any voter may accept, also one which was too slow to promise. */
     for (size_t scanned = 0; scanned < LCS_MAX_NODES && budget; scanned++)
     {
         size_t node = (transactions->cursor + scanned) % LCS_MAX_NODES;
@@ -899,8 +960,7 @@ static void proposer_process(lcs_config_transactions_t *transactions, uint64_t n
             peer->retry_ms = now_ms + 250u;
         }
         if ((int)node == self || !peer->instance || peer->sent || now_ms < peer->retry_ms ||
-            (proposer->phase == LCS_CONFIG_PROPOSER_ACKS &&
-             !(proposer->proposal.promises & (UINT32_C(1) << node))) ||
+            transactions->peers[node].stage || /* Never mix two documents on one connection. */
             (proposer->phase == LCS_CONFIG_PROPOSER_DISTRIBUTING &&
              !(proposer->proposal.acknowledgements & (UINT32_C(1) << node))))
             continue;
@@ -920,14 +980,19 @@ static bool sync_active(const lcs_config_transactions_t *transactions)
         transactions->sync.phase <= LCS_CONFIG_SYNC_PERSISTING;
 }
 
-static bool sync_ready(const lcs_config_transactions_t *transactions)
+static bool agreement_readable(const lcs_config_transactions_t *transactions)
 {
     const lcs_config_coordinator_t *coordinator = transactions->coordinator;
-    if (!coordinator || !coordinator->initialized || coordinator->closing || coordinator->failed ||
-        coordinator->phase != LCS_CONFIG_COORD_READY || coordinator->storage.pid > 0)
+    if (!coordinator || !coordinator->initialized || coordinator->closing || coordinator->failed)
         return false;
     const lcs_config_runtime_t *runtime = coordinator->runtime;
     return lcs_config_barrier_valid(&runtime->barrier, &runtime->activation, &runtime->agreement, &runtime->application);
+}
+
+static bool sync_ready(const lcs_config_transactions_t *transactions)
+{
+    return agreement_readable(transactions) && transactions->coordinator->phase == LCS_CONFIG_COORD_READY &&
+        transactions->coordinator->storage.pid <= 0;
 }
 
 int lcs_config_transactions_sync(lcs_config_transactions_t *transactions, size_t node,
@@ -985,17 +1050,17 @@ static int sync_control(lcs_config_transactions_t *transactions, size_t node,
         }
         return 0;
     }
+    /* The decision is in memory. Whatever this host is writing, voting on or
+     * proposing meanwhile does not concern the one which asks. */
     lcs_config_tx_peer_t *peer = &transactions->peers[node];
-    if (peer->stage)
-        return 0;
-    if (sync_ready(transactions) && strcmp(control->membership, transactions->coordinator->runtime->agreement.membership))
+    const lcs_config_proposer_peer_t *voter = &transactions->proposer.peers[node];
+    bool readable = agreement_readable(transactions);
+    if (readable && strcmp(control->membership, transactions->coordinator->runtime->agreement.membership))
         return -1;
-    uint8_t result = !sync_ready(transactions) ? LCS_CONFIG_TX_NOT_READY :
+    uint8_t result = !readable ? LCS_CONFIG_TX_NOT_READY :
         strcmp(control->value, transactions->coordinator->runtime->activation.baseline.digest) ? LCS_CONFIG_TX_REJECTED :
-        peer->incoming.document || transactions->proposer.peers[node].incoming.document ||
-        transactions->active || proposing(&transactions->proposer) ? LCS_CONFIG_TX_BUSY : LCS_CONFIG_TX_OK;
+        peer->stage || (voter->stage && !voter->sent) ? LCS_CONFIG_TX_BUSY : LCS_CONFIG_TX_OK;
     response(transactions, node, control, LCS_CONFIG_TX_SYNC_STATUS, result, now_ms);
-    peer->response.ballot = 0;
     if (result)
         return 0;
     const lcs_config_agreement_t *agreement = &transactions->coordinator->runtime->agreement;
@@ -1042,11 +1107,10 @@ static int sync_transfer(lcs_config_transactions_t *transactions, size_t node, u
             strcmp(metadata.parent_digest, sync->status.parent) || strcmp(metadata.value_digest, sync->status.value) ||
             /* Its voters may be hosts which this member does not know yet. */
             (agreement->base->dynamic_hosts ? !metadata.voters : !lcs_config_agreement_has_quorum(agreement, metadata.voters)) ||
-            !lcs_config_agreement_ballot_valid(agreement, metadata.ballot) ||
-            transactions->proposer.peers[node].incoming.document ||
-            (peer->incoming.document && (peer->incoming.metadata.kind != LCS_CONFIG_TRANSFER_SYNC ||
-                                        peer->incoming.metadata.id != metadata.id)))
+            !lcs_config_agreement_ballot_valid(agreement, metadata.ballot))
             return -1;
+        if (peer->incoming.metadata.id != metadata.id || peer->incoming.metadata.kind != metadata.kind)
+            lcs_config_transfer_clear(&peer->incoming); /* Given up by the sender. */
         return lcs_config_transfer_begin(&peer->incoming, &metadata, agreement->membership, now_ms) < 0 ? -1 : 1;
     }
     if (!peer->incoming.document || peer->incoming.metadata.kind != LCS_CONFIG_TRANSFER_SYNC)

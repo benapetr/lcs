@@ -726,17 +726,27 @@ in learned/accepted values, are refused even with a new transport ID. Each reply
 membership, parent and admitted daemon instance. A promise reporting an accepted
 value counts only after its complete snapshot validates; the highest accepted
 value in the promise quorum takes precedence over the newly requested value.
-Duplicate replies cannot add votes. ACCEPT is sent only to members of that
-complete promise quorum; decision notification is sent only to acknowledged
-acceptors. Other members can pull the latest decision through checkpoint synchronization.
+Duplicate replies cannot add votes. ACCEPT is sent to every connected voter, also
+to one which was too slow to promise: any voter may accept a ballot which is not
+lower than its promise, and the value was already fixed by the promise quorum.
+Decision notification is sent only to acknowledged acceptors. Other members can pull the latest decision through checkpoint synchronization.
 
-One proposal and the acceptor share the existing storage writer. The proposal has
+One proposal and the acceptor share the existing storage writer. An attempt has
 a fixed ten-second deadline; backpressure and duplicate frames do not extend it.
 Disconnect invalidates that peer's pending response stream without cancelling a
 durable write. Failure or expiry before local durable learning reports unknown,
-even if a majority may already have accepted the value. A new attempt requires a
-strictly newer process-local transport ID, a fresh persistent request ID and a
-higher ballot. Reusing a reserved ID is a status/recovery case, not authorization
+even if a majority may already have accepted the value.
+
+The proposal of a client is then attempted again, for 25 seconds in total, unless
+its revision was decided meanwhile. The new attempt keeps the request identity and
+its reservation, uses a new transport ID and a ballot above every one it has heard
+of, and asks the voters which are connected now. It starts after 1.5 seconds and a
+quarter of a second per slot, so that two hosts do not keep displacing each other.
+A voter which promised a higher ballot to another host shortens the present attempt
+to one more second. Internal proposals (activation) are repeated by their caller
+with a new identity.
+
+Reusing a reserved ID is a status/recovery case, not authorization
 to submit again. The read-only local `config request-status` command
 reports journal facts, not final client success.
 
@@ -767,7 +777,10 @@ a strictly increasing local ID, both daemon instances, static membership,
 requester's learned revision/digest and frozen baseline digest. A server with a
 different baseline rejects the request. A prepared node with a valid durable
 barrier can serve its latest already committed decision, including when its own
-application is behind. INI-only nodes return not-ready without allocating a
+application is behind. The answer comes from memory: a writer which is busy or hangs,
+a vote in progress, or a proposal of the server itself do not delay it. Only a
+document which is just being sent to the same peer does, since documents must not mix
+on one connection. INI-only nodes return not-ready without allocating a
 snapshot or creating history. No live quorum is required just to relay an already
 chosen decision; the original configured majority evidence remains mandatory.
 
@@ -801,7 +814,8 @@ recovery must inspect the journal after an unknown outcome. Matching/lower serve
 revisions are read-only. IDs and ten-second deadlines are never reused/extended.
 
 The scheduler polls admitted wire-6 peers in rotation after a durable barrier is
-available, with one pull in flight and at least a second between starts. Checkpoint transfer does not itself authorize initialization or switch resource
+available, with one pull in flight and at least a second between starts. While peers
+announce a newer revision, it asks these in turn, after 100 ms already. Checkpoint transfer does not itself authorize initialization or switch resource
 authority. Valid retained history is recovered by the startup/application
 controllers; missing or conflicting mandatory history fails closed. The transport harness
 covers multi-revision delete/recreate catch-up, a relayed ballot, quorum-only

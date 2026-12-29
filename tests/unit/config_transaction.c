@@ -727,6 +727,66 @@ static void test_network_proposer(void)
 
 }
 
+static bool until_proposer(lcs_config_proposer_phase_t phase, uint64_t *now, unsigned ticks)
+{
+    for (unsigned i = 0; i < ticks && nodes[0].transactions.proposer.phase != phase; i++) network_tick(*now += 5);
+    return nodes[0].transactions.proposer.phase == phase;
+}
+
+/* The voter which promised first stalls. The other one, which was too slow to
+ * promise, completes the majority. */
+static void test_late_voter_accepts(void)
+{
+    setup(); network_errors = 0;
+    uint64_t instances[LCS_MAX_NODES] = {100, 101, 102}, now = 1000;
+    lcs_config_value_t value = candidate("late-voter");
+    int busy;
+    forbid_io = true;
+    nodes[2].coordinator.application_owner = &busy;
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 5, &value, now));
+    assert(until_proposer(LCS_CONFIG_PROPOSER_ACCEPTING, &now, 2000));
+    assert(nodes[0].transactions.proposer.proposal.promises == 3);
+    nodes[1].coordinator.application_owner = &busy; nodes[2].coordinator.application_owner = NULL;
+    assert(until_proposer(LCS_CONFIG_PROPOSER_COMPLETE, &now, 1500)); network_finish(now);
+    assert(nodes[0].transactions.proposer.proposal.acknowledgements == 5 && !network_errors);
+    nodes[1].coordinator.application_owner = NULL;
+    lcs_config_value_clear(&value); cleanup();
+}
+
+/* A client's proposal is repeated: mode 0, a voter promised a higher ballot to a
+ * host which is gone; 1, the needed voter restarted; 2, nobody returns. */
+static void test_proposal_retry(unsigned mode)
+{
+    setup(); network_errors = 0;
+    uint64_t instances[LCS_MAX_NODES] = {100, 101, 0}, now = 1000, start = now;
+    lcs_config_value_t value = candidate("repeated");
+    const char descriptor[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    if (!mode)
+        assert(!lcs_config_agreement_prepare(&nodes[1].runtime.agreement, 1, nodes[1].runtime.agreement.committed.digest,
+            (9u << 5) | 2, error, sizeof(error)));
+    forbid_io = true;
+    lcs_config_transactions_observe(&nodes[0].transactions, 1, 101);
+    if (mode) instances[1] = 999; /* Asked, but not there any more. */
+    assert(!lcs_config_transactions_propose_client(&nodes[0].transactions, instances, 5, &value, descriptor, now));
+    if (mode) nodes[0].transactions.proposer.peers[1].instance = 0;
+    if (mode == 2) lcs_config_transactions_observe(&nodes[0].transactions, 1, 0);
+    assert(until_proposer(LCS_CONFIG_PROPOSER_UNKNOWN, &now, 3000));
+    assert(mode ? now - start >= 10000 : now - start < 3000);
+    uint64_t ballot = nodes[0].transactions.proposer.proposal.ballot;
+    assert(until_proposer(LCS_CONFIG_PROPOSER_COMPLETE, &now, 3500) == (mode != 2));
+    if (mode != 2)
+    {
+        network_finish(now);
+        assert(nodes[0].transactions.proposer.proposal.ballot > ballot && nodes[0].transactions.proposer.id == 6);
+        assert(lcs_config_value_equal(&nodes[1].runtime.agreement.committed, &value));
+        assert(nodes[0].runtime.requests.count == 1); /* Still the same request. */
+    }
+    else
+        assert(!nodes[0].transactions.proposer.give_up_ms && !nodes[0].runtime.agreement.committed.revision);
+    assert(!network_errors);
+    lcs_config_value_clear(&value); cleanup();
+}
+
 /* Two members propose at once, and the third is away. The higher ballot needs the
  * vote of the other member, which must then drop its own attempt long before the
  * deadline. A dropped attempt can be followed by a new one. */
@@ -1264,6 +1324,42 @@ static void test_checkpoint_sync(void)
     lcs_config_value_clear(&first); lcs_config_value_clear(&removed); lcs_config_value_clear(&recreated);
     cleanup();
 
+    /* A host whose writer hangs, and which has a proposal of its own, still answers. */
+    for (unsigned mode = 0; mode < 2; mode++)
+    {
+        setup(); network_errors = 0;
+        first = candidate("answer-while-busy");
+        seed_decision(&nodes[mode ? 0 : 1], &first);
+        size_t asking = mode ? 1 : 0, answering = mode ? 0 : 1;
+        forbid_io = true;
+        if (mode)
+        {
+            int busy; nodes[2].coordinator.application_owner = &busy;
+            nodes[0].transactions.proposer.phase = LCS_CONFIG_PROPOSER_PROMISES;
+            nodes[0].transactions.proposer.deadline_ms = UINT64_MAX;
+            nodes[0].transactions.proposer.proposal.revision = 2;
+        }
+        else { nodes[1].coordinator.phase = LCS_CONFIG_COORD_REQUESTING; nodes[1].coordinator.storage.pid = getpid(); nodes[1].coordinator.closing = false; }
+        lcs_config_tx_control_t query = {.kind = LCS_CONFIG_TX_SYNC_QUERY, .sender_instance = 100 + asking,
+            .target_instance = 100 + answering, .id = 7};
+        const lcs_config_runtime_t *runtime = &nodes[asking].runtime;
+        strcpy(query.membership, runtime->agreement.membership); strcpy(query.parent, runtime->agreement.committed.digest);
+        strcpy(query.value, runtime->activation.baseline.digest);
+        unsigned char wire[LCS_CONFIG_TX_CONTROL_MAX]; size_t wire_length;
+        assert(!lcs_config_tx_encode(&query, wire, sizeof(wire), &wire_length));
+        assert(!lcs_config_transactions_receive(&nodes[answering].transactions, asking, 100 + asking,
+            LCS_MSG_CONFIG_TX_CONTROL, wire, wire_length, 1000));
+        const lcs_config_tx_peer_t *peer = &nodes[answering].transactions.peers[asking];
+        assert(peer->response.result == LCS_CONFIG_TX_OK && peer->response.revision == 1 && peer->outgoing.document);
+        /* A second question waits for the end of the first answer, and is not lost. */
+        assert(!lcs_config_transactions_receive(&nodes[answering].transactions, asking, 100 + asking,
+            LCS_MSG_CONFIG_TX_CONTROL, wire, wire_length, 1000));
+        assert(peer->owed.kind == LCS_CONFIG_TX_SYNC_STATUS && peer->owed.result == LCS_CONFIG_TX_BUSY && peer->response.result == LCS_CONFIG_TX_OK);
+        nodes[1].coordinator.phase = LCS_CONFIG_COORD_READY; nodes[1].coordinator.storage.pid = 0;
+        nodes[0].transactions.proposer.phase = LCS_CONFIG_PROPOSER_IDLE; nodes[2].coordinator.application_owner = NULL;
+        lcs_config_value_clear(&first); cleanup();
+    }
+
     /* Session loss must not cancel an already submitted checkpoint write. */
     setup();
     network_errors = 0;
@@ -1326,6 +1422,8 @@ int main(void)
 {
     parent = getpid();
     test_busy_and_reconnected_voter();
+    test_late_voter_accepts();
+    for (unsigned mode = 0; mode < 3; mode++) test_proposal_retry(mode);
     test_network_proposer();
     test_simultaneous_proposals();
     test_proposal_reservation_order_and_timeout();
