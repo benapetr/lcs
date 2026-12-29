@@ -920,7 +920,7 @@ the source of the learned decision. A different local record with the
 ID of a learned request is replaced, also when it is found at startup. An exact
 duplicate LEARN can finish missing observation after a healthy disk recovery. Existing history alone is not proof of lifecycle readiness;
 public definition commands additionally require activated JSON authority and local
-admission, as described in [runtime commands](resource-json.md#runtime-definition-commands).
+admission, as described in [runtime commands](resource-json.md#commands).
 
 Automatic first-initialization authorization, lost-history/checkpoint recovery,
 distributed client outcome recovery, retention and all-member admission

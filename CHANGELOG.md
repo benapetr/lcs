@@ -30,6 +30,7 @@
 - A service which systemd restarts by itself is stopped before another host starts it, so it no longer runs twice. A reloading service keeps running.
 - Once a host has cluster state, only the `[cluster]` section of its configuration file counts. Leftover or invalid other sections no longer prevent a start.
 - The manual describes how to replace a host with damaged state, rebuild a lost cluster from an exported configuration, continue an upgrade without a lost node, and go back to 1.1. Each procedure is an automated test.
+- The manual, the man pages and the configuration template describe the released behaviour; notes about its development were removed from them.
 
 - Broken or stalled storage no longer stops running hosts. Configuration changes wait until it works again; leases, moves and failover continue. The daemon also no longer waits for a stalled log. This also holds when storage stalls in the middle of a change, on the host itself or on a quorum-only host whose vote is needed.
 - The number of configuration changes is not limited. Each host remembers the latest 128 for retries and status queries.

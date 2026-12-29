@@ -121,7 +121,7 @@ lcs tool can be used to display cluster status, list resources, run simple monit
 # lcs status
 Cluster
   quorum: yes (3 votes, need 2, membership for 2h 13m 04s)
-  protocol: 1.1.0 (wire 5)
+  protocol: 1.2.0 (wire 6)
 Nodes
   node1 role=full-member state=online (self)
   node2 role=full-member state=online
@@ -134,7 +134,7 @@ Use `--json` with CLI commands when integrating with automation:
 
 ```
 # lcs --json status
-{"cluster":{"quorum":true,"votes_seen":3,"quorum_needed":2,"membership_seconds":7984,"effective_protocol":5,"effective_protocol_release":"1.1.0"},"nodes":[{"id":0,"name":"node1","role":"full-member","state":"online","self":true}],"resources":[{"id":0,"name":"vip1","type":"vip","state":"active","owner":"node1","epoch":11,"lease_id":42,"address":"192.168.6.70/24","interface":"enX0","group":"service","priority":1,"disabled":false}]}
+{"cluster":{"quorum":true,"votes_seen":3,"quorum_needed":2,"membership_seconds":7984,"effective_protocol":6,"effective_protocol_release":"1.2.0"},"nodes":[{"id":0,"name":"node1","role":"full-member","state":"online","self":true}],"resources":[{"id":0,"name":"vip1","type":"vip","state":"active","owner":"node1","epoch":11,"lease_id":42,"address":"192.168.6.70/24","interface":"enX0","group":"service","priority":1,"disabled":false}]}
 
 # lcs --json resource list
 {"resources":[{"name":"vip1","type":"vip","state":"active","owner":"node1","address":"192.168.6.70/24","interface":"enX0","disabled":false}]}

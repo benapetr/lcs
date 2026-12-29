@@ -42,7 +42,7 @@ Agreement metadata must identify the exact content and history, rather than
 trusting a revision counter alone. The implemented activation, agreement,
 application, request and readiness records are described in
 [the agreement contract](dynamic-config-agreement.md) and
-[storage documentation](resource-json.md#storage-and-upgrades).
+[storage documentation](resource-json.md#stored-state).
 Resource ownership, leases, epochs, and temporary administrative stop flags retain
 their runtime semantics; they are not a persistent lease-state database.
 

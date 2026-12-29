@@ -1,166 +1,59 @@
-# Configuration Reference
+# Configuration file reference
 
 New clusters need only `[cluster]` with `name` and optionally `secret`; hosts and
-resources are then managed by commands, see [Hosts](manual.md#hosts). In a converted
-cluster everything outside `[cluster]` is ignored, apart from addresses of `[node]`
-sections; see [upgraded clusters](manual.md#clusters-upgraded-from-11).
+resources are then managed by commands, see [Hosts](manual.md#hosts) and
+[resource commands](resource-json.md#commands).
 
-This is an annotated full configuration template for describing a whole cluster in
-the file. The same definition should be used on every node, with only the local
-`[cluster]` `node` value changed per host. Lines starting with `#` or `;` are comments; inline comments
-after values are also supported.
+Clusters can also be described completely in the file, as in versions before 1.2. The
+same definition must then exist on every node, with only `node` in `[cluster]`
+changed per host. `lcsd` imports such a file once, when all listed nodes run
+version 1.2 or newer and have the same definitions. This is called the *conversion*.
+Resources stop during it, for 17 seconds in a test with three hosts. The file itself is not changed. Afterwards
+everything outside `[cluster]` is ignored, apart from addresses of `[node]` sections;
+see [upgraded clusters](manual.md#clusters-upgraded-from-11).
 
-## Prepared resource JSON
+`lcs config status` shows `Resource configuration: INI` before the conversion and
+`JSON` after it.
 
-The daemon automatically prepares a local JSON resource snapshot and initialization
-metadata on startup and refreshes the snapshot after successful resource reloads.
-Mixed wire-5/6 upgrades retain INI authority. After every configured member
-supports wire 6 and advertises matching definitions, conversion starts automatically
-through durable locking, draining, readiness and majority agreement. Existing
-JSON catalogs resume through fenced recovery. See
-[resource JSON and storage](resource-json.md) for paths, permissions, recovery
-behavior, and the schema. `lcs config status` (also with `--json`) reports
-prepared snapshots and matching members; these observations do not activate
-dynamic management. For activated catalogs, it also
-reports local committed/applied/pending revisions and digests, recovery/admission
-state and cleanup errors. These read-only observations do not authorize edits. Admitted JSON full members
-with healthy request history support [runtime definition commands](resource-json.md#runtime-definition-commands)
-through the local Unix socket; automatic upgrade activation starts once every configured member supports wire 6
-and advertises matching definitions.
-New coordinated format-2 initialization makes request history mandatory before
-preparation: missing/corrupt history after that point requires recovery, never
-empty-journal recreation. Older format-1 catalogs keep their existing read-only
-compatibility. See [required initialization history](resource-json.md#required-request-history-during-initialization).
+## Changing resources
 
-Automatic initiation waits for every member's legacy startup cleanup and
-lease-voting recovery. Startup cleanup failures can retry before migration
-installs resource-frame fences.
+| Cluster | How to change hosts, groups and resources |
+|---------|-------------------------------------------|
+| New, or converted | With `lcs` commands on one host. Editing the file has no effect. |
+| Not converted, because a node still runs 1.1 | Edit the file on every node, then [reload](#reload-before-the-conversion). |
 
-A recovered format-3 freeze uses its retained resource/group definitions despite
-later valid INI resource edits. It opens wire-6 coordination and read-only CLI
-access with resource voting/placement, reload and mutations fenced. `config status`
-reports `application_state: frozen`. Existing freezes resume local initialization
-after fresh all-member confirmation, while pristine prepared restarts preserve
-their journals and fences. Ordinary INI startup now initiates this sequence automatically after all-member
-capability and definition checks. INI syntax/static validation still runs before recovery.
+Other settings of the `[cluster]` section are read when `lcsd` starts, except the lease
+timing, which is changed with [`lcs cluster set`](manual.md#lease-timing).
 
-After local preparation of an existing durable freeze, the scheduler automatically
-collects readiness from every configured member and persists its barrier.
-`config status` can report `all-member readiness persisted; awaiting activation`
-while retaining frozen INI authority and resource/mutation fences. A valid barrier
-over revision-zero history also permits recovery of retained promises, request
-reservations and an accepted activation value with its exact request identity,
-without rewriting records or inferring commitment. In-memory
-collection timeouts can retry; uncertain persistence requires disk recovery.
-A learned revision-one activation can resume initial application after restart
-or on a running frozen node without restarting,
-using retained baseline cleanup, old-owner proof and fresh sync/quorum before
-admission. During baseline cleanup, local diagnostic format 5 reports JSON
-authority with committed revision 1, applied revision 0 and admission disabled;
-cleanup failures remain visible as blocked. After an existing durable freeze
-reaches readiness, a full member automatically
-proposes the unchanged baseline's schema-2 activation through majority agreement.
-Retries use fresh request IDs and higher ballots, preserving unknown reservations
-and recovering accepted values. Quorum-only members never initiate proposals.
-Ordinary INI startup now starts durable locking automatically once every
-configured member supports wire 6 and advertises matching complete definitions.
+## Reload before the conversion
 
-An explicit durable freeze of a running INI generation blocks new acquisitions.
-Every member, including quorum-only voters, must confirm its durable reload lock
-before owners drain. Existing unexpired leases may renew while those confirmations
-are collected. The subsequent drain uses the retained hooks and dependency order;
-a lock confirmation alone cannot authorize initialization.
-FROZEN acknowledgements and local initialization wait for cleanup, workers and
-lease state to drain. Failed cleanup remains frozen and is reported by
-`config status`; repair/restart retains the baseline. Quorum-only nodes execute
-no backends. Automatic first-freeze initiation includes quorum-only members in the capability
-and definition checks; offline, unknown or older members block it. See [the live drain contract](dynamic-config-agreement.md#draining-a-running-ini-generation-after-freezing).
+After the conversion, `lcs reload`, `systemctl reload lcsd` and `SIGHUP` only look up
+the addresses of the other hosts again. `lcs reload` also answers that definitions are
+managed with commands.
 
-`lcs config request-status ID` (also with `--json`) reads published local request
-facts during normal operation or recovery. Missing/poisoned history and unrecorded
-outcomes remain unknown; a committed fact does not establish application or final
-client success. An `applied` fact additionally records completed local admission,
-not current resource health or acknowledgements from every peer. The query does
-not initialize files or retry requests. See
-[request facts](resource-json.md#inspecting-a-requests-local-facts).
-Mutation reasons expose exact blocked-attempt cleanup errors and
-storage-recovery instructions without changing pending/unknown outcomes. Fatal
-shutdown makes a nonblocking best-effort diagnostic attempt; a lost connection
-still means unknown. See [failure diagnostics](resource-json.md#mutation-failure-diagnostics).
-`lcs config import FILE|-` submits one complete resource/group replacement through
-the same guarded transaction path; it cannot import static daemon/node settings.
-Source revision/identity metadata is validated but reallocated against the current
-committed predecessor. See [atomic bulk import](resource-json.md#atomic-bulk-import)
-for expected-base checks, deletion semantics, input limits and exact-byte retries.
-`lcs config export [committed|applied]` writes the corresponding resource/group
-JSON document from running memory. With INI authority both views describe effective
-INI definitions at revision zero. See [export details](resource-json.md#exporting-definitions).
-`lcs --config /path/node.conf config validate FILE` validates JSON offline using
-that INI file as the static cluster/node context. Use `-` for stdin and `--json`
-for structured results. It neither contacts a daemon nor changes files/resources;
-see [validation details](resource-json.md#validating-a-document-offline).
+Before it, they change groups and resources without a restart. Hosts, addresses, lease
+timing and other settings cannot be changed this way.
 
-## Live resource reload
+1. Deploy the edited file to every node which is online.
+2. Run `lcs reload` on one of them.
 
-Deploy the edited configuration file to every currently online node, then run
-`lcs reload` or `systemctl reload lcsd` on any one node (or send `SIGHUP` to
-one `lcsd`). The receiving node captures itself and every currently connected
-peer as a fixed participant set. That set must contain quorum, at least one
-full member, and every participant must support resource reload. Members already offline do not
-participate or block the change. Every participant loads its local file
-automatically and must report a compatible candidate, then acknowledge the
-same complete participant set before any resource is touched. Only after that
-agreement barrier does the cluster stop
-resources being removed or whose VIP address/interface, resource type, or
-systemd unit changed, followed by the commit.
+The nodes which are online load their files, and continue only if there is a quorum, at
+least one full member, and all files agree. Then they stop the resources which were
+removed or whose address, interface, type or unit changed, and start the new ones. All
+others keep running. If the files differ or a node disconnects, nothing changes: correct
+the cause and reload again.
 
-If a captured participant disconnects before commit, the attempt aborts. Retry
-the reload to capture the new online set. A member excluded because it was
-offline cannot rejoin with the old resource configuration. Its handshake gives
-an actionable mismatch and records a non-voting commit proof. Deploy the
-committed file there and run `lcs reload`; the node drains its old local
-resources, adopts the committed schema, and rejoins through recovery without a
-restart. If an excluded full member could still hold a changed resource,
-the transaction waits one complete lease interval before commit.
-Deploy the same committed file to every excluded node before bringing it back.
+A node which was offline cannot rejoin with the old file. Deploy the new file there and
+run `lcs reload` on it. Do the same before restarting a node: a restarted `lcsd` uses the
+edited file at once, and the others refuse it until they were reloaded.
 
-Every reload request also refreshes cached peer hostnames asynchronously. A
-successful lookup with usable addresses replaces that peer's cache for future
-connection attempts. A failed or empty lookup retains the previous cache, and
-DNS changes never disconnect an established peer. This refresh does not make
-the configured node `address` itself live-reloadable.
-
-Resources and groups may be added, removed, or modified. Unchanged resources
-retain ownership, lease, epoch, and administrative state. A changed backend is
-drained and reintroduced as a stopped resource before normal placement resumes.
-Invalid or mismatched candidates do not drain resources or commit; correct the
-files and reload again. A node locks its candidate when it acknowledges that
-the complete candidate set matches; later reload signals on that node are
-ignored until commit. This prevents a file edit from invalidating an agreement
-that another node may already be using. Before agreement, restoring the active
-resource configuration and reloading withdraws that node's pending candidate;
-unchanged resource configuration is treated as a no-op.
-
-Node membership, node roles and addresses, cluster timing, listeners, metrics,
-authentication, and other daemon-wide settings are deliberately rejected by
-live resource reload. Live membership changes require joint-consensus quorum
-transitions and are not implemented yet.
-
-Do not use `systemctl restart lcsd` as a substitute for reload after editing
-resource configuration. A restarted daemon has forgotten the previously active
-configuration and treats the edited file as active immediately, so existing
-members reject it as a configuration mismatch. Reload and wait for the
-candidate to commit before restarting any daemon.
-
-## Hook execution
+## Hooks
 
 The `pre_start`, `post_start`, `pre_stop` and `post_stop` programs must run in the
-foreground and wait for child commands to finish. Their process group is
-cancelled on timeout, cancellation or daemon exit. Stop hooks should be idempotent
-so cleanup can repeat safely. See the [hook environment](manual.md#vip-hooks).
-The explicit future dynamic startup path also supplies recovery context; it does
-not currently enable automatic distributed recovery. See
-[startup cleanup](dynamic-config-application.md#explicit-startup-backend-cleanup).
+foreground and wait for child commands to finish. They are killed with their children
+when they take longer than `hook_timeout_ms`, when they are cancelled, or when `lcsd`
+ends. Stop hooks may run repeatedly, also for a resource which is already stopped. See
+the [hook environment](manual.md#vip-hooks).
 
 ## Full template
 
@@ -174,7 +67,8 @@ not currently enable automatic distributed recovery. See
 #   [vip NAME]      one section per managed VIP resource
 #   [service NAME]  one section per managed systemd service resource
 #
-# Names may contain letters, numbers, "_", "-", ".", and ":".
+# Names may contain letters, numbers, "_", "-" and ".", up to 63 characters.
+# A key without a value is an error; leave the line out instead.
 # Boolean values may be true/false, yes/no, on/off, or 1/0.
 # IPv4 and IPv6 addresses are both supported.
 
@@ -247,7 +141,7 @@ probe_count = 3
 # Default: 300.
 probe_timeout_ms = 300
 
-# OPTIONAL: maximum runtime for each VIP hook in milliseconds.
+# OPTIONAL: maximum runtime for each hook in milliseconds.
 # Must be greater than 0.
 # Default: 5000.
 hook_timeout_ms = 5000
@@ -333,7 +227,7 @@ priority = 200
 # resource is manually moved back home.
 # Default: empty, meaning this VIP keeps current placement unless normal failover
 # or group rebalance moves it.
-home_node = node-a
+home_node = node1
 
 # OPTIONAL: comma-separated hard resource dependencies.
 # This resource starts only after all dependencies are active on the same node.
@@ -341,23 +235,19 @@ home_node = node-a
 # depends_on = base-vip, storage-vip
 
 # OPTIONAL: hook run after majority lease acquisition, before conflict probing and VIP add.
-# Path must be empty or absolute.
-# Default: empty.
+# The path must be absolute. Default: no hook.
 pre_start = /usr/local/libexec/lcs/public-pre-start
 
 # OPTIONAL: hook run after successful VIP activation.
-# Path must be empty or absolute.
-# Default: empty.
+# The path must be absolute. Default: no hook.
 post_start = /usr/local/libexec/lcs/public-post-start
 
 # OPTIONAL: hook run before planned VIP removal.
-# Path must be empty or absolute.
-# Default: empty.
+# The path must be absolute. Default: no hook.
 pre_stop = /usr/local/libexec/lcs/public-pre-stop
 
 # OPTIONAL: hook run after planned VIP removal.
-# Path must be empty or absolute.
-# Default: empty.
+# The path must be absolute. Default: no hook.
 post_stop = /usr/local/libexec/lcs/public-post-stop
 
 [vip public_v6]
@@ -380,7 +270,7 @@ systemd_unit = app.service
 # OPTIONAL: service resources use the same placement controls and hooks as VIPs.
 group = public
 priority = 50
-home_node = node-a
+home_node = node1
 depends_on = public_v4
 # pre_start = /usr/local/libexec/lcs/app-pre-start
 # post_start = /usr/local/libexec/lcs/app-post-start
@@ -388,10 +278,3 @@ depends_on = public_v4
 # post_stop = /usr/local/libexec/lcs/app-post-stop
 ```
 
-
-Dynamic resource objects also have a persistent `enabled` policy (default true).
-Use `lcs resource disable NAME` to commit a disable and stop the resource, or
-`lcs resource enable NAME` to commit enabled policy and permit starting again.
-Runtime `start/stop` and failure latches remain in memory. See the
-[JSON policy reference](resource-json.md#persistent-resource-enable-policy) and
-[error recovery manual](manual.md#persistent-enable-policy-and-runtime-failures).

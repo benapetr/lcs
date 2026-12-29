@@ -1,4 +1,4 @@
-.TH LCSD 8 "2026-12-22" "lcsd 1.2.0" "System Administration"
+.TH LCSD 8 "2026-12-29" "lcsd 1.2.0" "System Administration"
 .SH NAME
 lcsd \- Lightweight Cluster Service daemon
 .SH SYNOPSIS
@@ -63,6 +63,9 @@ Print the daemon version and exit.
 .BR \-h ", " \-\-help
 Print usage information and exit.
 .SH CONFIGURATION
+Names of nodes, groups and resources may contain letters, digits, "_", "\-" and ".",
+up to 63 characters. A key without a value is an error.
+.PP
 The configuration file uses an INI-style format. New clusters need only
 .B name
 and optionally
@@ -77,7 +80,11 @@ see
 .BR lcs (8).
 .PP
 Node, group, VIP and service sections describe a whole cluster in the file. They
-are imported once and ignored afterwards. This cluster definition
+are imported once, when all listed nodes run version 1.2 or newer, and ignored
+afterwards, apart from the addresses of nodes. From then on hosts and resources are
+managed with
+.BR lcs (8).
+This cluster definition
 should be present on all nodes; only the local
 .B node
 key in the
@@ -124,6 +131,11 @@ Local Unix control socket path for
 The default is
 .IR /run/lcs/lcsd.sock .
 .TP
+.B pidfile
+Pidfile path, used only with
+.BR \-\-daemonize .
+The default is no pidfile.
+.TP
 .B lease_ms
 Lease lifetime in milliseconds. The default is 5000. This,
 .B renew_ms
@@ -139,6 +151,16 @@ and not zero. The default is 1000.
 .TP
 .B peer_timeout_ms
 Peer liveness timeout in milliseconds, not zero. The default is 5000.
+.TP
+.B probe_count
+Number of ARP or Neighbor Discovery probes before a VIP is added, and of
+announcements afterwards. The default is 3.
+.TP
+.B probe_timeout_ms
+Time in milliseconds to wait for an answer to each probe. The default is 300.
+.TP
+.B hook_timeout_ms
+Maximum runtime of a hook in milliseconds, not zero. The default is 5000.
 .TP
 .B secret
 Optional shared cluster secret checked during peer handshake.
@@ -221,6 +243,10 @@ places and rebalances the VIP there unless automatic return has been blocked by
 a manual move away from home. A later manual move back to the configured home
 node clears that block.
 .TP
+.B depends_on
+Optional comma\-separated resources which must be active on the same node before this
+one starts. This resource stops before they do.
+.TP
 .BR pre_start ", " post_start ", " pre_stop ", " post_stop
 Optional absolute paths to hook programs executed around VIP activation and
 removal. Hooks must run in the foreground and wait for their child commands.
@@ -237,8 +263,13 @@ Hooks receive environment variables such as
 .BR LCS_INTERFACE ,
 .BR LCS_EVENT ,
 .BR LCS_EPOCH ,
+.BR LCS_LEASE_ID ,
 and
-.BR LCS_LEASE_ID .
+.BR LCS_HOOK_TIMEOUT_MS .
+The cleanup when the daemon starts also sets
+.B LCS_RECOVERY=1
+and
+.BR LCS_CONFIG_REVISION .
 .SS Service Sections
 Each
 .B [service NAME]
@@ -256,6 +287,7 @@ Service resources use the same
 .BR group ,
 .BR priority ,
 .BR home_node ,
+.B depends_on
 and hook keys as VIP resources. Build with
 .B make WITH_SYSTEMD=0
 to explicitly disable service operations.
@@ -284,20 +316,19 @@ Packaged systemd unit on many distributions.
 .SH SIGNALS
 .TP
 .B SIGHUP
-Asynchronously refresh cached peer DNS addresses and load a
-resource-configuration candidate. DNS results replace the cache only when
-resolution succeeds; failures retain the previous addresses and established
-connections are not disturbed. The daemon captures the current online quorum,
-whose members load and unanimously acknowledge the same compatible candidate
-before any resource is drained. Members already offline do not block commit.
-Deploy the new configuration file to every online node before sending SIGHUP.
-Adding and removing resources and changing resource or group properties is
-supported. Node membership, roles, addresses, quorum timing, listener settings,
-and other daemon-wide settings cannot be changed by live reload. A rejected or
-mismatched candidate leaves the active configuration unchanged.
+Look up the addresses of the other hosts again. When a lookup fails, the previous
+address is kept. Established connections are not disturbed.
+.IP
+In a cluster which was not converted yet, because a node still runs 1.1, also reload
+groups and resources from the configuration file. Deploy the new file to every online
+node first. The online nodes must have a quorum and matching files, otherwise nothing
+changes. Hosts, addresses, lease timing and other settings cannot be reloaded. After the
+conversion this part is skipped, with a warning in the log; use
+.BR lcs (8)
+commands.
 .TP
 .B SIGTERM
-Gracefully shut down. Locally owned VIPs are released before exit.
+Shut down. Resources which run here are stopped before exit.
 .TP
 .B SIGINT
 Same as SIGTERM, typically used when running in the foreground.
