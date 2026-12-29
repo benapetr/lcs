@@ -66,7 +66,7 @@ Two hosts are therefore less available than one. Add a third one, `quorum-only` 
 
 ## Removing a dead host
 
-`lcs host remove NAME` also works when the host is down. Resources it ran start elsewhere after its last lease expired. If it comes back later, the other hosts tell it that it was removed: it stops everything and waits. It keeps its old state in the `removed` subdirectory of the state directory. Add it again with `lcs host add`; it gets a new number. `lcs host add` then first waits until the host has noticed its removal.
+`lcs host remove NAME` also works when the host is down. Resources it ran start elsewhere after its last lease expired. If it comes back later, the other hosts tell it that it was removed: it stops everything and waits. It keeps its old state in the `removed` subdirectory of the state directory. Add it again with `lcs host add`; it gets a new number. `lcs host add` tells it about its removal if necessary, and waits until it has stopped everything.
 
 A reinstalled host, or one whose state directory was lost, is a new host. Remove the old entry first, then add it.
 
@@ -518,6 +518,8 @@ false. Every node section, including the local and quorum-only nodes, must then
 explicitly configure a numeric IPv4 or IPv6 `address`; missing addresses and
 hostnames prevent startup. A source must match another configured node's IP
 before HELLO is processed, and HELLO's claimed identity must match that same IP.
+The address of a removed host is let in that far as well, until `lcsd` restarts, so
+that the host can be told about its removal.
 IPv4-mapped IPv6 addresses match their IPv4 equivalents. Ports do not identify
 peers for this check, and multiple nodes may share an IP.
 

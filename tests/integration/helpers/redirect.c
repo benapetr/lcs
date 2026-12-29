@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Preloaded into lcsd. LCS_FAKE_SYSLOG is a socket used instead of /dev/log.
  * Names "*.test" resolve to 127.0.0.1, but not while LCS_DNS_DOWN exists. A
- * query while LCS_DNS_SLOW exists waits for its end, and gets 127.0.0.9. */
+ * query while LCS_DNS_SLOW exists waits for its end, and gets 127.0.0.9.
+ * Connections of a process come from the address LCS_TEST_SOURCE, if set. */
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <dlfcn.h>
 #include <netdb.h>
 #include <stdlib.h>
@@ -23,6 +25,10 @@ int connect(int fd, const struct sockaddr *address, socklen_t length)
         strcpy(other.sun_path, target);
         return real(fd, (const struct sockaddr *)&other, sizeof(other));
     }
+    const char *source = getenv("LCS_TEST_SOURCE");
+    struct sockaddr_in own = {.sin_family = AF_INET};
+    if (source && address->sa_family == AF_INET && inet_pton(AF_INET, source, &own.sin_addr) == 1)
+        (void)bind(fd, (const struct sockaddr *)&own, sizeof(own));
     return real(fd, address, length);
 }
 

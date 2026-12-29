@@ -538,10 +538,24 @@ static bool source_is_host(size_t node_idx, const struct sockaddr *source)
     return false;
 }
 
-static bool source_is_any_host(const struct sockaddr *source)
+/* Addresses of hosts removed since this daemon started. With peers_only they are
+ * still let in as far as HELLO, whose answer tells them about their removal. */
+static struct sockaddr_storage g_former_hosts[2 * LCS_MAX_NODES];
+static size_t g_former_host_count;
+
+static void remember_former_host(const struct sockaddr_storage *address)
+{
+    if (address->ss_family)
+        g_former_hosts[g_former_host_count++ % (2 * LCS_MAX_NODES)] = *address;
+}
+
+static bool source_may_ask(const struct sockaddr *source)
 {
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
         if (source_is_host(i, source))
+            return true;
+    for (size_t i = 0; i < g_former_host_count && i < 2 * LCS_MAX_NODES; i++)
+        if (lcs_source_same_ip(source, (const struct sockaddr *)&g_former_hosts[i]))
             return true;
     return false;
 }
@@ -1033,6 +1047,7 @@ static int handshake_tell_removed(int epoll_fd, int slot_idx, uint32_t seq, cons
     lcs_log_info("telling a removed host to leave: %s", message);
     if (lcs_buf_put_fixed_string(&w, g_state.cfg.cluster_uuid, LCS_UUID_SIZE) != 0 ||
         lcs_buf_put_u64(&w, g_state.resource_generation.revision) != 0 ||
+        lcs_buf_put_u32(&w, g_state.cfg.next_host_id) != 0 ||
         peer_queue_raw_frame(hs->outbuf, LCS_PEER_INBUF_SIZE, &hs->out_off, &hs->out_len,
                              LCS_MSG_HOST_REMOVED, seq, payload, (uint32_t)w.len) != 0)
         return -1;
@@ -1049,12 +1064,20 @@ static void peer_receive_removed(int node_idx, const void *payload, size_t lengt
     lcs_buf_reader_init(&r, payload, length);
     char uuid[LCS_UUID_SIZE];
     uint64_t revision;
+    uint32_t next_id;
     if (lcs_buf_get_fixed_string(&r, uuid, sizeof(uuid), LCS_UUID_SIZE) != 0 || lcs_buf_get_u64(&r, &revision) != 0 ||
-        r.off != r.len || !runtime->base || revision <= runtime->agreement.committed.revision || cluster_has_quorum())
+        lcs_buf_get_u32(&r, &next_id) != 0 || r.off != r.len || !revision || !runtime->base || cluster_has_quorum())
         return;
-    /* A host which did not finish the conversion does not know the UUID yet. */
-    if (runtime->base->dynamic_hosts ? strcmp(uuid, g_state.cfg.cluster_uuid) != 0 : !runtime->requires_recovery)
-        return;
+    if (runtime->base->dynamic_hosts)
+    {
+        /* Numbers are never used again. A list which reached this one and does not
+         * contain it was changed later, whatever its revision after a forced removal;
+         * otherwise it is merely older than this host. */
+        int self = lcs_config_self_index(runtime->base);
+        if (strcmp(uuid, g_state.cfg.cluster_uuid) != 0 || self < 0 || runtime->base->nodes[self].id >= next_id)
+            return;
+    } else if (!runtime->requires_recovery || revision <= runtime->agreement.committed.revision)
+        return; /* A host which did not finish the conversion knows neither UUID nor number yet. */
     lcs_log_warn("%s says that this host was removed from the cluster (revision %llu)",
                  g_state.cfg.nodes[node_idx].name, (unsigned long long)revision);
     runtime->removed_revision = revision;
@@ -1071,6 +1094,12 @@ static int handshake_process_frame(int epoll_fd, int slot_idx, const lcs_frame_h
         int queued = !answer ? -1 : peer_queue_raw_frame(hs->outbuf, LCS_PEER_INBUF_SIZE, &hs->out_off, &hs->out_len,
                                                         LCS_MSG_PAIR_INFO, hdr->seq, answer, (uint32_t)strlen(answer));
         free(answer);
+        uint64_t revision = lcs_pairing_removed(&g_state.cfg, self->id, payload, hdr->length);
+        if (revision && !cluster_has_quorum())
+        {
+            lcs_log_warn("this host was removed from the cluster (revision %llu), according to lcs host add", (unsigned long long)revision);
+            g_state.config_runtime.removed_revision = revision;
+        }
         hs->reject_after_flush = true;
         return queued ? -1 : handshake_flush_output(epoll_fd, slot_idx);
     }
@@ -1964,7 +1993,7 @@ void peer_pump_epoll_event(int epoll_fd, const struct epoll_event *ev)
             if (!lcs_source_allowlist_contains(&g_state.cfg.source_allowlist,
                                                (const struct sockaddr *)&source) ||
                 (g_state.cfg.peers_only &&
-                 !source_is_any_host((const struct sockaddr *)&source)))
+                 !source_may_ask((const struct sockaddr *)&source)))
             {
                 char address[NI_MAXHOST] = "unknown";
                 (void)getnameinfo((const struct sockaddr *)&source, source_len,
@@ -2189,6 +2218,12 @@ void peer_adopt_hosts(int epoll_fd, const lcs_config_t *previous)
             continue;
         /* Nothing observed from the previous occupant applies to this slot. */
         peer_runtime_t *peer = &g_state.peers[i];
+        if (lcs_config_host_present(previous, i))
+        {
+            remember_former_host(&previous->nodes[i].numeric_address);
+            for (size_t j = 0; j < peer->resolved_addr_count; j++)
+                remember_former_host(&peer->resolved_addrs[j]);
+        }
         if (peer->fd >= 0)
         {
             /* The slot may be beyond the new list, where peer_close_connection() does nothing. */

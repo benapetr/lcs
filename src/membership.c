@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "membership.h"
 #include "cluster_record.h"
+#include "pairing.h"
 #include "util.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -133,8 +134,10 @@ char *lcs_membership_package(const lcs_config_runtime_t *runtime, const lcs_conf
     *identity = *cfg; identity->genesis = runtime->base->genesis;
     char *record = lcs_cluster_record_encode(identity, cfg->self_name, 1);
     free(identity);
+    char secret[LCS_PAIRING_SECRET_SIZE];
+    lcs_pairing_secret(cfg->secret, secret);
     json_t *root = record ? json_pack("{s:i,s:s,s:s,s:s,s:s,s:s#,s:s,s:s#,s:s,s:s,s:I,s:I}", "format", 1,
-        "cluster", cfg->cluster_name, "secret", cfg->secret, "uuid", cfg->cluster_uuid, "record", record,
+        "cluster", cfg->cluster_name, "secret", secret, "uuid", cfg->cluster_uuid, "record", record,
         "baseline", baseline->document, (int)baseline->length, "baseline_digest", baseline->digest,
         "snapshot", committed->document, (int)committed->length, "request_id", committed->request_id,
         "parent", agreement->parent_digest, "ballot", (json_int_t)agreement->committed_ballot,
@@ -188,7 +191,9 @@ int lcs_membership_join(lcs_config_bootstrap_t *bootstrap, const lcs_config_t *c
             "baseline_digest", &digest, "snapshot", &snapshot, "request_id", &request, "parent", &parent,
             "ballot", &ballot, "voters", &voters) || format != 1 || voters < 1 || voters > UINT32_MAX || ballot < 1)
     { fail(err, err_len, "invalid join data"); goto out; }
-    if (strcmp(cluster, cfg->cluster_name) || strcmp(secret, cfg->secret))
+    char own[LCS_PAIRING_SECRET_SIZE];
+    lcs_pairing_secret(cfg->secret, own);
+    if (strcmp(cluster, cfg->cluster_name) || strcmp(secret, own))
     { fail(err, err_len, "cluster name or secret differs"); goto out; }
     lcs_config_t *base = &configs[0], *agreed = &configs[1], *original = &configs[2];
     *base = *cfg;

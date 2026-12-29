@@ -107,12 +107,12 @@ static int connect_host(const char *address, const char *port, char *error, size
     return fd;
 }
 
-static json_t *pair(const char *address, const char *port, json_t *join, char *error, size_t error_len)
+static json_t *pair(const char *address, const char *port, json_t *join, uint32_t removed_id, uint64_t revision, char *error, size_t error_len)
 {
     int fd = connect_host(address, port, error, error_len);
     if (fd < 0) return NULL;
     char *query = lcs_pairing_query(json_string_value(json_object_get(join, "cluster")),
-        json_string_value(json_object_get(join, "secret")), json_string_value(json_object_get(join, "uuid")));
+        json_string_value(json_object_get(join, "secret")), json_string_value(json_object_get(join, "uuid")), removed_id, revision);
     static unsigned char payload[LCS_MAX_FRAME]; lcs_frame_header_t header;
     uint32_t seq = lcs_next_seq(); json_t *answer = NULL; json_error_t parse;
     if (query && !lcs_write_frame(fd, LCS_MSG_PAIR_QUERY, seq, query, (uint32_t)strlen(query)) &&
@@ -167,15 +167,21 @@ static int refused(json_t *answer, const char *address, bool json_output)
         !strcmp(error, "host-name") ? string_of(answer, "message") : "it refused the request");
 }
 
-/* A removed host which was down learns about it when it reaches another host.
- * It then restarts and waits, and only that lets it join again. */
-static json_t *pair_when_waiting(const char *address, const char *port, json_t *join, uint64_t deadline)
+/* A removed host which was down learns about it when it reaches another host, or
+ * from this. It then restarts and waits, and only that lets it join again. */
+static json_t *pair_when_waiting(const char *address, const char *port, json_t *join, json_t *snapshot, json_int_t id, uint64_t deadline)
 {
     char error[256];
+    /* Numbers are never used again: a lower one which is not in the list was removed. */
+    bool removed = id > 0 && id < json_integer_value(json_object_get(snapshot, "next_host_id"));
+    const char *name; json_t *host;
+    json_object_foreach(json_object_get(snapshot, "hosts"), name, host)
+        if (json_integer_value(json_object_get(host, "id")) == id) removed = false;
+    uint64_t revision = (uint64_t)json_integer_value(json_object_get(snapshot, "revision"));
     while (lcs_now_ms() < deadline)
     {
         usleep(500000);
-        json_t *answer = pair(address, port, join, error, sizeof(error));
+        json_t *answer = pair(address, port, join, removed ? (uint32_t)id : 0, revision, error, sizeof(error));
         if (answer && (*string_of(answer, "error") || !strcmp(string_of(answer, "state"), "waiting"))) return answer;
         json_decref(answer);
     }
@@ -197,7 +203,7 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
     lcs_config_mutation_result_t response;
     int result = 1;
     if (!join) { result = failure_code(json_output, &diagnostic); goto out; }
-    answer = pair(address, port, join, error, sizeof(error));
+    answer = pair(address, port, join, 0, 0, error, sizeof(error));
     if (!answer) { result = failure(json_output, "cannot reach %s port %s: %s", address, port, error); goto out; }
     if (*string_of(answer, "error")) { result = refused(answer, address, json_output); goto out; }
     const char *name = string_of(answer, "name"), *key = string_of(answer, "pair_key"), *uuid = string_of(join, "uuid");
@@ -207,7 +213,7 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
     json_t *known = json_object_get(hosts_of(join, &snapshot), name);
     if (!known && !waiting)
     {
-        json_t *later = pair_when_waiting(address, port, join, deadline);
+        json_t *later = pair_when_waiting(address, port, join, snapshot, json_integer_value(json_object_get(answer, "id")), deadline);
         if (!later)
         {
             result = failure(json_output, "host %s was removed but has not noticed it yet; check that it can reach the other hosts, then run the same command again", name);
