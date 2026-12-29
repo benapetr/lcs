@@ -617,6 +617,11 @@ static void client_descriptors(void)
     assert(strcmp(changed, again));
     assert(!lcs_config_requests_client_digest(&base, "client-edit", 1, parent, 4, args, again, error, sizeof(error)));
     assert(strcmp(changed, again));
+    args[3] = "pre_start=/caf\xe9";
+    assert(!lcs_config_requests_client_digest(&base, "client-edit", 0, parent, 4, args, first, error, sizeof(error)));
+    args[3] = "pre_start=/caf\xe8";
+    assert(!lcs_config_requests_client_digest(&base, "client-edit", 0, parent, 4, args, again, error, sizeof(error)));
+    assert(strcmp(first, again));
     char huge[65537]; memset(huge, 'a', sizeof(huge)); huge[65536] = 0;
     const char *large[] = {huge}, *invalid[] = {NULL};
     assert(lcs_config_requests_client_digest(&base, "client-edit", 0, parent, 1, large, again, error, sizeof(error)) < 0);

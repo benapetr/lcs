@@ -10,6 +10,9 @@
 #define LCS_RESOURCE_DOCUMENT_MAX (512u * 1024u)
 #define LCS_RESOURCE_REVISION_MAX INT64_MAX
 
+/* A JSON string, or an object with the bytes in hex if text is not valid UTF-8. */
+struct json_t *lcs_resource_config_text(const char *text, size_t length);
+
 int lcs_resource_config_decode_diagnostic(const char *document, size_t length,
                                const lcs_config_t *base, lcs_config_t *candidate,
                                uint64_t *revision, char *err, size_t err_len, lcs_diagnostic_t *diagnostic);

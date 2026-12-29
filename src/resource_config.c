@@ -55,6 +55,43 @@ static bool keys_valid(json_t *object, const char *const *allowed)
     return true;
 }
 
+/* JSON holds only valid UTF-8, but a path may be any bytes. Such a text is
+ * written as {"hex": "2f..."} instead of a string. */
+json_t *lcs_resource_config_text(const char *text, size_t length)
+{
+    json_t *plain = json_stringn(text, length);
+    if (plain) return plain;
+    static const char digits[] = "0123456789abcdef";
+    char *hex = malloc(2 * length + 1);
+    if (!hex) return NULL;
+    for (size_t i = 0; i < length; i++)
+    {
+        hex[2 * i] = digits[(unsigned char)text[i] >> 4];
+        hex[2 * i + 1] = digits[(unsigned char)text[i] & 15];
+    }
+    json_t *result = json_pack("{s:s#}", "hex", hex, (int)(2 * length));
+    free(hex);
+    return result;
+}
+
+static int hex_field(json_t *field, char *dst, size_t cap)
+{
+    json_t *hex = json_object_get(field, "hex");
+    const char *digits = json_string_value(hex);
+    size_t length = json_string_length(hex) / 2;
+    if (!digits || json_object_size(field) != 1 || !length || length >= cap || json_string_length(hex) != 2 * length ||
+        strspn(digits, "0123456789abcdefABCDEF") != 2 * length)
+        return -1;
+    for (size_t i = 0; i < length; i++)
+    {
+        const char pair[] = {digits[2 * i], digits[2 * i + 1], 0};
+        dst[i] = (char)strtoul(pair, NULL, 16);
+        if (!dst[i]) return -1;
+    }
+    dst[length] = 0;
+    return 0;
+}
+
 static int string_field(json_t *object, const char *key, char *dst, size_t cap,
                         bool required)
 {
@@ -69,9 +106,15 @@ static int string_field(json_t *object, const char *key, char *dst, size_t cap,
     return 0;
 }
 
+static int path_field(json_t *object, const char *key, char *dst, size_t cap)
+{
+    json_t *field = json_object_get(object, key);
+    return json_is_object(field) ? hex_field(field, dst, cap) : string_field(object, key, dst, cap, false);
+}
+
 static int put_string(json_t *object, const char *key, const char *value)
 {
-    return json_object_set_new(object, key, json_string(value));
+    return json_object_set_new(object, key, lcs_resource_config_text(value, strlen(value)));
 }
 
 static int decode_group(const char *name, json_t *object, lcs_group_config_t *group)
@@ -125,20 +168,24 @@ static int decode_resource(const char *name, json_t *object,
         lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_RESOURCE_TYPE, name, "type", type);
         return -1;
     }
-#define GET(key, member) \
-    if (string_field(object, key, resource->member, sizeof(resource->member), false)) { \
+#define READ(failed, key) \
+    if (failed) { \
         lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_OPTION, name, key, json_string_value(json_object_get(object, key))); \
         return -1; }
+#define GET(key, member) READ(string_field(object, key, resource->member, sizeof(resource->member), false), key)
+#define GET_PATH(key) READ(path_field(object, #key, resource->key, sizeof(resource->key)), #key)
     GET("address", address);
     GET("interface", interface);
     GET("systemd_unit", systemd_unit);
     GET("group", group_name);
     GET("home_node", home_node_name);
-    GET("pre_start", pre_start);
-    GET("post_start", post_start);
-    GET("pre_stop", pre_stop);
-    GET("post_stop", post_stop);
+    GET_PATH(pre_start);
+    GET_PATH(post_start);
+    GET_PATH(pre_stop);
+    GET_PATH(post_stop);
+#undef GET_PATH
 #undef GET
+#undef READ
     if (resource->type == LCS_RESOURCE_VIP && json_object_get(object, "systemd_unit"))
         return -1;
     json_t *force_kill = json_object_get(object, "force_kill");
@@ -651,7 +698,7 @@ static int apply_options(json_t *object, int argc, const char *const *argv,
             }
         }
         else
-            field = json_string(value);
+            field = lcs_resource_config_text(value, strlen(value));
         if (!field || json_object_set_new(object, key, field))
             goto memory;
     }

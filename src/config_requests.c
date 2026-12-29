@@ -377,7 +377,7 @@ int lcs_config_requests_client_digest(const lcs_config_t *base, const char *id,
         size_t length = strnlen(argv[i], 65536 - bytes);
         if (length >= 65536 - bytes) goto done;
         bytes += length + 1;
-        if (json_array_append_new(arguments, json_stringn(argv[i], length))) goto done;
+        if (json_array_append_new(arguments, lcs_resource_config_text(argv[i], length))) goto done;
     }
     if (!json_object_set(root, "argv", arguments)) result = checksum(root, digest);
 done:

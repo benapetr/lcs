@@ -27,6 +27,11 @@ assert s["resources"][0]["owner"] == "node1"
 }
 
 prepare_cluster
+# JSON holds only valid UTF-8, the configuration file of a release any path.
+hook="$TEST_TMP/"$'caf\xe9'
+printf '#!/bin/sh\necho >>"%s"\n' "$TEST_TMP/hook-ran" >"$hook"
+chmod +x "$hook"
+for node in node1 node2 node3; do printf 'pre_start = %s\n' "$hook" >>"$(node_config "$node")"; done
 if [[ "$LCS_WIRE5_HAS_ALLOW_FROM" == 0 ]]; then
     for node in node2 node3; do
         sed -i '/^allow_from = /d' "$(node_config "$node")"
@@ -123,6 +128,15 @@ done | sort -u)"
 [[ "$(wc -l <<<"$uuids")" == 1 ]] || die "members disagree about the cluster UUID: $uuids"
 # Either full member may start it after the conversion.
 wait_until 15 'vip1 to run after the conversion' node_status_has node1 'vip1 127.0.0.200/32 dev=lo state=active'
+"$LCS" -s "$(node_socket node1)" config export | python3 -c '
+import json,os,sys
+assert bytes.fromhex(json.load(sys.stdin)["resources"]["vip1"]["pre_start"]["hex"])==os.fsencode(sys.argv[1])
+' "$hook" || die 'the upgrade changed the path of the hook'
+rm -f "$TEST_TMP/hook-ran"
+on node1 resource stop vip1 >/dev/null
+on node1 resource start vip1 >/dev/null
+wait_until 15 'the hook to run after the upgrade' test -s "$TEST_TMP/hook-ran"
+wait_until 15 'vip1 to run again' node_status_has node1 'vip1 127.0.0.200/32 dev=lo state=active'
 for node in node1 node2 node3; do wait_for_hosts "$node" '1:node1:online 2:node2:online 3:node3:online'; done
 assert_no_vip_ops_in_log node3
 if grep -Eq 'unsupported peer message|message requires a newer negotiated protocol|protocol error' "$TEST_TMP"/logs/*.log; then

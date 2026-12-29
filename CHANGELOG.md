@@ -39,6 +39,7 @@
 - Changes submitted on two hosts at the same moment are both made, one after the other.
 - A change needs any majority of working hosts. A host which stalls after its first answer, or a needed one which returns within about 20 seconds, no longer makes it end as `unknown`.
 - A cluster secret may contain any characters. One which is not valid UTF-8 made `cluster init` and `host add` fail.
+- Hook paths may contain any characters, as in 1.1. With one which is not valid UTF-8, `lcsd` did not start after an upgrade.
 - A returning host catches up although the storage of another host hangs.
 - Hosts have permanent numbers and quorum follows the agreed list. A new host counts only once it is synchronized. Dead hosts can be removed, also without a majority (`--force`), and learn about it when they return, also with `peers_only`, or at the latest from `lcs host add`.
 - Commands and imports which would change nothing succeed without another configuration revision or runtime action.

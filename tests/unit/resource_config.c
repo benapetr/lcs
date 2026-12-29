@@ -431,6 +431,48 @@ static void test_priorities(void)
 #undef CHANGE
 }
 
+/* A path may hold any bytes, JSON only valid UTF-8. */
+static void test_path_bytes(void)
+{
+    char err[256], *document, *again; size_t length, again_length; uint64_t revision;
+    lcs_config_t *next = malloc(sizeof(*next));
+    assert(next);
+    load_base();
+    EDIT(true, "resource", "update", "public", "pre_start=/opt/caf\xe9/start", "post_stop=/opt/caf\xc3\xa9");
+    const lcs_resource_config_t *public = &base.resources[lcs_config_resource_index(&base, "public")];
+    assert(!strcmp(public->pre_start, "/opt/caf\xe9/start") && !strcmp(public->post_stop, "/opt/caf\xc3\xa9"));
+    /* An unrelated change keeps them. */
+    EDIT(true, "resource", "update", "public", "priority=7");
+    assert(!lcs_resource_config_encode(&base, 42, &document, &length, err, sizeof(err)));
+    assert(strstr(document, "\"hex\": \"2f6f70742f636166e92f7374617274\"") && strstr(document, "\"/opt/caf\\u00E9\""));
+    assert(!lcs_resource_config_decode(document, length, &base, next, &revision, err, sizeof(err)));
+    assert(!strcmp(next->resources[lcs_config_resource_index(next, "public")].pre_start, "/opt/caf\xe9/start"));
+    assert(!lcs_resource_config_encode(next, 42, &again, &again_length, err, sizeof(err)));
+    assert(again_length == length && !memcmp(document, again, length));
+    free(again);
+    json_error_t error; json_t *root = json_loadb(document, length, 0, &error);
+    json_t *resource = json_object_get(json_object_get(root, "resources"), "public");
+    char longest[2 * LCS_PATH_MAX + 3];
+    memset(longest, 'a', sizeof(longest)); memcpy(longest, "2f", 2); longest[sizeof(longest) - 1] = 0;
+    const char *const bad[] = {"", "2", "2f0", "2f00", "2fzz", "2f +1", "61", longest};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]) + 3; i++)
+    {
+        size_t count = sizeof(bad) / sizeof(bad[0]);
+        const char *key = i == count + 2 ? "interface" : "pre_start";
+        json_t *value = i < count ? json_pack("{s:s}", "hex", bad[i]) : i == count ? json_object() :
+            i == count + 1 ? json_pack("{s:s,s:i}", "hex", "2f61", "more", 1) : json_pack("{s:s}", "hex", "6c6f");
+        json_t *kept = json_incref(json_object_get(resource, key));
+        assert(!json_object_set_new(resource, key, value));
+        char *text = json_dumps(root, 0);
+        assert(text && lcs_resource_config_decode(text, strlen(text), &base, next, &revision, err, sizeof(err)) == -1);
+        free(text); json_object_set_new(resource, key, kept);
+    }
+    EDIT(false, "resource", "update", "public", "pre_start=caf\xe9");
+    EDIT(false, "resource", "update", "public", "interface=caf\xe9");
+    json_decref(root); free(document);
+    free(next);
+}
+
 int main(void)
 {
     test_priorities();
@@ -564,6 +606,7 @@ int main(void)
     assert(lcs_resource_config_edit(&base, LCS_RESOURCE_REVISION_MAX,
         LCS_RESOURCE_REVISION_MAX, 3, remove_extra, &candidate, err, sizeof(err)) == -1);
     assert(strstr(err, "exhausted"));
+    test_path_bytes();
     test_enable_policy();
     test_cluster_timing();
     test_typed_validation();

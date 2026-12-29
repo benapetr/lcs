@@ -209,6 +209,8 @@ For an import, version 1 is enough. It has only `schema_version`, `cluster`, `re
 - Unknown or repeated fields are refused.
 - `depends_on` is a list of names. `enabled` and `force_kill` are booleans; without them,
   a resource is enabled and not killed.
+- A hook path is a string. If it is not valid UTF-8, which JSON cannot hold, it is an
+  object with the bytes in hexadecimal instead: `"pre_start": {"hex": "2f6f70742fe9"}`.
 - `birth_revision` is the revision in which a resource got its present address, interface
   or unit, and `policy_revision` the one in which it was last enabled or disabled. LCS
   maintains both. Leave them alone when editing; for a new resource use the `revision`
