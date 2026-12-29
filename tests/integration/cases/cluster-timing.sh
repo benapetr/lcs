@@ -60,7 +60,9 @@ failover_ms
 (( took < 6500 )) || die "the resource needed $took ms with a short lease"
 
 log 'a new host takes the timing of the cluster'
-start_host "$stopped"; wait_for_admission node1 node2 node3
+start_host "$stopped"
+# It waits as long as leases under its previous timings could last, 9 + 30 seconds.
+for node in node1 node2 node3; do wait_until 60 "$node admission" node_admitted "$node"; done
 write_bare_config node4; start_host node4; wait_until_waiting node4
 add_host node1 node4 >/dev/null
 wait_until 15 'the new host' timing_is node4 '1200 300 1200'
