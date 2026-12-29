@@ -65,6 +65,24 @@ static bool promoted(const lcs_config_t *cfg, const lcs_config_t *target, size_t
     return slot >= 0 && lcs_config_host_votes(target, (size_t)slot);
 }
 
+/* Whether the switch would leave this member without a majority, while a
+ * connected host whose vote gives one has not stored the change yet. */
+static bool majority_not_ready(const lcs_config_stops_t *stops, const lcs_config_t *cfg, const lcs_config_t *target,
+                               size_t self, uint64_t revision)
+{
+    if (!target) target = cfg;
+    size_t ready = 0, waiting = 0;
+    for (size_t i = 0; i < target->node_count; i++)
+    {
+        int slot = lcs_config_node_index(cfg, target->nodes[i].name);
+        if (slot < 0 || !lcs_config_host_votes(target, i)) continue;
+        if ((size_t)slot == self || ((stops->online & (UINT32_C(1) << slot)) && stops->peer_stopped[slot] >= revision)) ready++;
+        else if (stops->online & (UINT32_C(1) << slot)) waiting++;
+    }
+    size_t needed = (size_t)lcs_config_quorum(target);
+    return ready < needed && ready + waiting >= needed;
+}
+
 bool lcs_config_stops_check(const lcs_config_stops_t *stops, const lcs_config_t *cfg, const lcs_config_t *target, size_t self,
                            uint64_t revision, uint64_t now_ms, bool *verified, char *err, size_t err_len)
 {
@@ -97,6 +115,7 @@ bool lcs_config_stops_check(const lcs_config_stops_t *stops, const lcs_config_t 
             now_ms - stops->absent_since[i] < cfg->peer_timeout_ms) return false;
         complete = false;
     }
+    if (majority_not_ready(stops, cfg, target, self, revision)) return false;
     *verified = complete;
     return true;
 }

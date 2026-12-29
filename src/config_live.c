@@ -305,8 +305,27 @@ static int install(void *context, const lcs_config_reconcile_view_t *view, char 
         peer_hold_new_resources(live->old_revision, view->plan->drain, live->verified);
     g_state.config_reload.active_generation++;
     g_state.next_placement_ms = lcs_now_ms() + 500u;
-    live->installed = true;
+    live->installed = true; live->installed_ms = lcs_now_ms();
     return 1;
+}
+
+/* A newer revision may already be in use elsewhere. Going on to it takes this
+ * member's vote away until storage has recorded both, so do that only if nothing
+ * can depend on the vote: this revision has no majority any more, or had none
+ * for as long as any lease lasts. */
+static bool superseded(const lcs_config_live_t *live, const lcs_config_reconcile_view_t *view, uint64_t now)
+{
+    uint32_t possible = lcs_config_host_votes(&g_state.cfg, (size_t)g_state.self_index) ? 1 : 0;
+    bool ahead = false;
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+    {
+        const peer_runtime_t *peer = &g_state.peers[i];
+        if ((int)i == g_state.self_index || !lcs_config_host_votes(&g_state.cfg, i) || !peer->online) continue;
+        if (peer->resource_generation_known && peer->resource_generation.revision > view->value->revision) ahead = true;
+        else possible++;
+    }
+    uint32_t lease = g_state.cfg.lease_ms > view->old_config->lease_ms ? g_state.cfg.lease_ms : view->old_config->lease_ms;
+    return (ahead && possible < (uint32_t)lcs_config_quorum(&g_state.cfg)) || now - live->installed_ms >= lease;
 }
 
 static int admit(void *context, const lcs_config_reconcile_view_t *view, char *err, size_t length)
@@ -315,7 +334,7 @@ static int admit(void *context, const lcs_config_reconcile_view_t *view, char *e
     if (!live->installed || live->attempt != view->attempt || strcmp(live->digest, view->value->digest) ||
         !g_state.config_application_fenced ||
         peer_admit_resource_generation())
-    { snprintf(err, length, "applied resource generation is not ready for admission"); return -1; }
+    { snprintf(err, length, "installed resource generation is not ready for admission"); return -1; }
     /* Synchronization can make ordinary cluster voting ready before the final
      * checks below. Fence ALL resource grants until the sequencer completes. */
     g_state.config_application_drain_mask = UINT32_MAX;
@@ -350,7 +369,7 @@ static int admit(void *context, const lcs_config_reconcile_view_t *view, char *e
     uint32_t needed = (uint32_t)lcs_config_quorum(&g_state.cfg);
     if (now < g_state.voting_not_before_ms || synchronized < needed || voters < needed ||
         !cluster_local_voting_ready() || !cluster_has_quorum())
-        return 0;
+        return superseded(live, view, now) ? 2 : 0;
     return 1;
 }
 

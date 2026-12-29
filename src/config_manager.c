@@ -91,7 +91,7 @@ bool config_manager_placement_paused(void)
 {
     lcs_config_reconcile_phase_t phase = manager.application.phase == LCS_CONFIG_RECONCILE_BLOCKED ?
         manager.application.blocked_phase : manager.application.phase;
-    return manager.applying && (g_state.config_application_remapping || phase > LCS_CONFIG_RECONCILE_INSTALL);
+    return manager.applying && (g_state.config_application_remapping || phase == LCS_CONFIG_RECONCILE_ADMIT);
 }
 bool config_manager_storage_stalled(void)
 {
@@ -120,9 +120,7 @@ void config_manager_diagnostics(lcs_config_status_view_t *view)
     view->authority = LCS_CONFIG_AUTHORITY_JSON;
     view->phase = manager.stopping ? LCS_CONFIG_DIAG_STOPPING :
         manager.failed ? LCS_CONFIG_DIAG_FAILED : config_manager_applying() ?
-        (application_obstructed() ? LCS_CONFIG_DIAG_BLOCKED :
-         manager.application.phase == LCS_CONFIG_RECONCILE_ADMIT && !application->pending.document &&
-         lcs_config_value_equal(&application->applied, committed) ? LCS_CONFIG_DIAG_ADMITTING : LCS_CONFIG_DIAG_RECOVERING) :
+        (application_obstructed() ? LCS_CONFIG_DIAG_BLOCKED : LCS_CONFIG_DIAG_RECOVERING) :
         manager.active ? LCS_CONFIG_DIAG_ACTIVE :
         manager.recovery.phase == LCS_CONFIG_RECOVERY_BLOCKED ? LCS_CONFIG_DIAG_BLOCKED :
         manager.recovery.phase == LCS_CONFIG_RECOVERY_ADMITTING ? LCS_CONFIG_DIAG_ADMITTING : LCS_CONFIG_DIAG_RECOVERING;
@@ -156,9 +154,11 @@ int config_manager_has_historical_vips(char *err, size_t err_len)
     lcs_config_t *cfg = malloc(sizeof(*cfg));
     if (!cfg) { snprintf(err, err_len, "cannot inspect historical VIP capabilities"); return -1; }
     int result = 0;
-    for (size_t i = 0; i < LCS_CONFIG_APPLICATION_HISTORY && !result; i++)
+    const lcs_config_application_t *application = &g_state.config_runtime.application;
+    const lcs_config_value_t *values[] = {&application->pending, &application->history[0], &application->history[1]};
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]) && !result; i++)
     {
-        const lcs_config_value_t *value = &g_state.config_runtime.application.history[i]; uint64_t revision;
+        const lcs_config_value_t *value = values[i]; uint64_t revision;
         if (!value->document) continue;
         if (lcs_resource_config_decode(value->document, value->length, g_state.config_runtime.base, cfg, &revision, err, err_len)) result = -1;
         else for (size_t j = 0; j < cfg->resource_count; j++) if (cfg->resources[j].type == LCS_RESOURCE_VIP) { result = 1; break; }
@@ -286,7 +286,7 @@ bool config_manager_cleanup_diagnostic(lcs_diagnostic_t *diagnostic, bool *retry
     const lcs_config_startup_t *cleanup = manager.recovery.next_cleanup;
     if (!manager.enabled || manager.active || manager.recovery.phase != LCS_CONFIG_RECOVERY_BLOCKED || !cleanup ||
         cleanup->phase != LCS_CONFIG_STARTUP_BLOCKED) return false;
-    const lcs_config_t *config = cleanup->snapshot ? &cleanup->history_configs[cleanup->snapshot - 1] : cleanup->config;
+    const lcs_config_t *config = cleanup->snapshot ? &cleanup->other_configs[cleanup->snapshot - 1] : cleanup->config;
     if (!config || cleanup->index >= config->resource_count) return false;
     lcs_diagnostic_set(diagnostic, LCS_DIAG_STOP_FAILED, config->resources[cleanup->index].name, "phase", "startup-cleanup");
     *retryable = lcs_backend_retryable(cleanup->backend_result);
@@ -306,7 +306,7 @@ int config_manager_retry_cleanup(const char *name)
     }
     if (!manager.enabled || manager.active || manager.failed || manager.stopping || !cleanup ||
         manager.recovery.phase != LCS_CONFIG_RECOVERY_BLOCKED || cleanup->pid > 0) return -1;
-    const lcs_config_t *config = cleanup->snapshot ? &cleanup->history_configs[cleanup->snapshot - 1] : cleanup->config;
+    const lcs_config_t *config = cleanup->snapshot ? &cleanup->other_configs[cleanup->snapshot - 1] : cleanup->config;
     if (!config || cleanup->index >= config->resource_count || strcmp(config->resources[cleanup->index].name, name)) return -1;
     /* The runtime table is not installed yet. Preserve administrative intent
      * by name until admission, without contaminating its pristine-table checks. */

@@ -276,14 +276,23 @@ The required nonblocking adapters execute in this order:
    known/suspected failed cleanup needs confirmed repair/fencing.
 4. Install the target while keeping resource activity fenced. Close old indexed
    sessions and operations, then remap only matching name/incarnation/backends.
-5. After the exact installed target is durably recorded as applied, establish
-   generation/restart/lease admission before releasing the hold.
+5. Establish generation/restart/lease admission and release resource activity.
+6. Record the target as applied, then release the hold on configuration votes.
+
+Nothing between the stop claim in step 3 and the end of step 5 waits for storage:
+other members switch as soon as they have the claim, and a member which could not
+follow would keep its leases from being renewed. The target is durable as pending
+since BEGIN, so a crash before step 6 repeats the switch. Startup cleanup therefore
+covers the pending definitions as well.
+
+A full member also waits in step 3 for a connected quorum-only host which has not
+stored the change (it claims the revision once it did), if there would be no majority
+without its vote.
 
 Adapters which enable synchronization before final admission supply paired
 `cancel_admission`/`complete_admission` callbacks. The sequencer cancels before
-discarding an admitted target for newer learning, on admission failure, authority
-loss, or stop. Completion runs only after final durable/current checks and after
-the coordinator application hold is transferred. Single-stage test/custom
+giving up a target for a newer decision, on admission failure, authority
+loss, or stop. Completion runs when admission succeeds. Single-stage test/custom
 adapters may omit both callbacks; supplying just one is rejected.
 
 Adapters return pending, complete, or blocked. A completed step must maintain its
@@ -298,14 +307,13 @@ A failed adapter preserves the exact stage, error and cleanup target in blocked
 state. It advances only after an explicit retry following external repair;
 no elapsed timeout proves cleanup or admission. Uncertain persistence is terminal
 recovery state and cannot use that retry path. Both kinds of failure retain the
-voting hold. An applied marker alone cannot enable votes while admission is
-pending or failed.
+voting hold.
 
 Checkpoint learning may advance during drain. It cannot overwrite the pending
-application. The sequencer finishes that target, then stages the latest decision
-without admitting the intermediate generation. It also waits for any in-flight
-checkpoint before admission, preventing the old generation from being admitted
-while a newer decision is being imported. Stop/install callbacks are trusted
+application. The sequencer finishes that target, admits it, and then stages the
+latest decision. It gives up admission of the intermediate generation only when
+nothing can depend on it: when other members moved on and no majority is left for
+it, or when none was found for the duration of a lease. Stop/install callbacks are trusted
 local safety barriers, not distributed owner acknowledgements created by this
 module. Live adapters must provide the actual peer, backend and lease checks.
 
@@ -445,15 +453,13 @@ startup path; normal startup still refuses persisted distributed history until
 the remaining recovery/admission manager is integrated.
 
 The runner copies and binds the complete last-applied snapshot, its two retained
-predecessors and any pending value. It cleans **every** backend in the applied
-and retained historical snapshots on this node because ownership is unknown
-after a process restart. It processes the current table first, then each older
-table, with dependents first within each table. Even an empty current table can
-have historical backends that require cleanup. It does not use the edited INI definitions or
-replace old cleanup with the pending/newest target. Before FINISH, new definitions
-cannot start backends, so the retained applied snapshot covers possible active
-backends; after FINISH, the applied catalog already names the installed target.
-This relies on the application's existing no-activation-before-FINISH ordering.
+predecessors and any pending value. It cleans **every** backend in the applied,
+pending and retained historical snapshots on this node because ownership is unknown
+after a process restart. It processes the applied table first, then the pending and
+each older one, with dependents first within each table. Resources which the pending
+table keeps unchanged are cleaned up only once. Even an empty current table can
+have historical backends that require cleanup. It does not use the edited INI definitions.
+The pending definitions count because a member uses them before it records FINISH.
 
 Cleanup runs dependents before dependencies, using each applied definition's old
 pre-stop hook, VIP deletion/systemd stop, and post-stop hook. It waits for each
@@ -872,7 +878,7 @@ closure discards only the waiter. It never cancels the serialized worker, rolls
 back the reservation or resets consensus/application. The CLI preserves its ID
 on unknown transport/malformed-response results and has a 35-second socket timeout.
 These results do not imply current backend health or every peer's admission.
-See [syntax and operator recovery](resource-json.md#runtime-definition-commands).
+See [syntax and operator recovery](resource-json.md#commands).
 
 
 ## Atomic import submission

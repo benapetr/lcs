@@ -69,7 +69,7 @@ static lcs_config_coordinator_t coordinator;
 static lcs_config_reconcile_t reconcile;
 static char directory[80], error[256];
 static pid_t parent;
-static bool forbid_io, fail_drain, fail_admit, wait_owners, wait_admit;
+static bool forbid_io, fail_drain, fail_admit, wait_owners, wait_admit, outrun;
 static int stop_sync, fail_sync;
 static unsigned steps[128], count;
 static uint64_t installed, admitted;
@@ -90,35 +90,32 @@ static int step(void *context, const lcs_config_reconcile_view_t *view, char *er
     assert(context == &count && view->attempt && view->old_config && view->target && view->plan);
     assert(coordinator.application_owner == &reconcile && !lcs_config_coordinator_can_vote(&coordinator));
     assert(view->value->revision == reconcile.value.revision && !strcmp(view->value->digest, reconcile.value.digest));
+    /* Recorded only once the switch is complete: no step waits for storage. */
+    assert(lcs_config_value_equal(&runtime.application.pending, view->value));
+    assert(runtime.application.applied.revision < view->value->revision);
     if (reconcile.phase == LCS_CONFIG_RECONCILE_ADMIT)
     {
-        assert(!runtime.application.pending.document && installed == runtime.application.applied.revision);
-        assert(lcs_config_value_equal(&runtime.application.applied, &runtime.agreement.committed));
+        assert(installed == view->value->revision);
         if (fail_admit)
         {
             snprintf(err, err_len, "resource generation context is not established");
             return -1;
         }
+        if (outrun)
+            return 2;
         if (wait_admit)
             return 0;
         admitted = view->value->revision;
     }
-    else
+    if (reconcile.phase == LCS_CONFIG_RECONCILE_DRAIN && fail_drain)
     {
-        /* The switch is recorded before it is made, never the other way round. */
-        bool recorded = reconcile.phase == LCS_CONFIG_RECONCILE_INSTALL;
-        assert(lcs_config_value_equal(recorded ? &runtime.application.applied : &runtime.application.pending, view->value));
-        assert(recorded ? !runtime.application.pending.document : runtime.application.applied.revision < view->value->revision);
-        if (reconcile.phase == LCS_CONFIG_RECONCILE_DRAIN && fail_drain)
-        {
-            snprintf(err, err_len, "backend stop failed; confirmed cleanup/fencing required");
-            return -1;
-        }
-        if (reconcile.phase == LCS_CONFIG_RECONCILE_OWNERS && wait_owners)
-            return 0;
-        if (reconcile.phase == LCS_CONFIG_RECONCILE_INSTALL)
-            installed = view->value->revision;
+        snprintf(err, err_len, "backend stop failed; confirmed cleanup/fencing required");
+        return -1;
     }
+    if (reconcile.phase == LCS_CONFIG_RECONCILE_OWNERS && wait_owners)
+        return 0;
+    if (reconcile.phase == LCS_CONFIG_RECONCILE_INSTALL)
+        installed = view->value->revision;
     assert(count < sizeof(steps) / sizeof(steps[0]));
     steps[count++] = (unsigned)reconcile.phase;
     return 1;
@@ -131,7 +128,7 @@ static void setup(bool quorum_only)
     memset(&runtime, 0, sizeof(runtime));
     memset(&readiness, 0, sizeof(readiness));
     count = 0; installed = admitted = 0;
-    fail_drain = fail_admit = wait_owners = wait_admit = forbid_io = false;
+    fail_drain = fail_admit = wait_owners = wait_admit = outrun = forbid_io = false;
     stop_sync = fail_sync = 0;
     lcs_config_t *base = malloc(sizeof(*base));
     assert(base);
@@ -269,19 +266,23 @@ static void test_order_and_blocked_barriers(void)
     assert(!installed && !lcs_config_coordinator_can_vote(&coordinator));
     wait_owners = false; wait_admit = true;
     until(LCS_CONFIG_RECONCILE_ADMIT);
-    assert(installed == 1 && runtime.application.applied.revision == 1 && !runtime.application.pending.document);
+    assert(installed == 1 && !runtime.application.applied.revision && runtime.application.pending.revision == 1);
     lcs_config_request_admission_t receipt;
     assert(lcs_config_reconcile_admission_receipt(&reconcile, &receipt) < 0);
-    assert(coordinator.completed_votes == 0 && coordinator.completed_applications == 2);
+    assert(coordinator.completed_votes == 0 && coordinator.completed_applications == 1);
     assert(!lcs_config_coordinator_can_vote(&coordinator));
     assert(!tick() && !admitted);
-    wait_admit = false; fail_admit = true;
+    outrun = true; /* Only a newer decision makes it give up. */
+    assert(!tick() && reconcile.phase == LCS_CONFIG_RECONCILE_ADMIT);
+    outrun = wait_admit = false; fail_admit = true;
     assert(tick() < 0 && reconcile.phase == LCS_CONFIG_RECONCILE_BLOCKED);
-    assert(runtime.application.applied.revision == 1 && !lcs_config_coordinator_can_vote(&coordinator));
+    assert(!runtime.application.applied.revision && !lcs_config_coordinator_can_vote(&coordinator));
     fail_admit = false;
     assert(!lcs_config_reconcile_retry(&reconcile));
+    until(LCS_CONFIG_RECONCILE_FINISH);
+    assert(admitted == 1 && lcs_config_reconcile_admission_receipt(&reconcile, &receipt) < 0);
     until(LCS_CONFIG_RECONCILE_DONE);
-    assert(admitted == 1 && lcs_config_coordinator_can_vote(&coordinator));
+    assert(runtime.application.applied.revision == 1 && lcs_config_coordinator_can_vote(&coordinator));
     assert(!lcs_config_reconcile_admission_receipt(&reconcile, &receipt));
     assert(receipt.attempt == reconcile.attempt && !strcmp(receipt.digest, first.digest));
     assert(count == 5);
@@ -312,15 +313,16 @@ static void test_pending_target_and_newer_checkpoint(void)
     while (!coordinator.completed_votes)
         assert(tick() >= 0);
     assert(runtime.agreement.committed.revision == 2 && reconcile.value.revision == 1);
-    until(LCS_CONFIG_RECONCILE_ADMIT);
-    assert(runtime.application.applied.revision == 1 && !admitted);
-    assert(!tick());
-    assert(reconcile.phase == LCS_CONFIG_RECONCILE_BEGIN && coordinator.application_owner == &reconcile);
+    until(LCS_CONFIG_RECONCILE_DONE); /* Running resources profit from it, although it is not the latest. */
+    assert(runtime.application.applied.revision == 1 && admitted == 1 && !coordinator.application_owner);
+    lcs_config_request_admission_t receipt;
+    assert(lcs_config_reconcile_admission_receipt(&reconcile, &receipt) < 0);
+    assert(!lcs_config_reconcile_start(&reconcile));
     until(LCS_CONFIG_RECONCILE_DRAIN);
     assert(reconcile.value.revision == 2 && reconcile.attempt == 2 && reconcile.plan.cleanup == 1);
     until(LCS_CONFIG_RECONCILE_DONE);
     assert(installed == 2 && admitted == 2 && runtime.application.applied.revision == 2);
-    assert(count == 9 && lcs_config_coordinator_can_vote(&coordinator));
+    assert(count == 10 && lcs_config_coordinator_can_vote(&coordinator));
     lcs_config_value_clear(&first); lcs_config_value_clear(&second); cleanup();
 }
 
@@ -336,13 +338,15 @@ static void test_checkpoint_during_admission(void)
         .voters = 3, .value = &second };
     strcpy(checkpoint.parent_digest, first.digest);
     assert(!lcs_config_coordinator_start_checkpoint(&coordinator, &checkpoint, error, sizeof(error)));
-    unsigned previous = count;
-    assert(!lcs_config_reconcile_process(&reconcile));
-    assert(reconcile.phase == LCS_CONFIG_RECONCILE_ADMIT && count == previous && !admitted);
-    until(LCS_CONFIG_RECONCILE_BEGIN);
-    wait_admit = false;
+    while (!coordinator.completed_votes) assert(!tick());
+    for (unsigned i = 0; i < 30; i++) assert(!tick());
+    assert(reconcile.phase == LCS_CONFIG_RECONCILE_ADMIT && !admitted);
+    outrun = true; until(LCS_CONFIG_RECONCILE_FINISH);
+    outrun = wait_admit = false;
+    assert(!admitted); until(LCS_CONFIG_RECONCILE_BEGIN);
+    assert(runtime.application.applied.revision == 1 && coordinator.application_owner == &reconcile);
     until(LCS_CONFIG_RECONCILE_DONE);
-    assert(admitted == 2 && installed == 2 && lcs_config_coordinator_can_vote(&coordinator));
+    assert(admitted == 2 && installed == 2 && runtime.application.applied.revision == 2 && lcs_config_coordinator_can_vote(&coordinator));
     lcs_config_value_clear(&first); lcs_config_value_clear(&second); cleanup();
 }
 
@@ -384,13 +388,13 @@ static void test_uncertain_writes_and_shutdown(void)
     forbid_io = true;
     assert(!lcs_config_reconcile_start(&reconcile));
     until(LCS_CONFIG_RECONCILE_FINISH);
-    assert(!installed && !admitted);
+    assert(installed == 1 && admitted == 1);
     fail_sync = 2;
     assert(!tick()); fail_sync = 0;
     for (unsigned i = 0; i < 5000 && reconcile.phase != LCS_CONFIG_RECONCILE_RECOVERY; i++)
         tick();
     assert(reconcile.phase == LCS_CONFIG_RECONCILE_RECOVERY && coordinator.failed);
-    assert(runtime.application.applied.revision == 0 && runtime.application.pending.revision == 1 && !installed && !admitted);
+    assert(runtime.application.applied.revision == 0 && runtime.application.pending.revision == 1 && count == 5);
     assert(lcs_config_reconcile_retry(&reconcile) < 0);
     lcs_config_value_clear(&first); cleanup();
 
@@ -440,21 +444,21 @@ static void test_generation_installation_and_admission(void)
     assert(!peer_install_resource_generation(-1, &first));
     assert(generation_cancellations == 3 && g_state.resource_generation_enabled && !g_state.resource_generation_admitted);
     assert(!g_state.voting_ready && !g_state.votes_seen && g_state.cfg.resource_schema_version == LCS_RESOURCE_SCHEMA_VERSION);
-    assert(peer_admit_resource_generation() < 0); /* Marker is not durable. */
+    assert(peer_admit_resource_generation() < 0); /* The table is still the old one. */
     assert(!peer_install_resource_generation(-1, &first) && generation_cancellations == 3);
     uint64_t revision;
     assert(!lcs_resource_config_decode(first.document, first.length, runtime.base, &g_state.cfg, &revision, error, sizeof(error)));
-    assert(!lcs_config_application_finish(&runtime.application, first.digest, error, sizeof(error)));
-    g_state.config_runtime = runtime;
-    g_state.config_coordinator.phase = LCS_CONFIG_COORD_VOTING;
-    assert(peer_admit_resource_generation() < 0); /* A checkpoint is still in flight. */
-    g_state.config_coordinator.phase = LCS_CONFIG_COORD_READY;
+    g_state.config_coordinator.phase = LCS_CONFIG_COORD_VOTING; /* Storage may be busy. */
     strcpy(g_state.cfg.resources[0].address, "192.0.2.2/32");
     assert(peer_admit_resource_generation() < 0); /* Runtime table must match full snapshot. */
     assert(!lcs_resource_config_decode(first.document, first.length, runtime.base, &g_state.cfg, &revision, error, sizeof(error)));
     assert(!peer_admit_resource_generation() && g_state.resource_generation_admitted && !g_state.voting_ready);
     g_state.peers[1].state_sync_pending = false;
     assert(!peer_admit_resource_generation() && !g_state.peers[1].state_sync_pending);
+    g_state.config_coordinator.phase = LCS_CONFIG_COORD_READY;
+    assert(!lcs_config_application_finish(&runtime.application, first.digest, error, sizeof(error)));
+    g_state.config_runtime = runtime;
+    assert(!peer_admit_resource_generation());
     lcs_config_value_t second = successor(&first, true); learn(&second);
     assert(!lcs_config_application_begin(&runtime.application, &runtime.agreement, error, sizeof(error)));
     g_state.config_runtime = runtime;
@@ -502,7 +506,7 @@ static void live_synchronized(void)
 
 static void observe_live_completion(void *context)
 {
-    assert(!coordinator.application_owner && reconcile.phase == LCS_CONFIG_RECONCILE_DONE);
+    assert(coordinator.application_owner == &reconcile && reconcile.phase == LCS_CONFIG_RECONCILE_ADMIT);
     assert(g_state.config_application_fenced && g_state.config_application_drain_mask == UINT32_MAX);
     lcs_config_live_ops()->complete_admission(context);
 }
@@ -570,9 +574,6 @@ static void test_live_drain_and_incarnation_remap(void)
     assert(tick() < 0 && reconcile.phase == LCS_CONFIG_RECONCILE_BLOCKED && !live.installed);
     invalid_owner_result = false; owners_ready = true;
     assert(!lcs_config_reconcile_retry(&reconcile));
-    until(LCS_CONFIG_RECONCILE_FINISH);
-    /* However long this write takes, unaffected resources stay in operation. */
-    assert(!live.installed && !generation_cancellations && !g_state.config_application_remapping && !resource_config_is_fenced(2));
     until(LCS_CONFIG_RECONCILE_ADMIT);
     assert(live.installed && generation_cancellations == 3 && g_state.cfg.resource_count == 4);
     assert(!memcmp(&kept, &g_state.resources[3], sizeof(kept)) && !memcmp(&grant, &g_state.lease_grants[3], sizeof(grant)));
@@ -608,6 +609,8 @@ static void test_live_drain_and_incarnation_remap(void)
     }
     live_synchronized(); g_state.voting_not_before_ms = lcs_now_ms() + 1000;
     assert(!tick()); g_state.voting_not_before_ms = 0;
+    until(LCS_CONFIG_RECONCILE_FINISH); /* However long this write takes, every resource is in operation. */
+    assert(runtime.application.pending.document && !g_state.config_application_fenced && !resource_config_is_fenced(3));
     until(LCS_CONFIG_RECONCILE_DONE);
     assert(!g_state.config_application_fenced && !g_state.config_application_drain_mask);
     live_mode = false; memset(&g_state, 0, sizeof(g_state));
@@ -681,6 +684,15 @@ static void test_stop_claims(void)
     assert(!CHECK(2, 3, 99999));
     claim.cleared = 3; lcs_config_stops_observe(&s, 0, &claim); assert(CHECK(2, 3, 1) == 1 && !verified);
     claim.cleared_verified = 1; lcs_config_stops_observe(&s, 0, &claim); assert(CHECK(2, 3, 1) == 1 && verified);
+    /* A full member waits for a connected quorum-only host whose vote decides. */
+    cfg.nodes[3].name[0] = 0; cfg.nodes[3].role = 0;
+    memset(&s, 0, sizeof(s)); lcs_config_stops_process(&s, &cfg, 4, 1000); lcs_config_stops_claim(&s, 5);
+    assert(!CHECK(0, 5, 99999) && !*error);
+    claim = (lcs_config_claims_t){.stopped = 5}; lcs_config_stops_observe(&s, 2, &claim); assert(CHECK(0, 5, 99999) == 1);
+    memset(&s, 0, sizeof(s)); lcs_config_stops_process(&s, &cfg, 6, 1000); lcs_config_stops_claim(&s, 5);
+    lcs_config_stops_observe(&s, 1, &claim); assert(CHECK(0, 5, 1000) == 1); /* Two full members are a majority. */
+    memset(&s, 0, sizeof(s)); lcs_config_stops_process(&s, &cfg, 0, 1000); lcs_config_stops_claim(&s, 5);
+    assert(CHECK(0, 5, 99999) == 1); /* Nothing to lose. */
 #undef CHECK
     memset(&s, 0, sizeof(s)); s.failed = true;
     assert(lcs_config_stops_claims(&s).failed); lcs_config_stops_claim(&s, 2); assert(!lcs_config_stops_claims(&s).failed);
@@ -726,13 +738,19 @@ static void test_live_admission_cancellation(unsigned fault)
     assert(!tick() && live.synchronizing && g_state.resource_generation_admitted);
     live_synchronized();
     lcs_config_value_t second = {0};
-    if (!fault)
+    if (!fault || fault == 4)
     {
         second = successor(&first, true);
         lcs_config_agreement_job_t checkpoint = {.action = LCS_CONFIG_CHECKPOINT, .ballot = 64, .voters = 3, .value = &second};
         strcpy(checkpoint.parent_digest, first.digest);
         assert(!lcs_config_coordinator_start_checkpoint(&coordinator, &checkpoint, error, sizeof(error)));
-        until(LCS_CONFIG_RECONCILE_BEGIN);
+        g_state.peers[1].voting_ready = false; /* Not ready yet, but still able to give a majority. */
+        while (!coordinator.completed_votes) assert(!tick());
+        for (unsigned i = 0; i < 30; i++) assert(!tick());
+        assert(reconcile.phase == LCS_CONFIG_RECONCILE_ADMIT && live.synchronizing);
+        if (fault == 4) live.installed_ms = lcs_now_ms() - g_state.cfg.lease_ms;
+        else g_state.peers[1].resource_generation.revision = 2;
+        until(LCS_CONFIG_RECONCILE_FINISH);
     }
     else if (fault == 1) lcs_config_reconcile_stop(&reconcile);
     else if (fault == 2)
@@ -748,7 +766,7 @@ static void test_live_admission_cancellation(unsigned fault)
     assert(!live.synchronizing && !g_state.resource_generation_admitted && !g_state.voting_ready && !g_state.votes_seen);
     assert(g_state.config_application_fenced && g_state.config_application_remapping &&
         g_state.config_application_drain_mask == UINT32_MAX && !g_state.peers[1].initial_sync_complete);
-    if (!fault || fault == 3)
+    if (!fault || fault > 2)
     {
         if (fault == 3)
         { g_state.resource_generation.digest[0] ^= 1; assert(!lcs_config_reconcile_retry(&reconcile)); }
@@ -756,7 +774,7 @@ static void test_live_admission_cancellation(unsigned fault)
         assert(!tick() && live.synchronizing && !g_state.voting_ready);
         live_synchronized(); until(LCS_CONFIG_RECONCILE_DONE);
         assert(!live.synchronizing && !g_state.config_application_fenced && !coordinator.application_owner);
-        assert(runtime.application.applied.revision == (fault ? 1 : 2));
+        assert(runtime.application.applied.revision == (fault == 3 ? 1 : 2));
     }
     live_mode = false; memset(&g_state, 0, sizeof(g_state));
     lcs_config_value_clear(&first); lcs_config_value_clear(&second); cleanup();
@@ -928,7 +946,7 @@ int main(void)
     test_unverified_grant_hold();
     for (unsigned mode = 0; mode < 4; mode++) test_live_stop_claims(mode);
     test_live_quorum_only_follows();
-    for (unsigned fault = 0; fault < 4; fault++) test_live_admission_cancellation(fault);
+    for (unsigned fault = 0; fault < 5; fault++) test_live_admission_cancellation(fault);
     puts("durable configuration reconciliation ordering and safety barriers unit tests passed");
     return 0;
 }

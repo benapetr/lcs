@@ -17,14 +17,18 @@ typedef enum
     LCS_CONFIG_STARTUP_STOPPED,
 } lcs_config_startup_phase_t;
 
+/* The pending target, whose resources may already have run here, and the
+ * recorded predecessors of the applied definitions. */
+#define LCS_CONFIG_STARTUP_OTHERS (LCS_CONFIG_APPLICATION_HISTORY + 1)
+
 typedef struct
 {
     const lcs_config_runtime_t *runtime;
     lcs_config_t *config; /* Owned current applied definitions, never INI/pending. */
-    lcs_config_t *history_configs;
-    lcs_config_value_t applied, pending, history[LCS_CONFIG_APPLICATION_HISTORY];
+    lcs_config_t *other_configs;
+    lcs_config_value_t applied, others[LCS_CONFIG_STARTUP_OTHERS]; /* Without gaps. */
     uint64_t instance, deadline_ms;
-    uint32_t completed, history_completed[LCS_CONFIG_APPLICATION_HISTORY];
+    uint32_t completed, other_completed[LCS_CONFIG_STARTUP_OTHERS];
     size_t index, snapshot;
     int backend_result, pre_result;
     pid_t pid;
@@ -40,8 +44,8 @@ typedef struct
  * journal/catalog writes, generation admission or automatic daemon wiring here. */
 int lcs_config_startup_begin(lcs_config_startup_t *startup, const lcs_config_runtime_t *runtime,
                                uint64_t instance, char *err, size_t err_len);
-/* Nonblocking cleanup of ALL applied and saved predecessor backends, newest
- * snapshot first and dependents first within each snapshot. Uses old pre/post-
+/* Nonblocking cleanup of ALL applied, pending and saved predecessor backends,
+ * dependents first within each snapshot. Uses old pre/post-
  * stop hooks and existing VIP/systemd workers. Pre-stop failure still
  * attempts backend removal, but blocks final success. Failed cleanup requires
  * explicit retry; cancellation/changed catalog cannot count as success. */

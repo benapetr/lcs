@@ -81,6 +81,7 @@ static lcs_config_value_t successor(unsigned action)
         strcpy(configs[1].resources[1].address, "192.0.2.20/32");
     }
     if (action == 2) configs[1].resource_count = 0;
+    if (action == 3) strcpy(configs[1].resources[1].address, "192.0.2.30/32");
     assert(!lcs_resource_config_assign_identities(&configs[0], revision, &configs[1], &configs[2], error, sizeof(error)));
     char *document; size_t length;
     assert(!lcs_resource_config_encode(&configs[2], revision + 1, &document, &length, error, sizeof(error)));
@@ -94,6 +95,7 @@ static lcs_config_value_t successor(unsigned action)
 }
 
 static bool setup_activation;
+static unsigned pending_change = 2;
 static void setup(bool pending, bool quorum_only)
 {
     forbid_io = false;
@@ -155,12 +157,12 @@ static void setup(bool pending, bool quorum_only)
     }
     if (pending)
     {
-        lcs_config_value_t value = successor(2);
+        lcs_config_value_t value = successor(pending_change);
         assert(!lcs_config_application_begin(&runtime.application, &runtime.agreement, error, sizeof(error)));
         lcs_config_value_clear(&value);
     }
     /* Ordinary restart with conflicting INI resources must keep the frozen
-     * journal/catalog; neither INI nor the newer pending definition is cleanup. */
+     * journal/catalog. INI resources are never cleaned up. */
 restart:
     cfg->resource_count = 1; strcpy(cfg->resources[0].systemd_unit, "wrong-ini.service");
     strcpy(cfg->resources[0].pre_stop, "/must-not-run"); strcpy(cfg->resources[0].post_stop, "/must-not-run");
@@ -242,6 +244,29 @@ static void test_applied_and_history_cleanup(void)
         }
     }
     assert(!fgets(line, sizeof(line), events)); fclose(events);
+    cleanup(&startup);
+}
+
+/* The pending definitions may already have run here: a switch is recorded after
+ * it was made. Their hooks may be unusable, their backends must stop. */
+static void test_pending_cleanup(void)
+{
+    lcs_config_startup_t startup = {0};
+    setup_activation = true; setup(true, false);
+    assert(!lcs_config_startup_begin(&startup, &runtime, 900, error, sizeof(error)));
+    assert(startup.other_completed[0] == 3); cleanup(&startup); /* The same resources need it only once. */
+    setup_activation = false; pending_change = 3; setup(true, false); pending_change = 2;
+    assert(runtime.application.applied.revision == 2 && runtime.application.pending.revision == 3);
+    assert(!lcs_config_startup_begin(&startup, &runtime, 900, error, sizeof(error)));
+    for (unsigned i = 0; i < 5000 && startup.snapshot != 1; i++)
+    { assert(lcs_config_startup_process(&startup, lcs_now_ms()) >= 0); usleep(1000); }
+    assert(startup.snapshot == 1 && startup.completed == 3 && startup.other_completed[0] == 1);
+    setenv("LCS_STARTUP_FAIL_EVENT", "post-stop", 1); setenv("LCS_VIP_FAIL_DEL", "1", 1);
+    finish(&startup, LCS_CONFIG_STARTUP_BLOCKED);
+    assert(!lcs_config_startup_verified(&startup, &runtime, 900));
+    unsetenv("LCS_VIP_FAIL_DEL"); assert(!lcs_config_startup_retry(&startup));
+    finish(&startup, LCS_CONFIG_STARTUP_DONE);
+    assert(startup.other_completed[0] == 3 && lcs_config_startup_verified(&startup, &runtime, 900));
     cleanup(&startup);
 }
 
@@ -403,7 +428,7 @@ static void test_completed_history_cleanup_and_legacy(void)
         if (startup.snapshot == 1 && startup.phase == LCS_CONFIG_STARTUP_BACKEND && startup.pid <= 0) break;
         assert(i < 4999); usleep(1000);
     }
-    assert(startup.completed == 3 && startup.history_completed[0] == 0);
+    assert(startup.completed == 3 && startup.other_completed[0] == 0);
     setenv("LCS_VIP_FAIL_DEL", "1", 1); finish(&startup, LCS_CONFIG_STARTUP_BLOCKED);
     assert(!lcs_config_startup_verified(&startup, &runtime, 900));
     unsetenv("LCS_VIP_FAIL_DEL"); assert(!lcs_config_startup_retry(&startup)); finish(&startup, LCS_CONFIG_STARTUP_DONE);
@@ -421,7 +446,7 @@ static void test_completed_history_cleanup_and_legacy(void)
     assert(!lcs_config_startup_begin(&startup, &runtime, 900, error, sizeof(error)));
     assert(!startup.config->resource_count && startup.phase != LCS_CONFIG_STARTUP_DONE);
     finish(&startup, LCS_CONFIG_STARTUP_DONE);
-    assert(startup.history_completed[0] == 3 && startup.history_completed[1] == 3);
+    assert(startup.other_completed[0] == 3 && startup.other_completed[1] == 3);
     cleanup(&startup);
 
     /* The record format without history remains readable. */
@@ -1148,7 +1173,7 @@ int main(void)
 {
     parent = getpid();
     test_applied_and_history_cleanup(); test_failures_and_retry(); test_timeout_cancellation_and_binding();
-    test_quorum_only_and_completed_history(); test_workers_die_with_parent();
+    test_pending_cleanup(); test_quorum_only_and_completed_history(); test_workers_die_with_parent();
     test_completed_history_cleanup_and_legacy();
     test_recovery_manager_skew_and_repairs(); test_quorum_recovery_manager_and_cancellation();
     test_recovery_manager_storage_failure_and_worker_stop(); test_recovery_manager_absent_peer();

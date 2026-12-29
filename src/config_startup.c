@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "config_startup.h"
+#include "config_candidate.h"
 #include "vip.h"
 #include "systemd_service.h"
 #include "worker.h"
@@ -20,34 +21,41 @@ static uint32_t all_resources(size_t count)
 
 static const lcs_config_t *cleanup_config(const lcs_config_startup_t *startup)
 {
-    return startup->snapshot ? &startup->history_configs[startup->snapshot - 1] : startup->config;
+    return startup->snapshot ? &startup->other_configs[startup->snapshot - 1] : startup->config;
 }
 
 static uint32_t *cleanup_completed(lcs_config_startup_t *startup)
 {
-    return startup->snapshot ? &startup->history_completed[startup->snapshot - 1] : &startup->completed;
+    return startup->snapshot ? &startup->other_completed[startup->snapshot - 1] : &startup->completed;
+}
+
+/* The value which belongs at this place of startup->others, or NULL. */
+static const lcs_config_value_t *other_value(const lcs_config_application_t *application, size_t place)
+{
+    if (application->pending.document && !place--) return &application->pending;
+    return place < LCS_CONFIG_APPLICATION_HISTORY && application->history[place].document ? &application->history[place] : NULL;
 }
 
 static void clear_snapshots(lcs_config_startup_t *startup)
 {
-    free(startup->config); free(startup->history_configs);
-    lcs_config_value_clear(&startup->applied); lcs_config_value_clear(&startup->pending);
-    for (size_t i = 0; i < LCS_CONFIG_APPLICATION_HISTORY; i++) lcs_config_value_clear(&startup->history[i]);
+    free(startup->config); free(startup->other_configs);
+    lcs_config_value_clear(&startup->applied);
+    for (size_t i = 0; i < LCS_CONFIG_STARTUP_OTHERS; i++) lcs_config_value_clear(&startup->others[i]);
 }
 
 static bool bound(const lcs_config_startup_t *startup)
 {
     const lcs_config_runtime_t *runtime = startup->runtime;
     if (!runtime) return false;
-    for (size_t i = 0; i < LCS_CONFIG_APPLICATION_HISTORY; i++)
-        if ((startup->history[i].document || runtime->application.history[i].document) &&
-            !lcs_config_value_equal(&startup->history[i], &runtime->application.history[i]))
+    for (size_t i = 0; i < LCS_CONFIG_STARTUP_OTHERS; i++)
+    {
+        const lcs_config_value_t *value = other_value(&runtime->application, i);
+        if (value ? !lcs_config_value_equal(&startup->others[i], value) : startup->others[i].document != NULL)
             return false;
+    }
     return runtime->requires_recovery && runtime->base &&
         lcs_config_barrier_valid(&runtime->barrier, &runtime->activation, &runtime->agreement, &runtime->application) &&
-        lcs_config_value_equal(&startup->applied, &runtime->application.applied) &&
-        ((!startup->pending.document && !runtime->application.pending.document) ||
-            lcs_config_value_equal(&startup->pending, &runtime->application.pending));
+        lcs_config_value_equal(&startup->applied, &runtime->application.applied);
 }
 
 static int fail(lcs_config_startup_t *startup, const char *message)
@@ -69,24 +77,33 @@ int lcs_config_startup_begin(lcs_config_startup_t *startup, const lcs_config_run
     next.config = malloc(sizeof(*next.config));
     uint64_t revision;
     if (!next.config || lcs_config_value_copy(&next.applied, &runtime->application.applied) ||
-        lcs_config_value_copy(&next.pending, &runtime->application.pending) ||
         lcs_resource_config_decode(next.applied.document, next.applied.length, runtime->base,
             next.config, &revision, err, err_len) || revision != next.applied.revision)
     {
         clear_snapshots(&next);
         goto invalid;
     }
-    if (runtime->application.history[0].document)
+    const lcs_config_value_t *value;
+    if (other_value(&runtime->application, 0))
     {
-        next.history_configs = calloc(LCS_CONFIG_APPLICATION_HISTORY, sizeof(*next.history_configs));
-        if (!next.history_configs) { clear_snapshots(&next); goto invalid; }
+        next.other_configs = calloc(LCS_CONFIG_STARTUP_OTHERS, sizeof(*next.other_configs));
+        if (!next.other_configs) { clear_snapshots(&next); goto invalid; }
     }
-    for (size_t i = 0; i < LCS_CONFIG_APPLICATION_HISTORY; i++)
-        if (runtime->application.history[i].document &&
-            (lcs_config_value_copy(&next.history[i], &runtime->application.history[i]) ||
-             lcs_resource_config_decode(next.history[i].document, next.history[i].length, runtime->base,
-                &next.history_configs[i], &revision, err, err_len) || revision != next.history[i].revision))
+    for (size_t i = 0; (value = other_value(&runtime->application, i)); i++)
+        if (lcs_config_value_copy(&next.others[i], value) ||
+            lcs_resource_config_decode(value->document, value->length, runtime->base,
+                &next.other_configs[i], &revision, err, err_len) || revision != value->revision)
         { clear_snapshots(&next); goto invalid; }
+    /* A resource which the pending change keeps is cleaned up with the applied ones. */
+    if (runtime->application.pending.document)
+        for (size_t i = 0; i < next.other_configs[0].resource_count; i++)
+        {
+            const lcs_resource_config_t *resource = &next.other_configs[0].resources[i];
+            int same = lcs_config_resource_index(next.config, resource->name);
+            if (same >= 0 && next.config->resources[same].birth_revision == resource->birth_revision &&
+                lcs_config_backend_equal(&next.config->resources[same], resource))
+                next.other_completed[0] |= UINT32_C(1) << i;
+        }
     int self = lcs_config_self_index(next.config);
     if (self < 0)
     {
@@ -94,7 +111,10 @@ int lcs_config_startup_begin(lcs_config_startup_t *startup, const lcs_config_run
         goto invalid;
     }
     next.quorum_only = next.config->nodes[self].role != LCS_NODE_FULL;
-    if (next.quorum_only || (!next.config->resource_count && !next.history[0].document))
+    if (runtime->application.pending.document && (self = lcs_config_self_index(&next.other_configs[0])) >= 0 &&
+        next.other_configs[0].nodes[self].role == LCS_NODE_FULL)
+        next.quorum_only = false; /* It became a full member with the pending change. */
+    if (next.quorum_only || (!next.config->resource_count && !next.others[0].document))
         next.phase = LCS_CONFIG_STARTUP_DONE;
     *startup = next;
     return 0;
@@ -104,13 +124,13 @@ invalid:
     return -1;
 }
 
-/* The hooks of an earlier definition may be gone, together with the resource.
- * The backend is confirmed stopped, and nothing could repair the hook. */
+/* The hooks of another definition may be gone, together with the resource, or not
+ * be there yet. The backend is confirmed stopped, which is what matters here. */
 static bool ignore_old_hook(const lcs_config_startup_t *startup, const char *event)
 {
     if (!startup->snapshot) return false;
     const lcs_resource_config_t *resource = &cleanup_config(startup)->resources[startup->index];
-    lcs_log_warn("%s hook of the earlier definition of resource %s failed; the resource is stopped, continuing", event, resource->name);
+    lcs_log_warn("%s hook of another definition of resource %s failed; the resource is stopped, continuing", event, resource->name);
     return true;
 }
 
@@ -127,7 +147,7 @@ static int start_hook(lcs_config_startup_t *startup, const char *path, const cha
         (void)setpgid(0, 0);
         (void)close_range(3, ~0u, 0);
         char revision[32], timeout[32];
-        snprintf(revision, sizeof(revision), "%llu", (unsigned long long)(startup->snapshot ? startup->history[startup->snapshot - 1].revision : startup->applied.revision));
+        snprintf(revision, sizeof(revision), "%llu", (unsigned long long)(startup->snapshot ? startup->others[startup->snapshot - 1].revision : startup->applied.revision));
         snprintf(timeout, sizeof(timeout), "%u", cfg->hook_timeout_ms);
         setenv("LCS_CLUSTER", cfg->cluster_name, 1);
         setenv("LCS_NODE", cfg->self_name, 1);
@@ -240,7 +260,7 @@ int lcs_config_startup_process(lcs_config_startup_t *startup, uint64_t now_ms)
     {
         if (completed == all_resources(cfg->resource_count))
         {
-            if (startup->snapshot < LCS_CONFIG_APPLICATION_HISTORY && startup->history[startup->snapshot].document)
+            if (startup->snapshot < LCS_CONFIG_STARTUP_OTHERS && startup->others[startup->snapshot].document)
             { startup->snapshot++; return 0; }
             startup->phase = LCS_CONFIG_STARTUP_DONE; return 1;
         }
@@ -319,8 +339,8 @@ bool lcs_config_startup_verified(const lcs_config_startup_t *startup,
         return false;
     if (startup->quorum_only) return true;
     if (startup->completed != all_resources(startup->config->resource_count)) return false;
-    for (size_t i = 0; i < LCS_CONFIG_APPLICATION_HISTORY; i++)
-        if (startup->history[i].document && startup->history_completed[i] != all_resources(startup->history_configs[i].resource_count))
+    for (size_t i = 0; i < LCS_CONFIG_STARTUP_OTHERS; i++)
+        if (startup->others[i].document && startup->other_completed[i] != all_resources(startup->other_configs[i].resource_count))
             return false;
     return true;
 }

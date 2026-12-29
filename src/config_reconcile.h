@@ -11,9 +11,9 @@ typedef enum
     LCS_CONFIG_RECONCILE_QUIESCE,
     LCS_CONFIG_RECONCILE_DRAIN,
     LCS_CONFIG_RECONCILE_OWNERS,
-    LCS_CONFIG_RECONCILE_FINISH,  /* Recorded before it happens: storage must not */
-    LCS_CONFIG_RECONCILE_INSTALL, /* keep a member between two generations. */
-    LCS_CONFIG_RECONCILE_ADMIT,
+    LCS_CONFIG_RECONCILE_INSTALL, /* No storage between here and the end of ADMIT: */
+    LCS_CONFIG_RECONCILE_ADMIT,   /* running resources wait for the switch. */
+    LCS_CONFIG_RECONCILE_FINISH,  /* Record it. Until then a restart repeats the switch. */
     LCS_CONFIG_RECONCILE_DONE,
     LCS_CONFIG_RECONCILE_BLOCKED,
     LCS_CONFIG_RECONCILE_RECOVERY,
@@ -39,8 +39,10 @@ typedef int (*lcs_config_reconcile_step_t)(void *context, const lcs_config_recon
  * failures. owners requires confirmed old-owner stop or valid lease expiry;
  * known/suspected failed stops require confirmed cleanup/fencing, never timeout.
  * install closes old indexed sessions/operations and remaps matching incarnations
- * while keeping new activity fenced. admit releases activity only after durable
- * applied state and generation/restart/lease admission. A completed step must
+ * while keeping new activity fenced. admit releases activity only after
+ * generation/restart/lease admission; the target is durable as pending since
+ * before quiesce. admit alone may also return 2: no majority can admit this
+ * target any more, so a newer one, if known, comes next. A completed step must
  * keep its guarantees until admission or shutdown; no timeouts imply success.
  * Callbacks must not reenter/mutate agreement, catalog, coordinator or reconciler.
  * Quorum-only members skip quiesce/drain. Their owners step, if any, waits until
@@ -82,7 +84,7 @@ int lcs_config_reconcile_start(lcs_config_reconcile_t *reconcile);
  * overwrite an existing pending target: finish it, then stage the latest value. */
 int lcs_config_reconcile_process(lcs_config_reconcile_t *reconcile);
 /* Exact same-process receipt after this attempt actually completed admission.
- * Already-current catalog shortcuts, FINISH, blocked/replaced/stopped attempts
+ * Already-current catalog shortcuts, blocked/replaced/stopped attempts
  * never issue receipts. Caller must persist it through the coordinator writer. */
 int lcs_config_reconcile_admission_receipt(const lcs_config_reconcile_t *reconcile,
                                             lcs_config_request_admission_t *receipt);

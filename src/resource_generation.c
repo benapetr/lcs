@@ -81,17 +81,17 @@ int peer_install_resource_generation(int epoll_fd, const lcs_config_value_t *val
 int peer_admit_resource_generation(void)
 {
     const lcs_config_runtime_t *runtime = &g_state.config_runtime;
-    lcs_resource_generation_t applied = { .revision = runtime->application.applied.revision };
-    memcpy(applied.membership, runtime->agreement.membership, sizeof(applied.membership));
-    memcpy(applied.digest, runtime->application.applied.digest, sizeof(applied.digest));
+    /* A running member switches first and records it afterwards. */
+    const lcs_config_value_t *installed = runtime->application.pending.document ?
+        &runtime->application.pending : &runtime->application.applied;
+    lcs_resource_generation_t generation = { .revision = installed->revision };
+    memcpy(generation.membership, runtime->agreement.membership, sizeof(generation.membership));
+    memcpy(generation.digest, installed->digest, sizeof(generation.digest));
     if (!g_state.resource_generation_enabled || !g_state.config_coordinator.initialized ||
         g_state.config_coordinator.closing || g_state.config_coordinator.failed ||
-        g_state.config_coordinator.phase != LCS_CONFIG_COORD_READY || g_state.config_coordinator.storage.pid > 0 ||
-        runtime->application.pending.document ||
         !lcs_config_barrier_valid(&runtime->barrier, &runtime->activation, &runtime->agreement, &runtime->application) ||
-        !lcs_resource_generation_equal(&applied, &g_state.resource_generation) ||
-        !lcs_config_value_equal(&runtime->application.applied, &runtime->agreement.committed) ||
-        !installed_definitions_match(&runtime->application.applied))
+        !lcs_resource_generation_equal(&generation, &g_state.resource_generation) ||
+        !installed_definitions_match(installed))
         return -1;
     if (g_state.resource_generation_admitted)
         return 0;

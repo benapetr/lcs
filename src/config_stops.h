@@ -37,7 +37,8 @@ bool lcs_config_claims_valid(const lcs_config_claims_t *claims);
 bool lcs_config_claims_equal(const lcs_config_claims_t *a, const lcs_config_claims_t *b);
 lcs_config_claims_t lcs_config_stops_claims(const lcs_config_stops_t *stops);
 
-/* Only after complete local drain/cleanup, with reactivation fenced. */
+/* Only after complete local drain/cleanup, with reactivation fenced. From then on
+ * the switch depends on the other members only, not on local storage. */
 void lcs_config_stops_claim(lcs_config_stops_t *stops, uint64_t revision);
 /* This member may install revision now. A quorum-only member follows it. */
 void lcs_config_stops_clear(lcs_config_stops_t *stops, uint64_t revision, bool verified);
@@ -52,7 +53,8 @@ void lcs_config_stops_process(lcs_config_stops_t *stops, const lcs_config_t *cfg
  * otherwise empty; keep asking, since the repair needs no action here.
  * target, when known, is the configuration being installed. A connected host
  * which becomes a member with it must have stored it first: leases depend on its
- * vote from then on. */
+ * vote from then on. The same holds for a quorum-only host without which there
+ * would be no majority. */
 bool lcs_config_stops_check(const lcs_config_stops_t *stops, const lcs_config_t *cfg, const lcs_config_t *target, size_t self,
                            uint64_t revision, uint64_t now_ms, bool *verified, char *err, size_t err_len);
 #endif

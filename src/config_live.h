@@ -14,6 +14,7 @@ typedef struct
     char digest[LCS_CONFIG_DIGEST_SIZE];
     bool bound, installed, synchronizing;
     uint64_t old_revision; /* Applied when this attempt began. */
+    uint64_t installed_ms;
     lcs_config_stops_t *stops; /* Production old-owner evidence; see config_stops.h. */
     bool verified;
 } lcs_config_live_t;

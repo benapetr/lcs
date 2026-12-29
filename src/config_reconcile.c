@@ -89,7 +89,7 @@ static int capture(lcs_config_reconcile_t *reconcile)
     reconcile->attempt++;
     reconcile->completion = 0;
     reconcile->phase = !reconcile->quorum_only ? LCS_CONFIG_RECONCILE_QUIESCE :
-        reconcile->ops.owners ? LCS_CONFIG_RECONCILE_OWNERS : LCS_CONFIG_RECONCILE_FINISH;
+        reconcile->ops.owners ? LCS_CONFIG_RECONCILE_OWNERS : LCS_CONFIG_RECONCILE_INSTALL;
     return 0;
 }
 
@@ -108,8 +108,15 @@ static int catalog_job(lcs_config_reconcile_t *reconcile, bool finish)
         if (coordinator->runtime->application.pending.document ||
             !lcs_config_value_equal(&reconcile->value, &coordinator->runtime->application.applied))
             return recovery(reconcile, "applied catalog differs from reconciled target; recovery required");
-        reconcile->phase = LCS_CONFIG_RECONCILE_INSTALL;
-        return 0;
+        if (!reconcile->admission_completed)
+        {
+            clear_target(reconcile);
+            reconcile->phase = LCS_CONFIG_RECONCILE_BEGIN;
+            return 0; /* Keep grants fenced until the latest learned snapshot is installed. */
+        }
+        coordinator->application_owner = NULL;
+        reconcile->phase = LCS_CONFIG_RECONCILE_DONE;
+        return 1;
     }
     if (coordinator->phase != LCS_CONFIG_COORD_READY || coordinator->storage.pid > 0)
         return 0;
@@ -144,21 +151,8 @@ int lcs_config_reconcile_process(lcs_config_reconcile_t *reconcile)
     if (reconcile->phase == LCS_CONFIG_RECONCILE_BEGIN || reconcile->phase == LCS_CONFIG_RECONCILE_FINISH)
         return catalog_job(reconcile, reconcile->phase == LCS_CONFIG_RECONCILE_FINISH);
     const lcs_config_application_t *application = &coordinator->runtime->application;
-    if (reconcile->phase == LCS_CONFIG_RECONCILE_ADMIT &&
-        (coordinator->phase != LCS_CONFIG_COORD_READY || coordinator->storage.pid > 0))
-        return 0;
-    if (reconcile->phase < LCS_CONFIG_RECONCILE_FINISH ? !lcs_config_value_equal(&application->pending, &reconcile->value) :
-        reconcile->phase == LCS_CONFIG_RECONCILE_INSTALL && (application->pending.document ||
-            !lcs_config_value_equal(&application->applied, &reconcile->value)))
+    if (!lcs_config_value_equal(&application->pending, &reconcile->value))
         return recovery(reconcile, "pending cleanup target changed during reconciliation; recovery required");
-    if (reconcile->phase == LCS_CONFIG_RECONCILE_ADMIT &&
-        !lcs_config_value_equal(&application->applied, &coordinator->runtime->agreement.committed))
-    {
-        if (reconcile->ops.cancel_admission) reconcile->ops.cancel_admission(reconcile->context);
-        clear_target(reconcile);
-        reconcile->phase = LCS_CONFIG_RECONCILE_BEGIN;
-        return 0; /* Keep grants fenced until the latest learned snapshot is installed. */
-    }
     lcs_config_reconcile_view_t view = { .old_config = &reconcile->configs[0], .target = &reconcile->configs[1],
         .plan = &reconcile->plan, .value = &reconcile->value, .attempt = reconcile->attempt };
     lcs_config_reconcile_step_t step = reconcile->phase == LCS_CONFIG_RECONCILE_QUIESCE ? reconcile->ops.quiesce :
@@ -176,19 +170,21 @@ int lcs_config_reconcile_process(lcs_config_reconcile_t *reconcile)
         reconcile->phase = LCS_CONFIG_RECONCILE_BLOCKED;
         return -1;
     }
+    if (reconcile->phase == LCS_CONFIG_RECONCILE_ADMIT && result == 2)
+    {
+        if (lcs_config_value_equal(&reconcile->value, &coordinator->runtime->agreement.committed))
+            return 0;
+        if (reconcile->ops.cancel_admission) reconcile->ops.cancel_admission(reconcile->context);
+        reconcile->phase = LCS_CONFIG_RECONCILE_FINISH;
+        return 0;
+    }
     if (!result)
         return 0;
     reconcile->error[0] = '\0';
     if (reconcile->phase == LCS_CONFIG_RECONCILE_ADMIT)
     {
-        if (coordinator->phase != LCS_CONFIG_COORD_READY || coordinator->storage.pid > 0 ||
-            !lcs_config_value_equal(&application->applied, &coordinator->runtime->agreement.committed))
-            return recovery(reconcile, "configuration changed during admission; keep resource activity fenced");
-        coordinator->application_owner = NULL;
-        reconcile->phase = LCS_CONFIG_RECONCILE_DONE;
         if (reconcile->ops.complete_admission) reconcile->ops.complete_admission(reconcile->context);
         reconcile->admission_completed = true;
-        return 1;
     }
     reconcile->phase++;
     return 0;

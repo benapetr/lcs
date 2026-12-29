@@ -1032,7 +1032,7 @@ static int handshake_tell_removed(int epoll_fd, int slot_idx, uint32_t seq, cons
     lcs_buf_writer_init(&w, payload, sizeof(payload));
     lcs_log_info("telling a removed host to leave: %s", message);
     if (lcs_buf_put_fixed_string(&w, g_state.cfg.cluster_uuid, LCS_UUID_SIZE) != 0 ||
-        lcs_buf_put_u64(&w, g_state.config_runtime.application.applied.revision) != 0 ||
+        lcs_buf_put_u64(&w, g_state.resource_generation.revision) != 0 ||
         peer_queue_raw_frame(hs->outbuf, LCS_PEER_INBUF_SIZE, &hs->out_off, &hs->out_len,
                              LCS_MSG_HOST_REMOVED, seq, payload, (uint32_t)w.len) != 0)
         return -1;
