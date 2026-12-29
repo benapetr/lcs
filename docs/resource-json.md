@@ -628,7 +628,7 @@ known retries return recorded facts immediately without another proposal:
 
 | Result | Exit | Meaning |
 | --- | --- | --- |
-| `unchanged` | 0 | Enabled policy already matches the admitted local catalog; no proposal, request reservation or new admission receipt. Reported revisions describe that existing catalog. |
+| `unchanged` | 0 | The command or import would not change the admitted definitions; no proposal, request reservation or new admission receipt. Reported revisions describe that existing catalog. |
 | `applied` | 0 | Exact decision and completed local configuration admission recorded. |
 | `rejected` | 1 | This submission was not admitted; inspect the reason. An ID conflict does not abort the original. |
 | `pending` | 2 | Exact commitment known; local admission incomplete. |
@@ -778,7 +778,8 @@ enabling later performs normal per-node activation checks. Runtime failure latch
 are never written into this JSON. See [runtime failures](manual.md#persistent-enable-policy-and-runtime-failures).
 
 
-A matching `resource enable/disable` response uses JSON outcome `unchanged`, or
+An edit, import, `resource enable/disable` or `cluster set` which would change nothing
+uses JSON outcome `unchanged`, or
 `result: done` in text. The existing admitted revision/digest is returned; the
 supplied/generated request ID is echoed but is not reserved or persisted.
 `config request-status` for that new ID therefore remains unknown. Known IDs
@@ -786,5 +787,5 @@ are checked first and preserve their original historical outcome and argument
 binding. Explicit revision/digest guards, full-member admission and quorum still
 apply. Use an expected-revision guard when a retry must be rejected after an
 intervening catalog change. The shortcut is unavailable while a newer committed
-catalog awaits local application. A matching policy can be observed while unrelated transaction
+catalog awaits local application. It works while unrelated transaction
 bookkeeping is busy, without starting another writer or proposer.

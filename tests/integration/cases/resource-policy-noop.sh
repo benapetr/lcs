@@ -68,6 +68,18 @@ done
 "$LCS" -s "$(node_socket node1)" --json --request-id enable-first resource enable vip1 >"$TEST_TMP/changed.json"
 all_admitted 3
 unchanged 3 resource enable vip1
+"$LCS" -s "$(node_socket node1)" --json --request-id group-first resource group add web vip1 >"$TEST_TMP/changed.json"
+all_admitted 4
+"$LCS" -s "$(node_socket node1)" config export >"$TEST_TMP/export.json"
+unchanged 4 resource group add web vip1
+unchanged 4 resource group update web mode=best-effort type=keep-together
+unchanged 4 resource update vip1 address=127.0.0.200/32 interface=lo
+unchanged 4 resource update vip1 home_node=
+unchanged 4 config import "$TEST_TMP/export.json"
+result=0
+"$LCS" -s "$(node_socket node1)" --json resource update vip1 home_node=missing >"$TEST_TMP/rejected.json" || result=$?
+[[ "$result" == 1 ]] || die 'an invalid change was accepted'
+all_admitted 4
 [[ "$(connections)" == "$before" ]] || die 'definition policy changes replaced peer TCP connections'
 for node in node1 node2 node3; do
     [[ "$(grep -c 'persistent connection established' "$TEST_TMP/logs/$node.log")" == 2 ]] || die "$node reconnected while applying policy"

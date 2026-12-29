@@ -770,9 +770,9 @@ On an admitted dynamic JSON cluster, `lcs resource disable NAME` commits
 `enabled: false` and initiates stopping, including dependency draining and hooks.
 `lcs resource enable NAME` commits enabled policy, clears runtime administrative
 stops and local start-failure latches when transitioning from disabled to enabled,
-and allows normal placement. Repeating enable/disable when persistent policy
-already matches returns `done` without a new revision, storage write, request
-record or resource action. It still checks admission, quorum, expected revision
+and allows normal placement. Like every definition command or import which would
+change nothing, repeating enable/disable returns `done` without a new revision,
+storage write, request record or resource action. It still checks admission, quorum, expected revision
 and known request-ID conflicts. Use `resource start NAME` to retry runtime stops
 or start failures on an already enabled resource.
 Both commands use the same quorum, request IDs and revision guards as definition

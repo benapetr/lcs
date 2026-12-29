@@ -56,7 +56,7 @@ The diagnostic code is separate from transaction outcome:
 - `pending` / exit 2 preserves a known committed decision awaiting local admission.
 - `unknown` / exit 3 preserves uncertainty; it does not mean rejection or abort.
 - `applied` / exit 0 means the request has a local admission receipt.
-- `unchanged` / exit 0 means enabled policy already matches the admitted catalog;
+- `unchanged` / exit 0 means the change would not alter the admitted catalog;
   its revision is reported without creating a transaction or request receipt.
 
 Local argument failures also use exit 2, without submitting a mutation.

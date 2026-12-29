@@ -594,18 +594,17 @@ static bool cli_server_host_change_allowed(const lcs_config_mutation_t *request,
     return false;
 }
 
-static bool cli_server_policy_unchanged(const lcs_config_mutation_t *request)
+/* Whether an edit or import results in the definitions which are used already. */
+static bool cli_server_unchanged(const lcs_config_t *candidate)
 {
-    if (request->argc != 3 || strcmp(request->argv[0], "resource") ||
-        (strcmp(request->argv[1], "enable") && strcmp(request->argv[1], "disable")) ||
-        !cli_server_definitions_enabled() || config_manager_applying() ||
-        g_state.config_coordinator.failed || g_state.config_coordinator.closing ||
-        !g_state.resource_generation_admitted || g_state.config_application_fenced ||
-        g_state.config_application_remapping || config_reload_in_progress() || !cluster_has_quorum() ||
-        !lcs_config_value_equal(&g_state.config_runtime.application.applied, &g_state.config_runtime.agreement.committed))
-        return false;
-    int index = lcs_config_resource_index(&g_state.cfg, request->argv[2]);
-    return index >= 0 && g_state.cfg.resources[index].configured_disabled == !strcmp(request->argv[1], "disable");
+    const lcs_config_value_t *committed = &g_state.config_runtime.agreement.committed;
+    char *document = NULL, error[256]; size_t length;
+    /* New identities belong to the next revision, which this one refuses. */
+    if (!lcs_config_value_equal(&g_state.config_runtime.application.applied, committed) ||
+        lcs_resource_config_encode(candidate, committed->revision, &document, &length, error, sizeof(error))) return false;
+    bool unchanged = length == committed->length && !memcmp(document, committed->document, length);
+    free(document);
+    return unchanged;
 }
 
 static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_header_t *hdr, const unsigned char *payload,
@@ -660,13 +659,6 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
         else if (g_state.config_transactions.proposer.proposal.requested.document &&
             !strcmp(g_state.config_transactions.proposer.proposal.requested.request_id, request->id))
         { result = LCS_CONFIG_MUTATION_UNKNOWN; cli_server_reason(&diagnostic, LCS_DIAG_RESERVATION_PENDING, error, sizeof(error), "original reservation is in progress; query this request ID without resubmitting"); }
-        else if (!import_document && cli_server_policy_unchanged(request))
-        {
-            result = LCS_CONFIG_MUTATION_UNCHANGED;
-            lcs_diagnostic_set(&diagnostic, LCS_DIAG_OK, request->argv[2], "enabled",
-                !strcmp(request->argv[1], "enable") ? "true" : "false");
-            snprintf(error, sizeof(error), "resource already has requested enabled policy; no transaction submitted");
-        }
         else if (g_state.self_index >= 0 && g_state.cfg.nodes[g_state.self_index].role == LCS_NODE_JOINING)
             /* The others switch first, so host add may finish a moment earlier. */
             cli_server_reason(&diagnostic, LCS_DIAG_DEFINITIONS_FENCED, error, sizeof(error), "this host is still joining the cluster");
@@ -693,8 +685,6 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
             !cli_server_host_change_allowed(request, &diagnostic, error, sizeof(error))) { /* Explained. */ }
         else if (!cluster_has_quorum() && (import_document || request->argc < 3 || strcmp(request->argv[0], "host") ||
             strcmp(request->argv[1], "force-remove"))) cli_server_reason(&diagnostic, LCS_DIAG_NO_QUORUM, error, sizeof(error), "no quorum; restore peer connectivity before submitting definitions");
-        else if (!config_peer_configuration_vote_ready())
-            cli_server_reason(&diagnostic, LCS_DIAG_COORDINATOR_BUSY, error, sizeof(error), "configuration coordinator is busy or not admitted; refresh status and retry");
         else
         {
             lcs_config_t *configs = calloc(2, sizeof(*configs)); char *document = NULL; size_t length = 0;
@@ -705,8 +695,15 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
                 (import_document ? lcs_resource_config_import_diagnostic(&configs[0], revision, revision, import_document, import_length,
                     &configs[1], error, sizeof(error), &diagnostic) : lcs_resource_config_edit_diagnostic(&configs[0], revision, revision,
                     request->argc, request->argv, &configs[1], error, sizeof(error), &diagnostic)) ||
-                cli_server_validate_interfaces(&configs[0], &configs[1], &diagnostic, error, sizeof(error)) ||
-                lcs_resource_config_encode(&configs[1], revision + 1, &document, &length, error, sizeof(error)) ||
+                cli_server_validate_interfaces(&configs[0], &configs[1], &diagnostic, error, sizeof(error))) { /* No submission. */ }
+            else if (cli_server_unchanged(&configs[1]))
+            {
+                result = LCS_CONFIG_MUTATION_UNCHANGED;
+                cli_server_reason(&diagnostic, LCS_DIAG_OK, error, sizeof(error), "the configuration already is as requested");
+            }
+            else if (!config_peer_configuration_vote_ready())
+                cli_server_reason(&diagnostic, LCS_DIAG_COORDINATOR_BUSY, error, sizeof(error), "configuration coordinator is busy or not admitted; refresh status and retry");
+            else if (lcs_resource_config_encode(&configs[1], revision + 1, &document, &length, error, sizeof(error)) ||
                 lcs_config_value_init(&value, runtime->base, request->id, document, length, error, sizeof(error))) { /* No submission. */ }
             else if (g_state.config_transactions.proposer.id == UINT64_MAX ||
                 (cluster_has_quorum() ? config_peer_propose_client(g_state.config_transactions.proposer.id + 1, &value, descriptor) :
