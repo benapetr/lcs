@@ -62,8 +62,12 @@ int config_peer_force(const lcs_config_t *next, const lcs_config_value_t *value)
 {
     if (config_reload_in_progress() || !config_peer_configuration_vote_ready() || cluster_has_quorum()) return -1;
     const lcs_config_agreement_t *agreement = &g_state.config_runtime.agreement;
+    /* A remaining host may have accepted a change of the lost majority, which this
+     * one never heard of, and follows only a higher ballot. Skip a million. */
+    uint64_t observed = g_state.config_transactions.proposer.observed_ballot;
+    if (observed < agreement->promised) observed = agreement->promised;
     lcs_config_agreement_job_t job = {.action = LCS_CONFIG_CHECKPOINT, .revision = value->revision, .value = value,
-        .ballot = lcs_config_agreement_next_ballot(agreement, g_state.config_transactions.proposer.observed_ballot)};
+        .ballot = lcs_config_agreement_next_ballot(agreement, observed + (UINT64_C(1000000) << 5))};
     for (size_t i = 0; i < next->node_count; i++)
         if (lcs_config_host_votes(next, i)) job.voters |= UINT32_C(1) << i;
     memcpy(job.parent_digest, agreement->committed.digest, sizeof(job.parent_digest));
