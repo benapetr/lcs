@@ -155,10 +155,10 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_INVALID_REQUEST: return "invalid request";
         case LCS_DIAG_INVALID_ARGUMENT_COUNT: return "wrong number of arguments provided";
         case LCS_DIAG_INVALID_DEFINITION: return "invalid resource or group definition; check its fields and references";
-        case LCS_DIAG_INVALID_ADDRESS: return "VIP address must be IPv4/IPv6 CIDR, including a prefix length";
+        case LCS_DIAG_INVALID_ADDRESS: return "VIP address must be a single IPv4/IPv6 host address in CIDR notation, including a prefix length";
         case LCS_DIAG_INVALID_INTERFACE: return "VIP interface is required and must be a valid interface name";
         case LCS_DIAG_INTERFACE_NOT_FOUND: return "VIP interface does not exist on the submitting node; use ip -br link on that node to list interfaces";
-        case LCS_DIAG_INVALID_SERVICE_UNIT: return "service systemd_unit must be a valid .service unit name";
+        case LCS_DIAG_INVALID_SERVICE_UNIT: return "service systemd_unit must be a valid .service unit name; a template needs an instance, like name@instance.service";
         case LCS_DIAG_INVALID_RESOURCE_TYPE: return "resource type must be vip or service";
         case LCS_DIAG_INVALID_NAME: return "invalid resource or group name";
         case LCS_DIAG_INVALID_OPTION: return "unknown or invalid definition option; use key=value syntax";
@@ -168,44 +168,44 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_DEPENDENCY_CYCLE: return "resource dependency cycle detected";
         case LCS_DIAG_UNKNOWN_RESOURCE: return "resource does not exist";
         case LCS_DIAG_UNKNOWN_GROUP: return "group does not exist";
-        case LCS_DIAG_UNKNOWN_NODE: return "node does not exist";
+        case LCS_DIAG_UNKNOWN_NODE: return "host does not exist";
         case LCS_DIAG_GROUP_EXISTS: return "group already exists";
         case LCS_DIAG_RESOURCE_EXISTS: return "resource already exists; use resource update to modify it";
         case LCS_DIAG_NOT_GROUP_MEMBER: return "resource is not a member of this group";
         case LCS_DIAG_INVALID_GROUP_POLICY: return "group type must be keep-together or anti-affinity; mode must be strict or best-effort";
         case LCS_DIAG_INVALID_HOOK: return "resource hook paths must be empty or absolute";
-        case LCS_DIAG_REVISION_CONFLICT: return "expected configuration base conflicts; refresh configuration status (known IDs retain their original base)";
+        case LCS_DIAG_REVISION_CONFLICT: return "the configuration is not the expected one; lcs config status shows the current revision";
         case LCS_DIAG_REVISION_EXHAUSTED: return "resource configuration revision exhausted";
         case LCS_DIAG_INVALID_JSON: return "invalid JSON document; check the reported line";
-        case LCS_DIAG_INVALID_DOCUMENT: return "invalid resource JSON envelope, schema version, cluster, or collection limits";
+        case LCS_DIAG_INVALID_DOCUMENT: return "not a resource document of this cluster; check schema_version, cluster, revision and the number of entries";
         case LCS_DIAG_DOCUMENT_LIMIT: return "resource JSON document must contain 1 to 524288 bytes";
         case LCS_DIAG_OUT_OF_MEMORY: return "cannot allocate configuration request memory";
-        case LCS_DIAG_NOT_ACTIVATED: return "dynamic definitions require an activated JSON cluster; finish upgrading all configured members and inspect config status";
-        case LCS_DIAG_HISTORY_UNAVAILABLE: return "request history unavailable; recover it before submitting or retrying definitions";
-        case LCS_DIAG_DESCRIPTOR_UNKNOWN: return "client descriptor unknown on this node; query request-status or retry on the original coordinator";
-        case LCS_DIAG_REQUEST_CONFLICT: return "request ID conflicts with different arguments; query the original request separately";
-        case LCS_DIAG_RESERVATION_PENDING: return "outcome unknown; original reservation retained. Query request-status; exact retries do not submit a second proposal";
+        case LCS_DIAG_NOT_ACTIVATED: return "this needs an activated JSON cluster; upgrade all configured hosts, and see lcs config status for what the conversion waits for";
+        case LCS_DIAG_HISTORY_UNAVAILABLE: return "this host cannot read its list of earlier changes; see the daemon log";
+        case LCS_DIAG_DESCRIPTOR_UNKNOWN: return "this change was submitted on another host; repeat it there, or look it up with lcs config request-status";
+        case LCS_DIAG_REQUEST_CONFLICT: return "this request ID was already used for another change; choose a new one";
+        case LCS_DIAG_RESERVATION_PENDING: return "it is not known yet whether the change is made; look it up with lcs config request-status. Repeating it with the same request ID does not make it twice";
         case LCS_DIAG_HISTORY_FULL: return "request history is full"; /* No longer sent. */
-        case LCS_DIAG_FULL_MEMBER_REQUIRED: return "this operation requires a full-member node; submit on a full member";
-        case LCS_DIAG_RECOVERY_REQUIRED: return "outcome unknown; configuration store/coordinator recovery required. Retain state, repair and restart; query this request ID";
-        case LCS_DIAG_APPLICATION_BLOCKED: return "submission not admitted; local application blocked. Inspect config status and daemon logs; repair before retrying";
-        case LCS_DIAG_DEFINITIONS_FENCED: return "definition edits are fenced during recovery, application or reload; inspect config status before retrying";
-        case LCS_DIAG_NO_QUORUM: return "no quorum; restore peer connectivity before submitting operations";
-        case LCS_DIAG_COORDINATOR_BUSY: return "configuration coordinator is busy or not admitted; refresh status and retry";
-        case LCS_DIAG_PROPOSAL_NOT_ADMITTED: return "proposal not admitted: coordinator busy, history full or wire-6 quorum unavailable; inspect config status and restore compatible peers before retrying";
-        case LCS_DIAG_APPLIED: return "decision durable and local configuration admission completed";
-        case LCS_DIAG_COMMITTED_RECOVERY: return "decision committed; configuration store/coordinator recovery required. Retain state, repair and restart; query this request ID";
-        case LCS_DIAG_COMMITTED_BLOCKED: return "decision committed; local admission blocked. Inspect config status and daemon logs; repair and restart if cleanup failed";
-        case LCS_DIAG_HISTORICAL_COMMIT: return "decision committed; no local admission receipt for this historical request. Query request-status; inspect config status for current progress";
-        case LCS_DIAG_ADMISSION_PENDING: return "decision committed; local admission incomplete. Inspect config status and query request-status for this ID";
-        case LCS_DIAG_HISTORY_RECOVERY: return "outcome unknown; request history requires recovery. Retain state and inspect config status before retrying this ID";
-        case LCS_DIAG_OUTCOME_UNKNOWN: return "outcome unknown; storage/consensus may still complete. Query or retry this request ID on the original node";
+        case LCS_DIAG_FULL_MEMBER_REQUIRED: return "this host is quorum-only; run the command on a full member";
+        case LCS_DIAG_RECOVERY_REQUIRED: return "the stored configuration of this host needs a repair before it can take part in changes; see the daemon log, and Recovery in the manual";
+        case LCS_DIAG_APPLICATION_BLOCKED: return "an earlier change cannot be completed on this host; repair the cause shown by lcs config status and the daemon log first";
+        case LCS_DIAG_DEFINITIONS_FENCED: return "a configuration change, the conversion or the start of lcsd is not finished yet; try again in a moment, or see lcs config status";
+        case LCS_DIAG_NO_QUORUM: return "no quorum: this host does not reach a majority of the hosts";
+        case LCS_DIAG_COORDINATOR_BUSY: return "this host is busy with another change; try again in a moment";
+        case LCS_DIAG_PROPOSAL_NOT_ADMITTED: return "the change was not submitted because this host is busy or does not reach enough hosts; try again, or see lcs config status";
+        case LCS_DIAG_APPLIED: return "the change is in use on this host";
+        case LCS_DIAG_COMMITTED_RECOVERY: return "the change is decided, but the stored configuration of this host needs a repair before it is used here; see the daemon log, and Recovery in the manual";
+        case LCS_DIAG_COMMITTED_BLOCKED: return "the change is decided, but this host cannot use it yet; see lcs config status and the daemon log. After a failed stop, repair the cause and restart lcsd";
+        case LCS_DIAG_HISTORICAL_COMMIT: return "the change is decided, but this host has no record of using it; lcs config status shows what it uses now";
+        case LCS_DIAG_ADMISSION_PENDING: return "the change is decided, but not in use on this host yet; lcs config status shows what it waits for";
+        case LCS_DIAG_HISTORY_RECOVERY: return "this host cannot read its list of earlier changes, so it is not known whether this one was made; see the daemon log";
+        case LCS_DIAG_OUTCOME_UNKNOWN: return "it is not known whether the change is made; look it up with lcs config request-status, or repeat it on this host with the same request ID";
         case LCS_DIAG_TRANSPORT_UNKNOWN: return "lcsd did not answer, so the outcome is unknown; query or retry a change with its request ID on this node";
         case LCS_DIAG_INVALID_RESPONSE: return "lcsd gave an unsupported or invalid answer, so the outcome is unknown; query a change with its request ID on this node";
         case LCS_DIAG_OPERATION_FAILED: return "operation failed; inspect resource status and daemon logs";
         case LCS_DIAG_RELOAD_FROZEN: return "nothing to reload: hosts, groups and resources are managed with lcs commands, not in the configuration file. Restart lcsd to apply changes in [cluster]";
-        case LCS_DIAG_RELOAD_UNSUPPORTED: return "the current online quorum does not support resource reload";
-        case LCS_DIAG_RELOAD_LOCKED: return "configuration reload candidate is already agreement-locked";
+        case LCS_DIAG_RELOAD_UNSUPPORTED: return "some connected hosts run a version without reload; upgrade them first";
+        case LCS_DIAG_RELOAD_LOCKED: return "a reload is already in progress";
         case LCS_DIAG_RELOAD_REQUESTED: return "configuration reload requested";
         case LCS_DIAG_RESOURCE_STOPPED: return "resource is administratively stopped";
         case LCS_DIAG_MOVE_COMPLETED: return "move completed";
@@ -213,7 +213,7 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_RESOURCE_CONFLICT: return "resource ownership or address conflict; inspect daemon logs before clearing it";
         case LCS_DIAG_START_FAILED: return "resource start failed permanently on this node; repair the cause and run resource start to retry";
         case LCS_DIAG_CONFIG_DISABLED: return "resource is persistently disabled; use resource enable before requesting start";
-        case LCS_DIAG_STOP_FAILED: return "resource stop failed; retry stop or fence node before starting; inspect daemon logs";
+        case LCS_DIAG_STOP_FAILED: return "the resource could not be stopped; repair the cause and run resource stop on that host again, or restart the host";
         case LCS_DIAG_REQUEST_LIMIT: return "definition request exceeds the argument or message size limit; shorten option values or use config import for a full catalog";
         case LCS_DIAG_HOST_EXISTS: return "a host with this name already exists";
         case LCS_DIAG_HOST_LIMIT: return "the cluster already has 32 hosts";
@@ -235,6 +235,10 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_MOVE_STARTED: return "the resource was moved and is still starting; lcs status shows when it runs";
         case LCS_DIAG_DAEMON_UNREACHABLE: return "cannot reach lcsd on this host";
         case LCS_DIAG_DAEMON_TOO_OLD: return "lcsd on this host is too old for this command; upgrade and restart it";
+        case LCS_DIAG_TARGET_QUORUM_ONLY: return "the target or home node is quorum-only and cannot run resources";
+        case LCS_DIAG_STOP_REQUESTED: return "the resource is being stopped, or is stopped already; lcs status shows its state";
+        case LCS_DIAG_START_REQUESTED: return "the resource may run again; lcs status shows where it does";
+        case LCS_DIAG_NO_CONFLICT: return "the resource has no conflict or failed stop; nothing was changed";
         default: return "unrecognized server error code; inspect daemon logs";
     }
 }
@@ -1517,7 +1521,7 @@ int main(int argc, char **argv)
                 if (request_id) { fprintf(stderr, "lcs: repeated --request-id\n"); return 2; }
                 request_id = optarg; break;
             case 1002:
-                if (expected_revision_set || !*optarg) return 2;
+                if (expected_revision_set || !*optarg) { fprintf(stderr, "lcs: repeated or empty --expected-revision\n"); return 2; }
                 for (const unsigned char *p = (const unsigned char *)optarg; *p; p++)
                 {
                     if (*p < '0' || *p > '9' || expected_revision > ((uint64_t)INT64_MAX - 1 - (*p - '0')) / 10)
@@ -1526,7 +1530,7 @@ int main(int argc, char **argv)
                 }
                 expected_revision_set = true; break;
             case 1003:
-                if (expected_digest) return 2;
+                if (expected_digest) { fprintf(stderr, "lcs: repeated --expected-digest\n"); return 2; }
                 expected_digest = optarg; break;
             case 1004:
                 force = true; break;

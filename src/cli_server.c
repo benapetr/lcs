@@ -289,7 +289,7 @@ static void cli_server_queue_clear_conflict(int epoll_fd, int slot_idx, uint32_t
             } else if (res->state != LCS_RES_CONFLICT && !stop_failed)
             {
                 status = 0;
-                code = LCS_DIAG_OK;
+                code = LCS_DIAG_NO_CONFLICT;
                 snprintf(message, sizeof(message), "VIP is not in conflict state");
             } else
             {
@@ -353,7 +353,7 @@ static void cli_server_queue_resource_control(int epoll_fd, int slot_idx, uint16
         } else if (resources_set_disabled(resource_idx, disabled, epoll_fd, message, sizeof(message)) == 0)
         {
             status = 0;
-            code = LCS_DIAG_OK;
+            code = disabled ? LCS_DIAG_STOP_REQUESTED : LCS_DIAG_START_REQUESTED;
         } else code = !disabled && g_state.cfg.resources[resource_idx].configured_disabled ? LCS_DIAG_CONFIG_DISABLED :
             g_state.config_application_fenced ? LCS_DIAG_DEFINITIONS_FENCED :
             g_state.resources[resource_idx].state == LCS_RES_STOP_FAILED ? LCS_DIAG_STOP_FAILED : LCS_DIAG_OPERATION_FAILED;
@@ -789,6 +789,8 @@ static int cli_server_mutation_poll(int epoll_fd, int slot_idx, uint64_t now)
 static int cli_server_process_frame(int epoll_fd, int slot_idx, const lcs_frame_header_t *hdr, const unsigned char *payload)
 {
     cli_server_runtime_t *client = &g_state.cli_servers[slot_idx];
+    bool query = hdr->type == LCS_MSG_STATUS_REQ || hdr->type == LCS_MSG_CONFIG_STATUS_REQ || hdr->type == LCS_MSG_CONFIG_EXPORT_REQ ||
+        hdr->type == LCS_MSG_CONFIG_REQUEST_STATUS_REQ;
     if (client->import_document && hdr->type != LCS_MSG_CONFIG_IMPORT_CHUNK) return -1;
     if (hdr->type == LCS_MSG_CONFIG_IMPORT_BEGIN || hdr->type == LCS_MSG_CONFIG_IMPORT_CHUNK)
         return cli_server_import(epoll_fd, slot_idx, hdr, payload);
@@ -800,7 +802,7 @@ static int cli_server_process_frame(int epoll_fd, int slot_idx, const lcs_frame_
         if (!result || config_manager_recovering() || config_manager_placement_paused())
         {
             cli_server_queue_simple_response(epoll_fd, slot_idx, LCS_MSG_RESOURCE_STOP_RESP, hdr->seq,
-                result ? -1 : 0, result ? LCS_DIAG_DEFINITIONS_FENCED : LCS_DIAG_OK,
+                result ? -1 : 0, result ? LCS_DIAG_DEFINITIONS_FENCED : LCS_DIAG_STOP_REQUESTED,
                 result ? "no matching retryable cleanup request" : "startup cleanup retry requested");
             client->close_after_flush = true; return 0;
         }
@@ -808,8 +810,7 @@ static int cli_server_process_frame(int epoll_fd, int slot_idx, const lcs_frame_
     /* A change which waits, perhaps for storage, must not stop ordinary operation. */
     if ((g_state.config_runtime.requires_recovery || config_manager_placement_paused() ||
          (g_state.resource_generation_enabled && g_state.config_application_remapping)) &&
-        hdr->type != LCS_MSG_STATUS_REQ && hdr->type != LCS_MSG_CONFIG_STATUS_REQ && hdr->type != LCS_MSG_CONFIG_EXPORT_REQ &&
-        hdr->type != LCS_MSG_CONFIG_REQUEST_STATUS_REQ && hdr->type != LCS_MSG_CLUSTER_INIT_REQ)
+        !query && hdr->type != LCS_MSG_CLUSTER_INIT_REQ)
     {
         cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, LCS_DIAG_DEFINITIONS_FENCED, config_manager_applying() ?
             "resource configuration application is active; local mutations are fenced" :

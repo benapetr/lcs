@@ -91,6 +91,10 @@ enum {
     LCS_DIAG_INVALID_TIMING = 81,
     LCS_DIAG_DAEMON_UNREACHABLE = 82, /* These two come from the CLI itself. */
     LCS_DIAG_DAEMON_TOO_OLD = 83,
+    LCS_DIAG_TARGET_QUORUM_ONLY = 84,
+    LCS_DIAG_STOP_REQUESTED = 85,
+    LCS_DIAG_START_REQUESTED = 86,
+    LCS_DIAG_NO_CONFLICT = 87,
 };
 typedef struct {
     uint16_t code;
@@ -193,6 +197,10 @@ static inline const char *lcs_diagnostic_name(uint16_t code)
         case LCS_DIAG_INVALID_TIMING: return "invalid-timing";
         case LCS_DIAG_DAEMON_UNREACHABLE: return "daemon-unreachable";
         case LCS_DIAG_DAEMON_TOO_OLD: return "daemon-too-old";
+        case LCS_DIAG_TARGET_QUORUM_ONLY: return "target-quorum-only";
+        case LCS_DIAG_STOP_REQUESTED: return "stop-requested";
+        case LCS_DIAG_START_REQUESTED: return "start-requested";
+        case LCS_DIAG_NO_CONFLICT: return "no-conflict";
         default: return "unknown-error";
     }
 }

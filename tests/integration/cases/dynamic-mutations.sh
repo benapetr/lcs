@@ -81,7 +81,7 @@ PYTHON
 result=0
 "$LCS" -s "$(node_socket node3)" --json --request-id edit-priority resource update vip1 priority=66 >"$TEST_TMP/foreign-retry.json" || result=$?
 (( result == 3 )) || die 'non-origin node claimed descriptor evidence'
-grep -Fq 'original coordinator' "$TEST_TMP/foreign-retry.json" || die 'missing origin retry diagnostic'
+grep -Fq 'submitted on another host' "$TEST_TMP/foreign-retry.json" || die 'missing origin retry diagnostic'
 stop_node node1
 start_node node1
 LCS_PIDS[0]="${LCS_PIDS[-1]}"

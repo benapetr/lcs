@@ -69,7 +69,7 @@ static void test_changes(void)
     EDIT(&two, 2, &bad, LCS_DIAG_INVALID_OPTION, "host", "add", "e", "id=9");
     EDIT(&two, 2, &bad, LCS_DIAG_UNKNOWN_NODE, "host", "remove", "e");
     EDIT(&two, 2, &bad, LCS_DIAG_HOST_EXISTS, "host", "ready", "a");
-    EDIT(&two, 2, &bad, LCS_DIAG_FULL_MEMBER_REQUIRED, "resource", "update", "vip", "home_node=d");
+    EDIT(&two, 2, &bad, LCS_DIAG_TARGET_QUORUM_ONLY, "resource", "update", "vip", "home_node=d");
 
     EDIT(&two, 2, &three, 0, "host", "ready", "d");
     reload(&three, 3, &two);

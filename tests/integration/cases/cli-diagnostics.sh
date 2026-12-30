@@ -59,6 +59,21 @@ rejected(['resource','update','vip1','group=missing'],'unknown-group','group','m
 # Ordinary operation errors use the typed reply too.
 p=subprocess.run([cli,'-s',socket,'--json','resource','move','missing','node2'],capture_output=True,text=True)
 s=json.loads(p.stdout); assert p.returncode==1 and s['code']=='unknown-resource',s
+def ordinary(arguments,status,code,text):
+    p=subprocess.run([cli,'-s',socket,'--json']+arguments,capture_output=True,text=True,timeout=40)
+    s=json.loads(p.stdout); assert p.returncode==status and s['ok']==(not status) and s['code']==code and text in s['message'],(arguments,p)
+ordinary(['resource','move','vip1','node3'],1,'target-quorum-only','quorum-only')
+rejected(['resource','update','vip1','home_node=node3'],'target-quorum-only','home_node','node3')
+ordinary(['resource','clear-conflict','vip1'],0,'no-conflict','nothing was changed')
+ordinary(['resource','stop','vip1'],0,'stop-requested','being stopped')
+ordinary(['resource','start','vip1'],0,'start-requested','may run again')
+rejected(['resource','create','test','vip','address=0.0.0.0/0','interface=lo'],'invalid-address','address','0.0.0.0/0')
+rejected(['resource','create','test','service','systemd_unit=x@.service'],'invalid-service-unit','systemd_unit','x@.service')
+for port in ('99999','0','-1','+5','ssh','1x'):
+    ordinary(['host','add','127.0.0.1','port='+port],2,'operation-failed','1 to 65535')
+for options in (['--expected-revision','1','--expected-revision','1'],['--expected-revision',''],['--expected-digest','a','--expected-digest','a']):
+    p=subprocess.run([cli,'-s',socket]+options+['resource','disable','vip1'],capture_output=True,text=True)
+    assert p.returncode==2 and 'repeated' in p.stderr and not p.stdout,p
 # Offline parser and server import share the same validation classification.
 base={'schema_version':1,'revision':0,'cluster':'integration','groups':{},
       'resources':{'test':{'type':'vip','address':'bad','interface':'lo'}}}

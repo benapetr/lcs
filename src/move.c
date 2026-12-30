@@ -244,7 +244,7 @@ static int move_validate_request(const void *payload, uint32_t len, int *resourc
     if (g_state.cfg.nodes[*target_idx].role != LCS_NODE_FULL)
     {
         snprintf(message, message_len, "target node is not a full-member");
-        return -LCS_DIAG_FULL_MEMBER_REQUIRED;
+        return -LCS_DIAG_TARGET_QUORUM_ONLY;
     }
     if (g_state.resources[*resource_idx].disabled || g_state.cfg.resources[*resource_idx].configured_disabled)
     {

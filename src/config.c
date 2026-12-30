@@ -909,7 +909,7 @@ static int validate_groups_and_assign_resources(lcs_config_t *cfg, char *err, si
             }
             if (cfg->nodes[node_idx].role != LCS_NODE_FULL)
             {
-                lcs_diagnostic_set(diagnostic, LCS_DIAG_FULL_MEMBER_REQUIRED, resource->name, "home_node", resource->home_node_name);
+                lcs_diagnostic_set(diagnostic, LCS_DIAG_TARGET_QUORUM_ONLY, resource->name, "home_node", resource->home_node_name);
                 set_err(err, err_len, 0, "resource home node must be a full-member");
                 return -1;
             }
