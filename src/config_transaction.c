@@ -266,6 +266,11 @@ static int submit(lcs_config_transactions_t *transactions, size_t node,
     return 0;
 }
 
+static void give_up_other(lcs_config_transfer_t *incoming, const lcs_config_transfer_metadata_t *next)
+{
+    if (incoming->metadata.id != next->id || incoming->metadata.kind != next->kind) lcs_config_transfer_clear(incoming);
+}
+
 int lcs_config_transactions_receive(lcs_config_transactions_t *transactions, size_t node,
                                      uint64_t peer_instance, uint16_t type,
                                      const void *payload, size_t length, uint64_t now_ms)
@@ -306,6 +311,14 @@ int lcs_config_transactions_receive(lcs_config_transactions_t *transactions, siz
     if (lcs_config_tx_unwrap(payload, length, &sender, &target, &body, &body_length) ||
         sender != peer_instance || target != transactions->instance)
         return -1;
+    /* Documents arrive one after the other, so the sender gave up an unfinished
+     * one. This also holds if the next one is refused: its rest is ignored then. */
+    lcs_config_transfer_metadata_t next;
+    if (type == LCS_MSG_CONFIG_TX_BEGIN && !lcs_config_transfer_decode_begin(body, body_length, &next))
+    {
+        give_up_other(&peer->incoming, &next);
+        give_up_other(&transactions->proposer.peers[node].incoming, &next);
+    }
     int routed = sync_transfer(transactions, node, type, body, body_length, now_ms);
     if (routed)
         return routed < 0 ? -1 : 0;
@@ -325,8 +338,6 @@ int lcs_config_transactions_receive(lcs_config_transactions_t *transactions, siz
         memcpy(control.membership, metadata.membership, sizeof(control.membership));
         memcpy(control.parent, metadata.parent_digest, sizeof(control.parent));
         memcpy(control.value, metadata.value_digest, sizeof(control.value));
-        /* Documents arrive one after the other, so the sender gave up an unfinished one. */
-        lcs_config_transfer_clear(&transactions->proposer.peers[node].incoming);
         if (transactions->active || peer->stage ||
             (transactions->coordinator && transactions->coordinator->storage.pid > 0))
         {
@@ -358,11 +369,10 @@ int lcs_config_transactions_receive(lcs_config_transactions_t *transactions, siz
             response(transactions, node, &control, LCS_CONFIG_TX_LEARNED, LCS_CONFIG_TX_REJECTED, now_ms);
             return 0;
         }
-        if (peer->incoming.metadata.id != metadata.id || peer->incoming.metadata.kind != metadata.kind)
-            lcs_config_transfer_clear(&peer->incoming);
         return lcs_config_transfer_begin(&peer->incoming, &metadata, runtime->activation.membership, now_ms) < 0 ? -1 : 0;
     }
-    /* The rest of a document whose beginning was answered with busy. */
+    /* The rest of a document which was refused, or which took too long. */
+    (void)lcs_config_transfer_expire(&peer->incoming, now_ms);
     if (!peer->incoming.document && !peer->incoming.metadata.id && transactions->coordinator) return 0;
     if (type == LCS_MSG_CONFIG_TX_CHUNK)
         return lcs_config_transfer_chunk(&peer->incoming, body, body_length, now_ms);
@@ -692,7 +702,6 @@ static int proposer_transfer(lcs_config_transactions_t *transactions, size_t nod
             strcmp(metadata.value_digest, control->value) || strcmp(metadata.parent_digest, control->parent) ||
             strcmp(metadata.membership, control->membership))
             return -1;
-        lcs_config_transfer_clear(&transactions->peers[node].incoming); /* Given up by the sender. */
         return lcs_config_transfer_begin(&peer->incoming, &metadata, control->membership, now_ms) < 0 ? -1 : 1;
     }
     lcs_buf_reader_t reader;
@@ -703,6 +712,7 @@ static int proposer_transfer(lcs_config_transactions_t *transactions, size_t nod
         lcs_buf_get_u64(&reader, &id) || !proposer->id || id != proposer->id ||
         transactions->peers[node].incoming.document)
         return 0;
+    (void)lcs_config_transfer_expire(&peer->incoming, now_ms);
     if (!peer->incoming.document || proposer->phase != LCS_CONFIG_PROPOSER_PROMISES)
         return 1;
     if (type == LCS_MSG_CONFIG_TX_CHUNK)
@@ -1110,8 +1120,6 @@ static int sync_transfer(lcs_config_transactions_t *transactions, size_t node, u
             (agreement->base->dynamic_hosts ? !metadata.voters : !lcs_config_agreement_has_quorum(agreement, metadata.voters)) ||
             !lcs_config_agreement_ballot_valid(agreement, metadata.ballot))
             return -1;
-        if (peer->incoming.metadata.id != metadata.id || peer->incoming.metadata.kind != metadata.kind)
-            lcs_config_transfer_clear(&peer->incoming); /* Given up by the sender. */
         return lcs_config_transfer_begin(&peer->incoming, &metadata, agreement->membership, now_ms) < 0 ? -1 : 1;
     }
     if (!peer->incoming.document || peer->incoming.metadata.kind != LCS_CONFIG_TRANSFER_SYNC)

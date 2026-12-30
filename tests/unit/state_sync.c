@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 daemon_state_t g_state;
@@ -412,6 +413,33 @@ static void test_third_host_cannot_turn_state_back(void)
 #undef APPLY
 }
 
+/* Whatever a host accepts, it sends on in its own state. If others refused that,
+ * wrong data of one host would separate the healthy ones. */
+static void test_accepted_state_is_acceptable(void)
+{
+    static daemon_state_t kept;
+    unsigned char payload[LCS_MAX_FRAME]; size_t length; unsigned seed = 1, accepted = 0;
+    const uint8_t states[] = {LCS_RES_STOPPED, LCS_RES_STARTING, LCS_RES_ACTIVE, LCS_RES_STOPPING, LCS_RES_CONFLICT, LCS_RES_STOP_FAILED, LCS_RES_START_FAILED};
+#define PICK(n) ((unsigned)(rand_r(&seed) >> 4) % (n))
+    for (unsigned round = 0; round < 200000; round++)
+    {
+        if (round % 50 == 0) { initialize_state(1); g_state.resource_generation_enabled = round % 100 == 0; }
+        test_state_entry_t entry = active_entry(0, PICK(3) ? (uint16_t)PICK(3) : UINT16_MAX, PICK(3) * 101, PICK(3) + 1, PICK(3) * 7, PICK(3) * 400);
+        entry.state = (uint8_t)(states[PICK(7)] | (PICK(5) ? 0 : 0x40) | (PICK(5) ? 0 : 0x80));
+        entry.home_blocked = PICK(2); entry.disabled = PICK(2);
+        entry.home_generation = PICK(4); entry.disabled_generation = PICK(4); entry.reason = PICK(2) ? "text" : "";
+        fake_now_ms += PICK(100);
+        if (cluster_apply_state(payload, encode_state(payload, &entry, 1), 2)) continue;
+        accepted++;
+        assert(!cluster_encode_state(payload, sizeof(payload), &length));
+        kept = g_state;
+        assert(!cluster_apply_state(payload, length, -1));
+        g_state = kept;
+    }
+#undef PICK
+    assert(accepted > 10000);
+}
+
 int main(void)
 {
     test_third_host_cannot_turn_state_back();
@@ -422,5 +450,6 @@ int main(void)
     test_state_apply_stop_failure_preserves_local_owner();
     test_invalid_entries_are_atomic();
     test_duplicate_id_does_not_partially_apply();
+    test_accepted_state_is_acceptable();
     return 0;
 }

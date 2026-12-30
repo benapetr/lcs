@@ -1854,7 +1854,11 @@ static int peer_parse_frames(int epoll_fd, int node_idx)
         if (peer->in_len - off < frame_len)
             break;
         if (peer_process_frame(epoll_fd, node_idx, &hdr, peer->inbuf + off + LCS_FRAME_HEADER_SIZE) != 0)
+        {
+            lcs_log_debug("peer %s sent an unacceptable message: type=%u seq=%u length=%u",
+                          g_state.cfg.nodes[node_idx].name, hdr.type, hdr.seq, hdr.length);
             return -1;
+        }
         off += frame_len;
     }
     if (off)

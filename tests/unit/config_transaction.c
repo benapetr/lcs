@@ -1283,6 +1283,54 @@ static void test_unfinished_document_blocks_nothing(void)
     lcs_config_value_clear(&value); lcs_config_value_clear(&accepted); cleanup();
 }
 
+static int deliver(size_t from, size_t to, uint16_t type, const void *body, size_t count, uint64_t now)
+{
+    static unsigned char payload[LCS_MAX_FRAME]; size_t length;
+    assert(!lcs_config_tx_wrap(100 + from, 100 + to, body, count, payload, sizeof(payload), &length));
+    return lcs_config_transactions_receive(&nodes[to].transactions, from, 100 + from, type, payload, length, now);
+}
+
+/* A refused document is ignored to its end, also after an abandoned one. Else
+ * two healthy members would close their connection. */
+static void test_refused_document_after_unfinished(void)
+{
+    const lcs_config_transfer_kind_t kinds[] = {LCS_CONFIG_TRANSFER_ACCEPT, LCS_CONFIG_TRANSFER_LEARN, LCS_CONFIG_TRANSFER_PROMISE, LCS_CONFIG_TRANSFER_SYNC};
+    for (size_t round = 0; round < 2 * sizeof(kinds) / sizeof(*kinds); round++)
+    {
+        setup();
+        lcs_config_value_t value = candidate("activation");
+        lcs_config_transactions_observe(&nodes[0].transactions, 1, 101);
+        leave_unfinished(1, 0, &value);
+        nodes[0].transactions.active = round & 1; /* Busy, or a wrong predecessor below. */
+        lcs_config_transfer_kind_t kind = kinds[round / 2];
+        lcs_config_transfer_metadata_t metadata = { .kind = kind, .id = 78, .revision = value.revision,
+            .ballot = (2u << 5) | 1u, .accepted_ballot = kind == LCS_CONFIG_TRANSFER_PROMISE ? (1u << 5) | 1u : 0,
+            .voters = kind == LCS_CONFIG_TRANSFER_LEARN || kind == LCS_CONFIG_TRANSFER_SYNC ? 3 : 0, .length = (uint32_t)value.length };
+        strcpy(metadata.membership, nodes[0].runtime.activation.membership);
+        strcpy(metadata.parent_digest, value.digest);
+        strcpy(metadata.value_digest, value.digest); strcpy(metadata.request_id, value.request_id);
+        static unsigned char body[LCS_MAX_FRAME]; size_t count;
+        assert(!lcs_config_transfer_encode_begin(&metadata, body, sizeof(body), &count));
+        assert(!deliver(1, 0, LCS_MSG_CONFIG_TX_BEGIN, body, count, 1000));
+        lcs_buf_writer_t w; lcs_buf_writer_init(&w, body, sizeof(body));
+        assert(!lcs_buf_put_u8(&w, 1) && !lcs_buf_put_u64(&w, 78) && !lcs_buf_put_u32(&w, 0));
+        body[w.len] = '{';
+        assert(!deliver(1, 0, LCS_MSG_CONFIG_TX_CHUNK, body, w.len + 1, 1000));
+        lcs_buf_writer_init(&w, body, sizeof(body)); assert(!lcs_buf_put_u64(&w, 78));
+        assert(!deliver(1, 0, LCS_MSG_CONFIG_TX_END, body, w.len, 1000));
+        nodes[0].transactions.active = false;
+        lcs_config_value_clear(&value); cleanup();
+    }
+    /* The rest of one which took too long. */
+    setup();
+    lcs_config_value_t value = candidate("activation");
+    lcs_config_transactions_observe(&nodes[0].transactions, 1, 101);
+    leave_unfinished(1, 0, &value);
+    unsigned char end[8]; lcs_buf_writer_t w; lcs_buf_writer_init(&w, end, sizeof(end)); assert(!lcs_buf_put_u64(&w, 77));
+    assert(!deliver(1, 0, LCS_MSG_CONFIG_TX_END, end, w.len, 1000 + LCS_CONFIG_TRANSFER_TIMEOUT_MS));
+    lcs_config_value_clear(&value); cleanup();
+}
+
 static void test_checkpoint_sync(void)
 {
     setup();
@@ -1482,6 +1530,7 @@ int main(void)
     test_proposer_observation_failure_retains_decision();
     test_checkpoint_sync();
     test_unfinished_document_blocks_nothing();
+    test_refused_document_after_unfinished();
     test_codecs_and_session_admission();
     test_majority_and_recovery();
     test_disconnect_and_uncertain_write();

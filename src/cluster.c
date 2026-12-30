@@ -426,7 +426,7 @@ int cluster_apply_state(const void *payload, size_t len, int source_node_idx)
             res->owner_instance_id = entry->owner == UINT16_MAX ? 0 : entry->owner_instance_id;
             if (!preserve_local_state)
                 res->state = (lcs_resource_state_t)entry->state;
-            if (!same_lease)
+            if (!same_lease || res->state == LCS_RES_STOP_FAILED) /* That has none; others refuse one. */
                 res->lease_deadline_ms = entry->remaining_ms ?
                                          lcs_now_ms() + entry->remaining_ms : 0;
             snprintf(res->conflict_reason, sizeof(res->conflict_reason), "%s", (incoming_conflict || incoming_stop_failed) ? entry->reason : "");
