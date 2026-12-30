@@ -31,7 +31,7 @@ trap 'rm -f "$REQUEST_STATUS_BIN" "$GRANT_BIN" "$OPERATIONS_BIN" "$RECOVERY_BIN"
 
 "${CC:-cc}" -D_GNU_SOURCE -I"$ROOT_DIR/src" -std=c11 -Wall -Wextra -Wpedantic \
     -ffunction-sections -fdata-sections "$ROOT_DIR/tests/unit/backend_results.c" \
-    "$ROOT_DIR/src/vip.c" "$ROOT_DIR/src/log.c" -Wl,--gc-sections -o "$REQUEST_STATUS_BIN"
+    "$ROOT_DIR/src/vip.c" "$ROOT_DIR/src/log.c" "$ROOT_DIR/src/util.c" -Wl,--gc-sections -o "$REQUEST_STATUS_BIN"
 "$REQUEST_STATUS_BIN"
 
 "${CC:-cc}" -D_GNU_SOURCE -I"$ROOT_DIR/src" -std=c11 -Wall -Wextra -Wpedantic \

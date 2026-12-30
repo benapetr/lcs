@@ -116,25 +116,13 @@ static const char *node_state_name(uint8_t state)
     }
 }
 
-/* The bytes of the UTF-8 character at p, or 0 if there is none. */
-static size_t utf8_length(const unsigned char *p)
-{
-    if (*p < 0x80) return 1;
-    size_t length = *p >= 0xc2 && *p <= 0xdf ? 2 : (*p & 0xf0) == 0xe0 ? 3 : *p >= 0xf0 && *p <= 0xf4 ? 4 : 0;
-    for (size_t i = 1; i < length; i++)
-        if ((p[i] & 0xc0) != 0x80) return 0;
-    /* Overlong forms, surrogates, and values above U+10FFFF. */
-    if ((*p == 0xe0 && p[1] < 0xa0) || (*p == 0xed && p[1] > 0x9f) || (*p == 0xf0 && p[1] < 0x90) || (*p == 0xf4 && p[1] > 0x8f)) return 0;
-    return length;
-}
-
 /* Reported values may be any bytes, or cut in the middle of a character. */
 void print_json_string(FILE *out, const char *value)
 {
     fputc('"', out);
     for (const unsigned char *p = (const unsigned char *)value; *p; )
     {
-        size_t length = utf8_length(p);
+        size_t length = lcs_utf8_length(p);
         if (!length) { fputs("\\ufffd", out); p++; continue; }
         if (*p == '"' || *p == '\\') fprintf(out, "\\%c", *p);
         else if (*p == '\n') fputs("\\n", out);

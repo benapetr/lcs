@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Petr Bena <petr@bena.rocks>
 
 #include "log.h"
+#include "util.h"
 
 #include <errno.h>
 #include <poll.h>
@@ -119,12 +120,35 @@ static void deliver(int priority, const char *label, const char *text, bool *los
         *lost = true;
 }
 
+/* Texts may come from other hosts. Neither line ends nor other control
+ * characters, which UTF-8 has as well, or invalid bytes get into the log. */
+static void escape_text(char *line, size_t size, const char *text)
+{
+    size_t used = 0;
+    for (const unsigned char *p = (const unsigned char *)text; *p; )
+    {
+        size_t length = lcs_utf8_length(p);
+        bool control = *p < 0x20 || *p == 0x7f || (*p == 0xc2 && length && p[1] < 0xa0);
+        if (used + 9 > size)
+            break;
+        for (size_t end = length ? length : 1; end > 0; end--, p++)
+        {
+            if (length && !control)
+                line[used++] = (char)*p;
+            else
+                used += (size_t)snprintf(line + used, 5, "\\x%02x", *p);
+        }
+    }
+    line[used] = '\0';
+}
+
 static void log_v(int priority, const char *label, const char *fmt, va_list ap)
 {
-    char text[LINE_MAX_BYTES];
+    char raw[LINE_MAX_BYTES], text[LINE_MAX_BYTES];
     int saved_errno = errno;
     bool lost = false;
-    vsnprintf(text, sizeof(text), fmt, ap);
+    vsnprintf(raw, sizeof(raw), fmt, ap);
+    escape_text(text, sizeof(text), raw);
     deliver(priority, label, text, &lost);
     if (lost)
         g_lost++;

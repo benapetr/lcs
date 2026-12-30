@@ -13,6 +13,7 @@ char *lcs_trim(char *s);
 int lcs_parse_u32(const char *s, uint32_t *out);
 int lcs_parse_u16(const char *s, uint16_t *out);
 int lcs_valid_name(const char *s);
+size_t lcs_utf8_length(const unsigned char *p);
 int lcs_mkdir_parent(const char *path, mode_t mode);
 uint64_t lcs_random_u64(void);
 /* Random (version 4) identity from the kernel; fails rather than degrading. */
