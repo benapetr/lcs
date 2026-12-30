@@ -17,7 +17,7 @@ grep -Fq 'state: unknown' "$TEST_TMP/status.txt" || die 'missing text request st
 for id in '' 'bad/id' "$(printf '%064d' 1)"; do
     result=0
     "$LCS" -s "$TEST_TMP/nonexistent.sock" --json config request-status "$id" >"$TEST_TMP/invalid.json" 2>/dev/null || result=$?
-    [[ "$result" == 2 && ! -s "$TEST_TMP/invalid.json" ]] || die 'invalid ID did not fail locally with usage status'
+    [[ "$result" == 2 ]] && grep -Fq 'invalid request ID' "$TEST_TMP/invalid.json" || die 'invalid ID did not fail locally with usage status'
 done
 python3 - "$(node_socket node1)" "$LCS" "$TEST_TMP/fake.sock" <<'PY'
 import json, os, socket, struct, subprocess, sys, threading
@@ -73,8 +73,8 @@ for mode in ('unknown', 'reserved', 'committed', 'applied', 'recovery', 'short',
             assert view['history'] == ('recovery-required' if mode == 'recovery' else 'available')
             assert view['value_revision'] == (8 if mode in ('reserved', 'committed', 'applied') else None)
         else:
-            assert result.returncode == 1 and not result.stdout, (mode, result)
-            if mode == 'old-daemon': assert b'unsupported request' in result.stderr
+            assert result.returncode == 1 and not json.loads(result.stdout)['ok'] and not result.stderr, (mode, result)
+            if mode == 'old-daemon': assert json.loads(result.stdout)['message'] == 'unsupported request'
 PY
 for file in requests.json agreement.json application.json activation.json barrier.json; do
     [[ ! -e "$(node_config node1).state/$file" ]] || die 'request query initialized distributed history'

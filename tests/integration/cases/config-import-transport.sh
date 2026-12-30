@@ -34,8 +34,9 @@ for mode in ('disconnect','old-daemon'):
         thread=threading.Thread(target=serve); thread.start()
         result=subprocess.run([cli,'-s',path,'--json','--request-id','import-transport','config','import',str(source)],capture_output=True,timeout=5)
         thread.join(5); assert not thread.is_alive() and not errors,errors
-        assert result.returncode==3,(mode,result)
+        assert result.returncode==(3 if mode=='disconnect' else 1),(mode,result)
         response=json.loads(result.stdout)
-        assert response['request_id']=='import-transport' and response['result']=='unknown' and response['committed_revision'] is None,response
+        assert response['request_id']=='import-transport' and response['result']==('unknown' if mode=='disconnect' else 'rejected') and response['committed_revision'] is None,response
+        assert response['code']==('daemon-unreachable' if mode=='disconnect' else 'daemon-too-old'),response
 PY
-log 'import disconnect and unsupported-daemon transport retain structured unknown outcomes'
+log 'import disconnect and unsupported-daemon transport are reported correctly'

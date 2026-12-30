@@ -382,7 +382,7 @@ Options:
 | Option | Description |
 |--------|-------------|
 | `-s SOCKET`, `--socket SOCKET` | Connect to this local `lcsd` Unix socket instead of `/run/lcs/lcsd.sock`. Useful for tests, multiple local daemons, or non-default packaging paths. |
-| `-j`, `--json` | Print JSON, for scripts. |
+| `-j`, `--json` | Print JSON, for scripts. Failures are JSON on standard output, too, with a [code](cli-diagnostics.md); only wrong usage is explained as text. |
 | `--request-id ID`, `--expected-revision N`, `--expected-digest SHA256` | Repeat or guard a change of resources, see [repeating a command safely](resource-json.md#repeating-a-command-safely). |
 | `-c CONFIG`, `--config CONFIG` | Configuration file for `config validate`. The default is `/etc/lcs/lcs.conf`. |
 | `--version`, `-V` | Print the CLI version and exit. |
@@ -454,8 +454,8 @@ General `lcs` exit status:
 |------|---------|
 | `0` | Command succeeded. For `nrpe`, this means OK. |
 | `1` | Command failed or was rejected, or the daemon could not be reached. For `nrpe`, this means WARNING. |
-| `2` | Invalid command-line arguments. For `nrpe`, this means CRITICAL. For changes of resources and `config import`, also: the change is decided, but not in use on this host yet. |
-| `3` | For `nrpe`, UNKNOWN: local status cannot be read. For changes of resources and `config import`: the outcome is unknown, and the change may still be made. |
+| `2` | Invalid command-line arguments. For `nrpe`, this means CRITICAL. For changes of resources, hosts and timing, and `config import`, also: the change is decided, but not in use on this host yet. |
+| `3` | For `nrpe`, UNKNOWN: local status cannot be read. For changes of resources, hosts and timing, and `config import`: the outcome is unknown, and the change may still be made. |
 
 ---
 

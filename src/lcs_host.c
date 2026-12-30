@@ -15,24 +15,6 @@
 
 #define SYNC_TIMEOUT_MS 60000u
 
-static int failure(bool json_output, const char *format, ...)
-{
-    char message[512];
-    va_list arguments; va_start(arguments, format);
-    vsnprintf(message, sizeof(message), format, arguments);
-    va_end(arguments);
-    if (json_output) { lcs_diagnostic_t none = {0}; print_cli_response_json(false, message, &none); }
-    else fprintf(stderr, "lcs: %s\n", message);
-    return 1;
-}
-
-static int failure_code(bool json_output, const lcs_diagnostic_t *diagnostic)
-{
-    if (json_output) print_cli_response_json(false, diagnostic_message(diagnostic->code), diagnostic);
-    else { fprintf(stderr, "lcs: "); diagnostic_print(stderr, diagnostic); }
-    return 1;
-}
-
 static int success(bool json_output, const char *format, const char *name)
 {
     char message[256]; snprintf(message, sizeof(message), format, name);
@@ -44,6 +26,7 @@ static int success(bool json_output, const char *format, const char *name)
 static int submit(const char *socket_path, int argc, const char *const *argv, lcs_config_mutation_result_t *response)
 {
     lcs_config_mutation_t *request = calloc(1, sizeof(*request));
+    *response = (lcs_config_mutation_result_t){.result = LCS_CONFIG_MUTATION_REJECTED, .diagnostic.code = LCS_DIAG_OUT_OF_MEMORY};
     if (!request) return -1;
     request->argc = argc;
     for (int i = 0; i < argc; i++) request->argv[i] = argv[i];
@@ -74,8 +57,7 @@ static json_t *join_data(const char *socket_path, char **text, uint32_t *length,
 {
     for (;;)
     {
-        char message[256];
-        *text = cli_export(socket_path, LCS_CONFIG_EXPORT_JOIN, length, message, diagnostic);
+        *text = cli_export(socket_path, LCS_CONFIG_EXPORT_JOIN, length, diagnostic);
         json_error_t error;
         json_t *root = *text ? json_loadb(*text, *length, 0, &error) : NULL;
         if (root) return root;
@@ -153,7 +135,7 @@ static const char *string_of(json_t *object, const char *key)
 static int refused(json_t *answer, const char *address, bool json_output)
 {
     const char *error = string_of(answer, "error");
-    return failure(json_output, "cannot add %s: %s", address,
+    return cli_error(json_output, "cannot add %s: %s", address,
         !strcmp(error, "cluster-name") ? "it is configured for a cluster with another name" :
         !strcmp(error, "secret") ? "its cluster secret differs" :
         !strcmp(error, "host-name") ? string_of(answer, "message") : "it refused the request");
@@ -192,25 +174,25 @@ static json_t *pair_when_waiting(const char *address, const char *port, json_t *
 
 static int host_add(const char *socket_path, int argc, char **argv, bool json_output)
 {
-    if (argc < 1 || strchr(argv[0], '=')) return 2;
+    if (argc < 1 || strchr(argv[0], '=')) return CLI_USAGE;
     const char *address = argv[0], *port = "3322", *role = "full-member";
     for (int i = 1; i < argc; i++)
         if (!strncmp(argv[i], "port=", 5) && argv[i][5]) port = argv[i] + 5;
         else if (!strcmp(argv[i], "role=full-member") || !strcmp(argv[i], "role=quorum-only")) role = argv[i] + 5;
-        else return 2;
+        else return CLI_USAGE;
     uint64_t deadline = lcs_now_ms() + SYNC_TIMEOUT_MS;
     char *text = NULL, error[256]; uint32_t length; lcs_diagnostic_t diagnostic;
     json_t *snapshot = NULL, *join = join_data(socket_path, &text, &length, deadline, &diagnostic), *answer = NULL;
     lcs_config_mutation_result_t response;
     int result = 1;
-    if (!join) { result = failure_code(json_output, &diagnostic); goto out; }
+    if (!join) { result = cli_failure(json_output, &diagnostic); goto out; }
     answer = pair(address, port, join, 0, 0, error, sizeof(error));
-    if (!answer) { result = failure(json_output, "cannot reach %s port %s: %s", address, port, error); goto out; }
+    if (!answer) { result = cli_error(json_output, "cannot reach %s port %s: %s", address, port, error); goto out; }
     if (*string_of(answer, "error")) { result = refused(answer, address, json_output); goto out; }
     const char *name = string_of(answer, "name"), *key = string_of(answer, "pair_key"), *uuid = string_of(join, "uuid");
     bool waiting = !strcmp(string_of(answer, "state"), "waiting");
     if (!waiting && strcmp(string_of(answer, "uuid"), uuid))
-    { result = failure(json_output, "cannot add %s: it already belongs to another cluster", name); goto out; }
+    { result = cli_error(json_output, "cannot add %s: it already belongs to another cluster", name); goto out; }
     json_error_t parse;
     snapshot = json_loads(string_of(join, "snapshot"), 0, &parse);
     json_t *known = find_host(snapshot, &name, key);
@@ -219,7 +201,7 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
         json_t *later = pair_when_waiting(address, port, join, snapshot, json_integer_value(json_object_get(answer, "id")), deadline);
         if (!later)
         {
-            result = failure(json_output, "host %s was removed but has not noticed it yet; check that it can reach the other hosts, then run the same command again", name);
+            result = cli_error(json_output, "host %s was removed but has not noticed it yet; check that it can reach the other hosts, then run the same command again", name);
             goto out;
         }
         json_decref(answer); answer = later;
@@ -229,14 +211,14 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
     }
     if (known && (!json_object_get(known, "joining") || strcmp(string_of(known, "pair_key"), key)))
     {
-        result = failure(json_output, waiting ? "host %s is already in the cluster; if it was reinstalled or removed, run lcs host remove %s first" :
+        result = cli_error(json_output, waiting ? "host %s is already in the cluster; if it was reinstalled or removed, run lcs host remove %s first" :
             "host %s is already in the cluster", name, name);
         goto out;
     }
     if (known && (strcmp(string_of(known, "role"), role) || strcmp(string_of(known, "address"), address) ||
         json_integer_value(json_object_get(known, "port")) != strtol(port, NULL, 10)))
     {
-        result = failure(json_output, "host %s is already being added as %s at %s port %lld; repeat the command with these values, or run lcs host remove %s first",
+        result = cli_error(json_output, "host %s is already being added as %s at %s port %lld; repeat the command with these values, or run lcs host remove %s first",
             name, string_of(known, "role"), string_of(known, "address"), (long long)json_integer_value(json_object_get(known, "port")), name);
         goto out;
     }
@@ -246,19 +228,19 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
         snprintf(options[0], sizeof(options[0]), "address=%s", address); snprintf(options[1], sizeof(options[1]), "port=%s", port);
         snprintf(options[2], sizeof(options[2]), "role=%s", role); snprintf(options[3], sizeof(options[3]), "pair_key=%s", key);
         const char *arguments[] = {"host", "add", name, options[0], options[1], options[2], options[3]};
-        if (submit_patiently(socket_path, 7, arguments, deadline, &response)) { result = failure_code(json_output, &response.diagnostic); goto out; }
+        if (submit_patiently(socket_path, 7, arguments, deadline, &response)) { result = cli_change_failure(json_output, &response); goto out; }
         json_decref(join); free(text);
         join = join_data(socket_path, &text, &length, deadline, &diagnostic);
-        if (!join) { result = failure_code(json_output, &diagnostic); goto out; }
+        if (!join) { result = cli_failure(json_output, &diagnostic); goto out; }
     }
     if (waiting && send_join(address, port, text, length, error, sizeof(error)))
-    { result = failure(json_output, "%s did not join: %s; run the same command again to retry", name, error); goto out; }
+    { result = cli_error(json_output, "%s did not join: %s; run the same command again to retry", name, error); goto out; }
     const char *arguments[] = {"host", "ready", name};
     if (submit_patiently(socket_path, 3, arguments, deadline, &response))
     {
         result = response.diagnostic.code == LCS_DIAG_HOST_NOT_READY ?
-            failure(json_output, "host %s joined but did not synchronize yet; check its log and that it can reach the other hosts, then run the same command again", name) :
-            failure_code(json_output, &response.diagnostic);
+            cli_error(json_output, "host %s joined but did not synchronize yet; check its log and that it can reach the other hosts, then run the same command again", name) :
+            cli_change_failure(json_output, &response);
         goto out;
     }
     result = success(json_output, "host %s added", name);
@@ -269,11 +251,11 @@ out:
 
 static int host_remove(const char *socket_path, int argc, char **argv, bool force, bool json_output)
 {
-    if (argc < 1 || argc > LCS_MAX_NODES || (argc > 1 && !force)) return 2;
+    if (argc < 1 || argc > LCS_MAX_NODES || (argc > 1 && !force)) return CLI_USAGE;
     const char *arguments[LCS_MAX_NODES + 3] = {"host", force ? "force-remove" : "remove"};
     for (int i = 0; i < argc; i++) arguments[i + 2] = argv[i];
     lcs_config_mutation_result_t response;
-    if (submit(socket_path, argc + 2, arguments, &response)) return failure_code(json_output, &response.diagnostic);
+    if (submit(socket_path, argc + 2, arguments, &response)) return cli_change_failure(json_output, &response);
     char names[200] = "";
     for (int i = 0; i < argc; i++)
         snprintf(names + strlen(names), sizeof(names) - strlen(names), "%s%s", i ? ", " : "", argv[i]);
@@ -289,13 +271,13 @@ static int by_id(const void *a, const void *b)
 
 static int host_list(const char *socket_path, bool json_output)
 {
-    uint32_t length; char message[256]; lcs_diagnostic_t diagnostic; json_error_t error; cli_host_states_t states;
-    char *text = cli_export(socket_path, LCS_CONFIG_EXPORT_COMMITTED, &length, message, &diagnostic);
-    if (!text) return failure_code(json_output, &diagnostic);
+    uint32_t length; lcs_diagnostic_t diagnostic; json_error_t error; cli_host_states_t states;
+    char *text = cli_export(socket_path, LCS_CONFIG_EXPORT_COMMITTED, &length, &diagnostic);
+    if (!text) return cli_failure(json_output, &diagnostic);
     json_t *root = json_loadb(text, length, 0, &error), *hosts = json_object_get(root, "hosts");
     free(text);
-    if (!hosts) { json_decref(root); diagnostic = (lcs_diagnostic_t){.code = LCS_DIAG_NOT_ACTIVATED}; return failure_code(json_output, &diagnostic); }
-    if (cli_host_states(socket_path, &states)) { json_decref(root); return 1; }
+    if (!hosts) { json_decref(root); diagnostic = (lcs_diagnostic_t){.code = LCS_DIAG_NOT_ACTIVATED}; return cli_failure(json_output, &diagnostic); }
+    if (cli_host_states(socket_path, &states, &diagnostic)) { json_decref(root); return cli_failure(json_output, &diagnostic); }
     void *items[LCS_MAX_NODES]; size_t count = 0;
     for (void *i = json_object_iter(hosts); i && count < LCS_MAX_NODES; i = json_object_iter_next(hosts, i)) items[count++] = i;
     qsort(items, count, sizeof(items[0]), by_id);
@@ -326,47 +308,37 @@ static int host_list(const char *socket_path, bool json_output)
 
 int cmd_host(const char *socket_path, int argc, char **argv, bool force, bool json_output)
 {
-    if (argc < 1) return 2;
+    if (argc < 1) return CLI_USAGE;
     if (!strcmp(argv[0], "remove")) return host_remove(socket_path, argc - 1, argv + 1, force, json_output);
-    if (force) return 2;
+    if (force) return CLI_USAGE;
     if (!strcmp(argv[0], "add")) return host_add(socket_path, argc - 1, argv + 1, json_output);
     if (!strcmp(argv[0], "list") && argc == 1) return host_list(socket_path, json_output);
-    return 2;
+    return CLI_USAGE;
 }
 
 static int cluster_set(const char *socket_path, int argc, char **argv, bool json_output)
 {
-    if (argc < 1 || argc > 3) return 2;
+    if (argc < 1 || argc > 3) return CLI_USAGE;
     const char *arguments[5] = {"cluster", "set"};
     for (int i = 0; i < argc; i++) arguments[i + 2] = argv[i];
     lcs_config_mutation_result_t response;
-    if (submit(socket_path, argc + 2, arguments, &response)) return failure_code(json_output, &response.diagnostic);
+    if (submit(socket_path, argc + 2, arguments, &response)) return cli_change_failure(json_output, &response);
     return success(json_output, "cluster timing %s", response.result == LCS_CONFIG_MUTATION_UNCHANGED ? "unchanged" : "changed");
 }
 
 int cmd_cluster(const char *socket_path, int argc, char **argv, bool json_output)
 {
     if (argc > 1 && !strcmp(argv[0], "set")) return cluster_set(socket_path, argc - 1, argv + 1, json_output);
-    if (argc < 1 || argc > 2 || strcmp(argv[0], "init") || (argc == 2 && (strncmp(argv[1], "address=", 8) || !argv[1][8]))) return 2;
+    if (argc < 1 || argc > 2 || strcmp(argv[0], "init") || (argc == 2 && (strncmp(argv[1], "address=", 8) || !argv[1][8]))) return CLI_USAGE;
     const char *address = argc == 2 ? argv[1] + 8 : "";
-    int fd = connect_socket(socket_path);
-    if (fd < 0) return 1;
-    static unsigned char payload[LCS_MAX_FRAME]; lcs_frame_header_t header;
-    int32_t status = -1; char message[256]; lcs_diagnostic_t diagnostic = {0};
-    bool answered = strlen(address) <= LCS_ADDR_MAX &&
-        !lcs_write_frame(fd, LCS_MSG_CLUSTER_INIT_REQ, lcs_next_seq(), address, (uint32_t)strlen(address)) &&
-        lcs_read_frame(fd, &header, payload, sizeof(payload)) > 0 &&
-        !decode_cli_simple(payload, header.length, &status, message, sizeof(message), &diagnostic);
-    close(fd);
-    if (!answered) return failure(json_output, "the daemon did not answer; check its log");
-    if (status)
-        return *diagnostic.value ? failure(json_output, "%s: %s", diagnostic_message(diagnostic.code), diagnostic.value) :
-            failure_code(json_output, &diagnostic);
+    static unsigned char payload[LCS_MAX_FRAME]; uint32_t length; lcs_diagnostic_t diagnostic = {0};
+    if (strlen(address) > LCS_ADDR_MAX) return cli_error(json_output, "the address is too long");
+    if (cli_exchange(socket_path, LCS_MSG_CLUSTER_INIT_REQ, address, strlen(address), LCS_MSG_CLUSTER_INIT_RESP, payload, &length, &diagnostic))
+        return cli_failure(json_output, &diagnostic);
     /* The daemon restarts itself as the first member. */
-    cli_quiet = true;
     for (uint64_t deadline = lcs_now_ms() + SYNC_TIMEOUT_MS; lcs_now_ms() < deadline; usleep(250000))
     {
-        uint32_t length; char *text = cli_export(socket_path, LCS_CONFIG_EXPORT_JOIN, &length, message, &diagnostic);
+        char *text = cli_export(socket_path, LCS_CONFIG_EXPORT_JOIN, &length, &diagnostic);
         json_error_t error; json_t *root = text ? json_loadb(text, length, 0, &error) : NULL;
         free(text);
         if (!root) continue;
@@ -374,5 +346,5 @@ int cmd_cluster(const char *socket_path, int argc, char **argv, bool json_output
         json_decref(root);
         return result;
     }
-    return failure(json_output, "the cluster was created, but it is not ready yet; check lcs status and the daemon log");
+    return cli_error(json_output, "the cluster was created, but it is not ready yet; check lcs status and the daemon log");
 }

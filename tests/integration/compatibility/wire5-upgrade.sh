@@ -63,7 +63,7 @@ for n in s["nodes"]:
 if "$LCS" -s "$(node_socket node2)" config status >"$TEST_TMP/old-command.log" 2>&1; then
     die "old daemon unexpectedly accepted the new local command"
 fi
-grep -Fq 'unsupported local CLI message' "$TEST_TMP/old-command.log" || die "new CLI did not explain old-daemon rejection"
+grep -Fq 'too old for this command' "$TEST_TMP/old-command.log" || die "new CLI did not explain old-daemon rejection"
 # Released ordinary replies retain their legacy text codec. This is separate
 # from the unreleased dynamic formats, which have no compatibility decoder.
 legacy_result=0

@@ -13,6 +13,7 @@
 
 #include <errno.h>
 #include <getopt.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +24,6 @@
 
 static bool colors_enabled;
 static bool verbose_output;
-bool cli_quiet;
 
 #define COLOR_RESET "\033[0m"
 #define COLOR_BOLD "\033[1m"
@@ -80,24 +80,22 @@ static void usage(FILE *out)
     fprintf(out, "\nColors are enabled on terminals. Use --no-colors to disable them.\n");
 }
 
-int connect_socket(const char *path)
+static void unreachable(lcs_diagnostic_t *diagnostic, const char *path, const char *reason)
 {
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0)
-        return -1;
+    char detail[sizeof(diagnostic->value)];
+    snprintf(detail, sizeof(detail), "%s: %s", path, reason);
+    lcs_diagnostic_set(diagnostic, LCS_DIAG_DAEMON_UNREACHABLE, NULL, NULL, detail);
+}
 
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
+static int connect_socket(const char *path, lcs_diagnostic_t *diagnostic)
+{
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0)
-    {
-        int saved_errno = errno;
-        close(fd);
-        if (!cli_quiet) fprintf(stderr, "lcs: failed to connect to %s: %s\n", path, strerror(saved_errno));
-        return -1;
-    }
-    return fd;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd >= 0 && !connect(fd, (struct sockaddr *)&addr, sizeof(addr))) return fd;
+    unreachable(diagnostic, path, strerror(errno));
+    if (fd >= 0) close(fd);
+    return -1;
 }
 
 static const char *role_name(uint16_t role)
@@ -118,41 +116,32 @@ static const char *node_state_name(uint8_t state)
     }
 }
 
+/* The bytes of the UTF-8 character at p, or 0 if there is none. */
+static size_t utf8_length(const unsigned char *p)
+{
+    if (*p < 0x80) return 1;
+    size_t length = *p >= 0xc2 && *p <= 0xdf ? 2 : (*p & 0xf0) == 0xe0 ? 3 : *p >= 0xf0 && *p <= 0xf4 ? 4 : 0;
+    for (size_t i = 1; i < length; i++)
+        if ((p[i] & 0xc0) != 0x80) return 0;
+    /* Overlong forms, surrogates, and values above U+10FFFF. */
+    if ((*p == 0xe0 && p[1] < 0xa0) || (*p == 0xed && p[1] > 0x9f) || (*p == 0xf0 && p[1] < 0x90) || (*p == 0xf4 && p[1] > 0x8f)) return 0;
+    return length;
+}
+
+/* Reported values may be any bytes, or cut in the middle of a character. */
 void print_json_string(FILE *out, const char *value)
 {
     fputc('"', out);
-    for (const unsigned char *p = (const unsigned char *)value; *p; p++)
+    for (const unsigned char *p = (const unsigned char *)value; *p; )
     {
-        switch (*p)
-        {
-            case '"':
-                fputs("\\\"", out);
-                break;
-            case '\\':
-                fputs("\\\\", out);
-                break;
-            case '\b':
-                fputs("\\b", out);
-                break;
-            case '\f':
-                fputs("\\f", out);
-                break;
-            case '\n':
-                fputs("\\n", out);
-                break;
-            case '\r':
-                fputs("\\r", out);
-                break;
-            case '\t':
-                fputs("\\t", out);
-                break;
-            default:
-                if (*p < 0x20)
-                    fprintf(out, "\\u%04x", *p);
-                else
-                    fputc(*p, out);
-                break;
-        }
+        size_t length = utf8_length(p);
+        if (!length) { fputs("\\ufffd", out); p++; continue; }
+        if (*p == '"' || *p == '\\') fprintf(out, "\\%c", *p);
+        else if (*p == '\n') fputs("\\n", out);
+        else if (*p == '\t') fputs("\\t", out);
+        else if (*p < 0x20) fprintf(out, "\\u%04x", *p);
+        else fwrite(p, 1, length, out);
+        p += length;
     }
     fputc('"', out);
 }
@@ -211,8 +200,8 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_ADMISSION_PENDING: return "decision committed; local admission incomplete. Inspect config status and query request-status for this ID";
         case LCS_DIAG_HISTORY_RECOVERY: return "outcome unknown; request history requires recovery. Retain state and inspect config status before retrying this ID";
         case LCS_DIAG_OUTCOME_UNKNOWN: return "outcome unknown; storage/consensus may still complete. Query or retry this request ID on the original node";
-        case LCS_DIAG_TRANSPORT_UNKNOWN: return "transport outcome unknown; query or retry this request ID on the original node";
-        case LCS_DIAG_INVALID_RESPONSE: return "unsupported or invalid response; outcome unknown, query this ID on the original node";
+        case LCS_DIAG_TRANSPORT_UNKNOWN: return "lcsd did not answer, so the outcome is unknown; query or retry a change with its request ID on this node";
+        case LCS_DIAG_INVALID_RESPONSE: return "lcsd gave an unsupported or invalid answer, so the outcome is unknown; query a change with its request ID on this node";
         case LCS_DIAG_OPERATION_FAILED: return "operation failed; inspect resource status and daemon logs";
         case LCS_DIAG_RELOAD_FROZEN: return "nothing to reload: hosts, groups and resources are managed with lcs commands, not in the configuration file. Restart lcsd to apply changes in [cluster]";
         case LCS_DIAG_RELOAD_UNSUPPORTED: return "the current online quorum does not support resource reload";
@@ -244,6 +233,8 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_INVALID_TIMING: return "lease_ms and peer_timeout_ms must be 500 to 300000, renew_ms 100 to 300000 and lower than lease_ms";
         case LCS_DIAG_MOVE_FAILED: return "the move failed";
         case LCS_DIAG_MOVE_STARTED: return "the resource was moved and is still starting; lcs status shows when it runs";
+        case LCS_DIAG_DAEMON_UNREACHABLE: return "cannot reach lcsd on this host";
+        case LCS_DIAG_DAEMON_TOO_OLD: return "lcsd on this host is too old for this command; upgrade and restart it";
         default: return "unrecognized server error code; inspect daemon logs";
     }
 }
@@ -307,14 +298,20 @@ static void diagnostic_data(FILE *out, const char *value)
         if (*p < 32 || *p == 127) fprintf(out, "\\x%02x", *p);
         else fputc(*p, out);
 }
+/* Version 1.1 answers with a text instead of a code. */
+static bool is_text_answer(const lcs_diagnostic_t *d) { return d->code == LCS_DIAG_OPERATION_FAILED && *d->value && !*d->field; }
+
 void diagnostic_print(FILE *out, const lcs_diagnostic_t *d)
 {
+    if (is_text_answer(d)) { diagnostic_data(out, d->value); fputc('\n', out); return; }
     fprintf(out, "%s", diagnostic_message(d->code));
     if (!strcmp(lcs_diagnostic_name(d->code), "unknown-error")) fprintf(out, " (code %u)", d->code);
     bool host = (d->code >= LCS_DIAG_HOST_EXISTS && d->code <= LCS_DIAG_ONE_HOST) || (d->code == LCS_DIAG_UNKNOWN_NODE && !*d->field);
     if (*d->subject) { fprintf(out, host ? " [host: " : " [resource/group: "); diagnostic_data(out, d->subject); fputc(']', out); }
     if (*d->field) { fprintf(out, " [field: "); diagnostic_data(out, d->field); fputc(']', out); }
-    if (*d->value && d->code == LCS_DIAG_MOVE_FAILED) { fprintf(out, ": "); diagnostic_data(out, d->value); }
+    bool cause = d->code == LCS_DIAG_MOVE_FAILED || d->code == LCS_DIAG_CLUSTER_INIT_FAILED ||
+        d->code == LCS_DIAG_DAEMON_UNREACHABLE || d->code == LCS_DIAG_TRANSPORT_UNKNOWN;
+    if (*d->value && cause) { fprintf(out, ": "); diagnostic_data(out, d->value); }
     else if (*d->value) { fprintf(out, " [value: "); diagnostic_data(out, d->value); fputc(']', out); }
     if (d->line) fprintf(out, " [line: %u]", d->line);
     fprintf(out, "\n");
@@ -322,13 +319,6 @@ void diagnostic_print(FILE *out, const lcs_diagnostic_t *d)
     if (example) fprintf(out, "Example: %s\n", example);
 }
 
-
-static void print_simple_response_json(bool ok, const char *message)
-{
-    printf("{\"ok\":%s,\"message\":", ok ? "true" : "false");
-    print_json_string(stdout, message);
-    printf("}\n");
-}
 
 /* Only released ordinary responses have a text fallback. Dynamic responses
  * have one current codec and never decode the previous unreleased format. */
@@ -345,13 +335,66 @@ int decode_cli_simple(const void *payload, size_t length, int32_t *status,
         return 0;
     }
     int result = lcs_decode_simple_resp(payload, length, status, message, cap);
-    if (!result) lcs_diagnostic_set(diagnostic, *status == 0 ? LCS_DIAG_OK : LCS_DIAG_OPERATION_FAILED, NULL, NULL, NULL);
+    if (!result && !strcmp(message, "unsupported local CLI message")) lcs_diagnostic_set(diagnostic, LCS_DIAG_DAEMON_TOO_OLD, NULL, NULL, NULL);
+    else if (!result) lcs_diagnostic_set(diagnostic, *status == 0 ? LCS_DIAG_OK : LCS_DIAG_OPERATION_FAILED, NULL, NULL, *status ? message : NULL);
     return result;
 }
 void print_cli_response_json(bool ok, const char *message, const lcs_diagnostic_t *diagnostic)
 {
     printf("{\"ok\":%s,\"message\":", ok ? "true" : "false"); print_json_string(stdout, message);
     diagnostic_json_fields(diagnostic); puts("}");
+}
+
+int cli_error(bool json_output, const char *format, ...)
+{
+    char message[512];
+    va_list arguments; va_start(arguments, format);
+    vsnprintf(message, sizeof(message), format, arguments);
+    va_end(arguments);
+    if (json_output) print_cli_response_json(false, message, &(lcs_diagnostic_t){.code = LCS_DIAG_OPERATION_FAILED});
+    else fprintf(stderr, "lcs: %s\n", message);
+    return 1;
+}
+
+int cli_failure(bool json_output, const lcs_diagnostic_t *diagnostic)
+{
+    if (json_output)
+        print_cli_response_json(false, is_text_answer(diagnostic) ? diagnostic->value : diagnostic_message(diagnostic->code), diagnostic);
+    else { fprintf(stderr, "lcs: "); diagnostic_print(stderr, diagnostic); }
+    return 1;
+}
+
+int cli_exchange(const char *socket_path, uint16_t type, const void *request, size_t request_length, uint16_t answer_type,
+                 unsigned char payload[LCS_MAX_FRAME], uint32_t *length, lcs_diagnostic_t *diagnostic)
+{
+    int fd = connect_socket(socket_path, diagnostic);
+    if (fd < 0) return -1;
+    uint32_t seq = lcs_next_seq(); lcs_frame_header_t header; int32_t status; char message[256];
+    int result = -1;
+    if (lcs_write_frame(fd, type, seq, request, (uint32_t)request_length)) unreachable(diagnostic, socket_path, lcs_protocol_error());
+    else if (lcs_read_frame(fd, &header, payload, LCS_MAX_FRAME) <= 0)
+        lcs_diagnostic_set(diagnostic, LCS_DIAG_TRANSPORT_UNKNOWN, NULL, NULL, lcs_protocol_error());
+    else if (header.seq == seq && header.type == answer_type) { *length = header.length; result = 0; }
+    else if (header.seq != seq || header.type != LCS_MSG_ERROR ||
+        decode_cli_simple(payload, header.length, &status, message, sizeof(message), diagnostic) || !diagnostic->code)
+        lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_RESPONSE, NULL, NULL, NULL);
+    close(fd);
+    return result;
+}
+
+/* A request whose answer is only a status. */
+static int simple_command(const char *socket_path, uint16_t type, const void *request, size_t request_length, uint16_t answer_type, bool json_output)
+{
+    unsigned char payload[LCS_MAX_FRAME]; uint32_t length; int32_t status; char message[256]; lcs_diagnostic_t diagnostic = {0};
+    if (cli_exchange(socket_path, type, request, request_length, answer_type, payload, &length, &diagnostic)) return cli_failure(json_output, &diagnostic);
+    if (decode_cli_simple(payload, length, &status, message, sizeof(message), &diagnostic))
+        lcs_diagnostic_set(&diagnostic, LCS_DIAG_INVALID_RESPONSE, NULL, NULL, NULL);
+    else if (!status)
+    {
+        if (json_output) print_cli_response_json(true, message, &diagnostic); else puts(message);
+        return fflush(stdout) ? 1 : 0;
+    }
+    return cli_failure(json_output, &diagnostic);
 }
 
 typedef struct
@@ -509,45 +552,10 @@ static void print_status_json(const status_snapshot_t *status)
     printf("]}\n");
 }
 
-static int fetch_status(const char *socket_path, status_snapshot_t *status)
+static int decode_status(const unsigned char *payload, uint32_t length, status_snapshot_t *status)
 {
-    int fd = connect_socket(socket_path);
-    if (fd < 0)
-        return 1;
-
-    uint32_t seq = lcs_next_seq();
-    if (lcs_write_frame(fd, LCS_MSG_STATUS_REQ, seq, NULL, 0) != 0)
-    {
-        fprintf(stderr, "lcs: failed to send status request: %s\n", lcs_protocol_error());
-        close(fd);
-        return 1;
-    }
-    unsigned char payload[LCS_MAX_FRAME];
-    lcs_frame_header_t hdr;
-    int read_rc = lcs_read_frame(fd, &hdr, payload, sizeof(payload));
-    if (read_rc <= 0)
-    {
-        fprintf(stderr, "lcs: invalid status response: %s\n", lcs_protocol_error());
-        close(fd);
-        return 1;
-    }
-    if (hdr.type == LCS_MSG_ERROR)
-    {
-        int32_t result; char message[256]; lcs_diagnostic_t diagnostic = {0};
-        close(fd);
-        if (decode_cli_simple(payload, hdr.length, &result, message, sizeof(message), &diagnostic)) fprintf(stderr, "lcs: invalid status response\n");
-        else fprintf(stderr, "lcs: %s\n", diagnostic_message(diagnostic.code));
-        return 1;
-    }
-    if (hdr.type != LCS_MSG_STATUS_RESP)
-    {
-        fprintf(stderr, "lcs: invalid status response: got message type %u, expected %u\n", hdr.type, LCS_MSG_STATUS_RESP);
-        close(fd);
-        return 1;
-    }
-    close(fd);
     lcs_buf_reader_t r;
-    lcs_buf_reader_init(&r, payload, hdr.length);
+    lcs_buf_reader_init(&r, payload, length);
     memset(status, 0, sizeof(*status));
     if (lcs_decode_status_header(&r, &status->node_count, &status->resource_count,
                                  &status->self_node, &status->quorum_needed,
@@ -556,18 +564,13 @@ static int fetch_status(const char *socket_path, status_snapshot_t *status)
                                  &status->effective_protocol) != 0 ||
         status->node_count > LCS_MAX_NODES ||
         status->resource_count > LCS_MAX_RESOURCES)
-    {
-        fprintf(stderr, "lcs: invalid status response header\n");
-        return 1;
-    }
+        return -1;
     for (uint16_t i = 0; i < status->node_count; i++)
     {
         status_node_t *node = &status->nodes[i];
-        if (lcs_decode_status_node(&r, &node->id, &node->role, &node->state, &node->self, node->name, sizeof(node->name)) != 0 || node->id >= status->node_count || node->state > LCS_NODE_ONLINE)
-        {
-            fprintf(stderr, "lcs: invalid status node entry\n");
-            return 1;
-        }
+        if (lcs_decode_status_node(&r, &node->id, &node->role, &node->state, &node->self, node->name, sizeof(node->name)) != 0 ||
+            node->id >= status->node_count || node->state > LCS_NODE_ONLINE)
+            return -1;
     }
     for (uint16_t i = 0; i < status->resource_count; i++)
     {
@@ -587,13 +590,18 @@ static int fetch_status(const char *socket_path, status_snapshot_t *status)
                                   resource->reason,
                                   sizeof(resource->reason)) != 0 ||
             resource->id >= status->resource_count)
-        {
-            fprintf(stderr, "lcs: invalid status resource entry\n");
-            return 1;
-        }
+            return -1;
     }
-    if (r.off != r.len) {
-        fprintf(stderr, "lcs: trailing bytes in status response\n");
+    return r.off == r.len ? 0 : -1;
+}
+
+static int fetch_status(const char *socket_path, status_snapshot_t *status, lcs_diagnostic_t *diagnostic)
+{
+    unsigned char payload[LCS_MAX_FRAME]; uint32_t length;
+    if (cli_exchange(socket_path, LCS_MSG_STATUS_REQ, NULL, 0, LCS_MSG_STATUS_RESP, payload, &length, diagnostic)) return 1;
+    if (decode_status(payload, length, status))
+    {
+        lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_RESPONSE, NULL, NULL, NULL);
         return 1;
     }
     for (size_t i = 0; i < status->resource_count; i++)
@@ -612,10 +620,11 @@ static int fetch_status(const char *socket_path, status_snapshot_t *status)
     return 0;
 }
 
-int cli_host_states(const char *socket_path, cli_host_states_t *states)
+int cli_host_states(const char *socket_path, cli_host_states_t *states, lcs_diagnostic_t *diagnostic)
 {
     status_snapshot_t *status = malloc(sizeof(*status));
-    int result = status ? fetch_status(socket_path, status) : 1;
+    lcs_diagnostic_set(diagnostic, LCS_DIAG_OUT_OF_MEMORY, NULL, NULL, NULL);
+    int result = status ? fetch_status(socket_path, status, diagnostic) : 1;
     memset(states, 0, sizeof(*states));
     for (uint16_t i = 0; !result && i < status->node_count; i++)
     {
@@ -630,9 +639,9 @@ int cli_host_states(const char *socket_path, cli_host_states_t *states)
 
 static int cmd_status(const char *socket_path, bool json_output)
 {
-    status_snapshot_t status;
-    if (fetch_status(socket_path, &status) != 0)
-        return 1;
+    status_snapshot_t status; lcs_diagnostic_t diagnostic = {0};
+    if (fetch_status(socket_path, &status, &diagnostic) != 0)
+        return cli_failure(json_output, &diagnostic);
 
     if (json_output)
     {
@@ -709,9 +718,9 @@ static int cmd_status(const char *socket_path, bool json_output)
 
 static int cmd_resource_list(const char *socket_path, bool json_output)
 {
-    status_snapshot_t status;
-    if (fetch_status(socket_path, &status) != 0)
-        return 1;
+    status_snapshot_t status; lcs_diagnostic_t diagnostic = {0};
+    if (fetch_status(socket_path, &status, &diagnostic) != 0)
+        return cli_failure(json_output, &diagnostic);
 
     char node_names[LCS_MAX_NODES][LCS_NAME_MAX + 1];
     memset(node_names, 0, sizeof(node_names));
@@ -820,9 +829,10 @@ static int cmd_resource_list(const char *socket_path, bool json_output)
 
 static int cmd_nrpe(const char *socket_path, bool json_output)
 {
-    status_snapshot_t status;
-    if (fetch_status(socket_path, &status) != 0)
+    status_snapshot_t status; lcs_diagnostic_t diagnostic = {0};
+    if (fetch_status(socket_path, &status, &diagnostic) != 0)
     {
+        cli_failure(false, &diagnostic); /* The output is one line for the monitoring. */
         if (json_output)
             printf("{\"state\":\"UNKNOWN\",\"ok\":false,\"message\":\"failed to read local lcsd status\"}\n");
         else
@@ -911,63 +921,10 @@ static int cmd_nrpe(const char *socket_path, bool json_output)
 
 static int cmd_clear_conflict(const char *socket_path, const char *vip, bool json_output)
 {
-    int fd = connect_socket(socket_path);
-    if (fd < 0)
-        return 1;
-
-    unsigned char req[LCS_MAX_FRAME];
-    size_t req_len = 0;
-    if (lcs_encode_clear_conflict_req(req, sizeof(req), &req_len, vip) != 0)
-    {
-        fprintf(stderr, "lcs: failed to encode clear-conflict request\n");
-        close(fd);
-        return 1;
-    }
-    uint32_t seq = lcs_next_seq();
-    if (lcs_write_frame(fd, LCS_MSG_CLEAR_CONFLICT_REQ, seq, req, (uint32_t)req_len) != 0)
-    {
-        fprintf(stderr, "lcs: failed to send clear-conflict request: %s\n", lcs_protocol_error());
-        close(fd);
-        return 1;
-    }
-    unsigned char payload[LCS_MAX_FRAME];
-    lcs_frame_header_t hdr;
-    int read_rc = lcs_read_frame(fd, &hdr, payload, sizeof(payload));
-    if (read_rc <= 0)
-    {
-        fprintf(stderr, "lcs: invalid clear-conflict response: %s\n", lcs_protocol_error());
-        close(fd);
-        return 1;
-    }
-    if (hdr.type != LCS_MSG_CLEAR_CONFLICT_RESP && hdr.type != LCS_MSG_ERROR)
-    {
-        fprintf(stderr, "lcs: invalid clear-conflict response: got message type %u, expected %u or %u\n", hdr.type, LCS_MSG_CLEAR_CONFLICT_RESP, LCS_MSG_ERROR);
-        close(fd);
-        return 1;
-    }
-    close(fd);
-    int32_t status = -1;
-    char message[128]; lcs_diagnostic_t diagnostic = {0};
-    if (decode_cli_simple(payload, hdr.length, &status, message, sizeof(message), &diagnostic) != 0)
-    {
-        fprintf(stderr, "lcs: invalid clear-conflict response payload\n");
-        return 1;
-    }
-    if (status != 0)
-    {
-        if (json_output)
-            print_cli_response_json(false, message, &diagnostic);
-        else
-            { fprintf(stderr, "lcs: ");
-                if (diagnostic.code) diagnostic_print(stderr, &diagnostic);
-                else fprintf(stderr, "%s\n", message); }
-        return 1;
-    }
-    if (json_output)
-        print_cli_response_json(true, message, &diagnostic);
-    else
-        printf("%s\n", message);
-    return 0;
+    unsigned char request[LCS_MAX_FRAME]; size_t length = 0;
+    if (lcs_encode_clear_conflict_req(request, sizeof(request), &length, vip))
+        return cli_error(json_output, "resource name is too long");
+    return simple_command(socket_path, LCS_MSG_CLEAR_CONFLICT_REQ, request, length, LCS_MSG_CLEAR_CONFLICT_RESP, json_output);
 }
 
 static int cmd_config_validate(const char *config_path, const char *input_path, bool json_output)
@@ -1013,26 +970,29 @@ result:
     return valid ? 0 : 1;
 }
 
-char *cli_export(const char *socket_path, uint8_t selection, uint32_t *total, char message[256], lcs_diagnostic_t *diagnostic)
+char *cli_export(const char *socket_path, uint8_t selection, uint32_t *total, lcs_diagnostic_t *diagnostic)
 {
     memset(diagnostic, 0, sizeof(*diagnostic));
-    int fd = connect_socket(socket_path);
-    if (fd < 0) { diagnostic->code = LCS_DIAG_TRANSPORT_UNKNOWN; return NULL; }
+    int fd = connect_socket(socket_path, diagnostic);
+    if (fd < 0) return NULL;
     unsigned char payload[LCS_MAX_FRAME]; size_t length;
     uint32_t seq = lcs_next_seq(), received = 0;
-    char *document = NULL;
+    char *document = NULL, message[256];
     lcs_config_export_chunk_t first = {0};
-    if (lcs_config_export_request_encode(selection, payload, sizeof(payload), &length) ||
-        lcs_write_frame(fd, LCS_MSG_CONFIG_EXPORT_REQ, seq, payload, (uint32_t)length)) goto invalid;
+    if (lcs_config_export_request_encode(selection, payload, sizeof(payload), &length)) goto invalid;
+    if (lcs_write_frame(fd, LCS_MSG_CONFIG_EXPORT_REQ, seq, payload, (uint32_t)length))
+    { unreachable(diagnostic, socket_path, lcs_protocol_error()); goto failed; }
     do
     {
         lcs_frame_header_t header;
-        if (lcs_read_frame(fd, &header, payload, sizeof(payload)) <= 0 || header.seq != seq) goto invalid;
+        if (lcs_read_frame(fd, &header, payload, sizeof(payload)) <= 0)
+        { lcs_diagnostic_set(diagnostic, LCS_DIAG_TRANSPORT_UNKNOWN, NULL, NULL, lcs_protocol_error()); goto failed; }
+        if (header.seq != seq) goto invalid;
         if (header.type == LCS_MSG_ERROR)
         {
             int32_t status;
-            if (decode_cli_simple(payload, header.length, &status, message, 256, diagnostic)) goto invalid;
-            free(document); close(fd); return NULL;
+            if (decode_cli_simple(payload, header.length, &status, message, sizeof(message), diagnostic) || !diagnostic->code) goto invalid;
+            goto failed;
         }
         lcs_config_export_chunk_t chunk; const void *data; size_t size;
         if (header.type != LCS_MSG_CONFIG_EXPORT_CHUNK ||
@@ -1041,7 +1001,7 @@ char *cli_export(const char *socket_path, uint8_t selection, uint32_t *total, ch
         if (!document)
         {
             first = chunk; document = malloc((size_t)first.total + 1u);
-            if (!document) goto invalid;
+            if (!document) { lcs_diagnostic_set(diagnostic, LCS_DIAG_OUT_OF_MEMORY, NULL, NULL, NULL); goto failed; }
         }
         if (chunk.total != first.total || chunk.revision != first.revision || chunk.authority != first.authority) goto invalid;
         memcpy(document + received, data, size); received += (uint32_t)size;
@@ -1050,47 +1010,30 @@ char *cli_export(const char *socket_path, uint8_t selection, uint32_t *total, ch
     document[received] = 0; *total = received;
     return document;
 invalid:
-    diagnostic->code = LCS_DIAG_INVALID_RESPONSE;
+    lcs_diagnostic_set(diagnostic, LCS_DIAG_INVALID_RESPONSE, NULL, NULL, NULL);
+failed:
     free(document); close(fd); return NULL;
 }
 
-static int cmd_config_export(const char *socket_path, uint8_t selection)
+static int cmd_config_export(const char *socket_path, uint8_t selection, bool json_output)
 {
-    uint32_t total; char message[256]; lcs_diagnostic_t diagnostic;
-    char *document = cli_export(socket_path, selection, &total, message, &diagnostic);
-    if (!document)
-    {
-        if (diagnostic.code == LCS_DIAG_INVALID_RESPONSE) fprintf(stderr, "lcs: invalid or incomplete configuration export response\n");
-        else if (diagnostic.code != LCS_DIAG_TRANSPORT_UNKNOWN) fprintf(stderr, "lcs: %s\n", message);
-        return 1;
-    }
+    uint32_t total; lcs_diagnostic_t diagnostic;
+    char *document = cli_export(socket_path, selection, &total, &diagnostic);
+    if (!document) return cli_failure(json_output, &diagnostic);
     int failed = fwrite(document, 1, total, stdout) != total || fflush(stdout) != 0;
     free(document); return failed ? 1 : 0;
 }
 
 static int cmd_config_request_status(const char *socket_path, const char *id, bool json_output)
 {
-    unsigned char payload[LCS_MAX_FRAME]; size_t length;
-    if (lcs_config_request_id_encode(id, payload, sizeof(payload), &length))
-    { fprintf(stderr, "lcs: invalid request ID (use 1-63 letters, digits, underscores, dots or hyphens)\n"); return 2; }
-    int fd = connect_socket(socket_path); if (fd < 0) return 1;
-    uint32_t seq = lcs_next_seq(); lcs_frame_header_t header;
-    int failed = lcs_write_frame(fd, LCS_MSG_CONFIG_REQUEST_STATUS_REQ, seq, payload, (uint32_t)length) ||
-        lcs_read_frame(fd, &header, payload, sizeof(payload)) <= 0;
-    close(fd);
-    if (failed) { fprintf(stderr, "lcs: request-status query failed: %s\n", lcs_protocol_error()); return 1; }
-    if (header.seq != seq) { fprintf(stderr, "lcs: mismatched request-status response\n"); return 1; }
-    if (header.type == LCS_MSG_ERROR)
-    {
-        int32_t status; char message[256]; lcs_diagnostic_t diagnostic = {0};
-        if (!decode_cli_simple(payload, header.length, &status, message, sizeof(message), &diagnostic)) fprintf(stderr, "lcs: %s\n", message);
-        else fprintf(stderr, "lcs: invalid request-status error\n");
-        return 1;
-    }
-    lcs_config_request_view_t view;
-    if (header.type != LCS_MSG_CONFIG_REQUEST_STATUS_RESP ||
-        lcs_config_request_view_decode(payload, header.length, &view) || strcmp(view.id, id))
-    { fprintf(stderr, "lcs: invalid request-status response\n"); return 1; }
+    unsigned char request[LCS_MAX_FRAME], payload[LCS_MAX_FRAME]; size_t length; uint32_t answer_length;
+    lcs_diagnostic_t diagnostic = {0}; lcs_config_request_view_t view;
+    if (lcs_config_request_id_encode(id, request, sizeof(request), &length))
+    { cli_error(json_output, "invalid request ID (use 1-63 letters, digits, underscores, dots or hyphens)"); return 2; }
+    if (cli_exchange(socket_path, LCS_MSG_CONFIG_REQUEST_STATUS_REQ, request, length, LCS_MSG_CONFIG_REQUEST_STATUS_RESP, payload, &answer_length, &diagnostic))
+        return cli_failure(json_output, &diagnostic);
+    if (lcs_config_request_view_decode(payload, answer_length, &view) || strcmp(view.id, id))
+    { lcs_diagnostic_set(&diagnostic, LCS_DIAG_INVALID_RESPONSE, NULL, NULL, NULL); return cli_failure(json_output, &diagnostic); }
     const char *state = view.state == LCS_CONFIG_REQUEST_APPLIED ? "applied" : view.state == LCS_CONFIG_REQUEST_COMMITTED ? "committed" :
         view.state == LCS_CONFIG_REQUEST_RESERVED ? "reserved" : "unknown";
     const char *history = view.history == LCS_CONFIG_HISTORY_AVAILABLE ? "available" :
@@ -1116,37 +1059,11 @@ static int cmd_config_request_status(const char *socket_path, const char *id, bo
 
 static int cmd_config_status(const char *socket_path, bool json_output)
 {
-    int fd = connect_socket(socket_path);
-    if (fd < 0)
-        return 1;
-    unsigned char payload[LCS_MAX_FRAME];
-    lcs_frame_header_t header;
-    uint32_t seq = lcs_next_seq();
-    if (lcs_write_frame(fd, LCS_MSG_CONFIG_STATUS_REQ, seq, NULL, 0) ||
-        lcs_read_frame(fd, &header, payload, sizeof(payload)) <= 0)
-    {
-        fprintf(stderr, "lcs: configuration status request failed: %s\n", lcs_protocol_error());
-        close(fd);
-        return 1;
-    }
-    close(fd);
-    if (header.type == LCS_MSG_ERROR)
-    {
-        int32_t status;
-        char message[256]; lcs_diagnostic_t diagnostic = {0};
-        if (!decode_cli_simple(payload, header.length, &status, message, sizeof(message), &diagnostic))
-            fprintf(stderr, "lcs: %s\n", message);
-        else
-            fprintf(stderr, "lcs: invalid configuration status error\n");
-        return 1;
-    }
-    lcs_config_status_view_t view;
-    if (header.type != LCS_MSG_CONFIG_STATUS_RESP || header.seq != seq ||
-        lcs_config_status_view_decode(payload, header.length, &view))
-    {
-        fprintf(stderr, "lcs: invalid configuration status response\n");
-        return 1;
-    }
+    unsigned char payload[LCS_MAX_FRAME]; uint32_t length; lcs_diagnostic_t diagnostic = {0}; lcs_config_status_view_t view;
+    if (cli_exchange(socket_path, LCS_MSG_CONFIG_STATUS_REQ, NULL, 0, LCS_MSG_CONFIG_STATUS_RESP, payload, &length, &diagnostic))
+        return cli_failure(json_output, &diagnostic);
+    if (lcs_config_status_view_decode(payload, length, &view))
+    { lcs_diagnostic_set(&diagnostic, LCS_DIAG_INVALID_RESPONSE, NULL, NULL, NULL); return cli_failure(json_output, &diagnostic); }
     unsigned prepared = 0, matching = 0;
     for (size_t i = 0; i < view.count; i++)
     {
@@ -1237,186 +1154,46 @@ static int cmd_config_status(const char *socket_path, bool json_output)
     return 0;
 }
 
-static int cmd_reload(const char *socket_path, bool json_output)
+static int cmd_resource_control(const char *socket_path, const char *resource, uint16_t request_type, uint16_t answer_type, bool json_output)
 {
-    int fd = connect_socket(socket_path);
-    if (fd < 0)
-        return 1;
-
-    uint32_t seq = lcs_next_seq();
-    if (lcs_write_frame(fd, LCS_MSG_RELOAD_REQ, seq, NULL, 0) != 0)
-    {
-        fprintf(stderr, "lcs: failed to send configuration reload request: %s\n", lcs_protocol_error());
-        close(fd);
-        return 1;
-    }
-    unsigned char payload[LCS_MAX_FRAME];
-    lcs_frame_header_t hdr;
-    int read_rc = lcs_read_frame(fd, &hdr, payload, sizeof(payload));
-    if (read_rc <= 0)
-    {
-        fprintf(stderr, "lcs: invalid configuration reload response: %s\n",
-                lcs_protocol_error());
-        close(fd);
-        return 1;
-    }
-    if (hdr.type != LCS_MSG_RELOAD_RESP && hdr.type != LCS_MSG_ERROR)
-    {
-        fprintf(stderr, "lcs: invalid configuration reload response: got message type %u, expected %u or %u\n",
-                hdr.type, LCS_MSG_RELOAD_RESP, LCS_MSG_ERROR);
-        close(fd);
-        return 1;
-    }
-    close(fd);
-
-    int32_t status = -1;
-    char message[128]; lcs_diagnostic_t diagnostic = {0};
-    if (decode_cli_simple(payload, hdr.length, &status, message, sizeof(message), &diagnostic) != 0)
-    {
-        fprintf(stderr, "lcs: invalid configuration reload response payload\n");
-        return 1;
-    }
-    if (json_output)
-        print_cli_response_json(status == 0, message, &diagnostic);
-    else if (status == 0)
-        printf("%s\n", message);
-    else
-        { fprintf(stderr, "lcs: ");
-                if (diagnostic.code) diagnostic_print(stderr, &diagnostic);
-                else fprintf(stderr, "%s\n", message); }
-    return status == 0 ? 0 : 1;
-}
-
-static int cmd_resource_control(const char *socket_path, const char *resource, uint16_t req_type, uint16_t resp_type, const char *action, bool json_output)
-{
-    int fd = connect_socket(socket_path);
-    if (fd < 0)
-        return 1;
-
-    unsigned char req[LCS_MAX_FRAME];
-    size_t req_len = 0;
-    if (lcs_encode_resource_req(req, sizeof(req), &req_len, resource) != 0)
-    {
-        fprintf(stderr, "lcs: failed to encode resource %s request\n", action);
-        close(fd);
-        return 1;
-    }
-    uint32_t seq = lcs_next_seq();
-    if (lcs_write_frame(fd, req_type, seq, req, (uint32_t)req_len) != 0)
-    {
-        fprintf(stderr, "lcs: failed to send resource %s request: %s\n", action, lcs_protocol_error());
-        close(fd);
-        return 1;
-    }
-    unsigned char payload[LCS_MAX_FRAME];
-    lcs_frame_header_t hdr;
-    int read_rc = lcs_read_frame(fd, &hdr, payload, sizeof(payload));
-    if (read_rc <= 0)
-    {
-        fprintf(stderr, "lcs: invalid resource %s response: %s\n", action, lcs_protocol_error());
-        close(fd);
-        return 1;
-    }
-    if (hdr.type != resp_type && hdr.type != LCS_MSG_ERROR)
-    {
-        fprintf(stderr, "lcs: invalid resource %s response: got message type %u, expected %u or %u\n", action, hdr.type, resp_type, LCS_MSG_ERROR);
-        close(fd);
-        return 1;
-    }
-    close(fd);
-    int32_t status = -1;
-    char message[128]; lcs_diagnostic_t diagnostic = {0};
-    if (decode_cli_simple(payload, hdr.length, &status, message, sizeof(message), &diagnostic) != 0)
-    {
-        fprintf(stderr, "lcs: invalid resource %s response payload\n", action);
-        return 1;
-    }
-    if (status != 0)
-    {
-        if (json_output)
-            print_cli_response_json(false, message, &diagnostic);
-        else
-            { fprintf(stderr, "lcs: ");
-                if (diagnostic.code) diagnostic_print(stderr, &diagnostic);
-                else fprintf(stderr, "%s\n", message); }
-        return 1;
-    }
-    if (json_output)
-        print_cli_response_json(true, message, &diagnostic);
-    else
-        printf("%s\n", message);
-    return 0;
+    unsigned char request[LCS_MAX_FRAME]; size_t length = 0;
+    if (lcs_encode_resource_req(request, sizeof(request), &length, resource))
+        return cli_error(json_output, "resource name is too long");
+    return simple_command(socket_path, request_type, request, length, answer_type, json_output);
 }
 
 static int cmd_move(const char *socket_path, const char *vip, const char *node, bool json_output)
 {
-    int fd = connect_socket(socket_path);
-    if (fd < 0)
-        return 1;
+    unsigned char request[LCS_MAX_FRAME]; size_t length = 0;
+    if (lcs_encode_move_req(request, sizeof(request), &length, vip, node))
+        return cli_error(json_output, "resource or node name is too long");
+    return simple_command(socket_path, LCS_MSG_MOVE_REQ, request, length, LCS_MSG_MOVE_RESP, json_output);
+}
 
-    unsigned char req[LCS_MAX_FRAME];
-    size_t req_len = 0;
-    if (lcs_encode_move_req(req, sizeof(req), &req_len, vip, node) != 0)
-    {
-        fprintf(stderr, "lcs: failed to encode move request\n");
-        close(fd);
-        return 1;
-    }
-    uint32_t seq = lcs_next_seq();
-    if (lcs_write_frame(fd, LCS_MSG_MOVE_REQ, seq, req, (uint32_t)req_len) != 0)
-    {
-        fprintf(stderr, "lcs: failed to send move request: %s\n", lcs_protocol_error());
-        close(fd);
-        return 1;
-    }
-    unsigned char payload[LCS_MAX_FRAME];
-    lcs_frame_header_t hdr;
-    int read_rc = lcs_read_frame(fd, &hdr, payload, sizeof(payload));
-    if (read_rc <= 0)
-    {
-        fprintf(stderr, "lcs: invalid move response: %s\n", lcs_protocol_error());
-        close(fd);
-        return 1;
-    }
-    if (hdr.type != LCS_MSG_MOVE_RESP && hdr.type != LCS_MSG_ERROR)
-    {
-        fprintf(stderr, "lcs: invalid move response: got message type %u, expected %u or %u\n", hdr.type, LCS_MSG_MOVE_RESP, LCS_MSG_ERROR);
-        close(fd);
-        return 1;
-    }
-    close(fd);
-    int32_t status = -1;
-    char message[128]; lcs_diagnostic_t diagnostic = {0};
-    if (decode_cli_simple(payload, hdr.length, &status, message, sizeof(message), &diagnostic) != 0)
-    {
-        fprintf(stderr, "lcs: invalid move response payload\n");
-        return 1;
-    }
-    if (status != 0)
-    {
-        if (json_output)
-            print_cli_response_json(false, message, &diagnostic);
-        else
-            { fprintf(stderr, "lcs: ");
-                if (diagnostic.code) diagnostic_print(stderr, &diagnostic);
-                else fprintf(stderr, "%s\n", message); }
-        return 1;
-    }
+static const char *const result_names[] = {"applied", "rejected", "pending", "unknown", "unchanged"};
+
+int cli_change_failure(bool json_output, const lcs_config_mutation_result_t *response)
+{
     if (json_output)
-        print_cli_response_json(true, message, &diagnostic);
-    else
-        printf("%s\n", message);
-    return 0;
+    {
+        printf("{\"ok\":false,\"result\":\"%s\",\"request_id\":", result_names[response->result]); print_json_string(stdout, response->request.id);
+        printf(",\"message\":"); print_json_string(stdout, diagnostic_message(response->diagnostic.code));
+        diagnostic_json_fields(&response->diagnostic); puts("}");
+        return response->result;
+    }
+    if (response->result == LCS_CONFIG_MUTATION_REJECTED) return cli_failure(false, &response->diagnostic);
+    fprintf(stderr, "lcs: %s [request_id=%s]: ", result_names[response->result], response->request.id);
+    diagnostic_print(stderr, &response->diagnostic);
+    return response->result;
 }
 
 static int print_mutation_result(const lcs_config_mutation_result_t *response, bool json_output)
 {
-    static const char *names[] = {"applied", "rejected", "pending", "unknown", "unchanged"};
     const lcs_config_request_view_t *view = &response->request;
     if (json_output)
     {
         printf("{\"scope\":\"local\",\"request_id\":"); print_json_string(stdout, view->id);
-        printf(",\"result\":\"%s\",\"committed_revision\":", names[response->result]);
+        printf(",\"result\":\"%s\",\"committed_revision\":", result_names[response->result]);
         if (response->result == LCS_CONFIG_MUTATION_UNCHANGED)
         { printf("%llu,\"committed_digest\":", (unsigned long long)response->unchanged_revision); print_json_string(stdout, response->unchanged_digest); }
         else if (view->state >= LCS_CONFIG_REQUEST_COMMITTED)
@@ -1434,7 +1211,7 @@ static int print_mutation_result(const lcs_config_mutation_result_t *response, b
         bool done = response->result == LCS_CONFIG_MUTATION_APPLIED || response->result == LCS_CONFIG_MUTATION_UNCHANGED;
         const char *result_color = done ? COLOR_GREEN :
             response->result == LCS_CONFIG_MUTATION_REJECTED ? COLOR_RED : COLOR_YELLOW;
-        printf("result: %s%s%s", color(result_color), done ? "done" : names[response->result], color(COLOR_RESET));
+        printf("result: %s%s%s", color(result_color), done ? "done" : result_names[response->result], color(COLOR_RESET));
         if (done)
             putchar('\n');
         else
@@ -1458,15 +1235,16 @@ static int submit_once(const char *socket_path, const lcs_config_mutation_t *req
     strcpy(response->request.id, request->id);
     if (import_document ? lcs_config_import_begin_encode(request, (uint32_t)import_length, payload, sizeof(payload), &length) :
         lcs_config_mutation_encode(request, payload, sizeof(payload), &length))
-    { lcs_diagnostic_set(&response->diagnostic, LCS_DIAG_REQUEST_LIMIT, NULL, NULL, NULL); return -1; }
+    {
+        response->result = LCS_CONFIG_MUTATION_REJECTED;
+        lcs_diagnostic_set(&response->diagnostic, LCS_DIAG_REQUEST_LIMIT, NULL, NULL, NULL); return -1;
+    }
     if (verbose_output) fprintf(stderr, "lcs: request_id=%s\n", response->request.id);
-    lcs_diagnostic_set(&response->diagnostic, LCS_DIAG_TRANSPORT_UNKNOWN, NULL, NULL, NULL);
-    int fd = connect_socket(socket_path);
-    if (fd < 0) return 0;
+    int fd = connect_socket(socket_path, &response->diagnostic);
+    if (fd < 0) { response->result = LCS_CONFIG_MUTATION_REJECTED; return 0; }
     struct timeval timeout = {.tv_sec = 35};
-    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)))
-    { close(fd); return 0; }
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
     uint32_t seq = lcs_next_seq(); lcs_frame_header_t header;
     int failed = lcs_write_frame(fd, import_document ? LCS_MSG_CONFIG_IMPORT_BEGIN : LCS_MSG_CONFIG_MUTATION_REQ,
         seq, payload, (uint32_t)length);
@@ -1478,12 +1256,20 @@ static int submit_once(const char *socket_path, const lcs_config_mutation_t *req
             lcs_write_frame(fd, LCS_MSG_CONFIG_IMPORT_CHUNK, seq, payload, (uint32_t)length);
         offset += count;
     }
-    if (!failed) failed = lcs_read_frame(fd, &header, payload, sizeof(payload)) <= 0;
+    /* The daemon does nothing before it has the whole request. It may refuse an
+     * import and close the connection while the rest is still being sent. */
+    char reason[192]; snprintf(reason, sizeof(reason), "%s", lcs_protocol_error());
+    if (lcs_read_frame(fd, &header, payload, sizeof(payload)) <= 0)
+    {
+        close(fd);
+        if (failed) { response->result = LCS_CONFIG_MUTATION_REJECTED; unreachable(&response->diagnostic, socket_path, reason); }
+        else lcs_diagnostic_set(&response->diagnostic, LCS_DIAG_TRANSPORT_UNKNOWN, NULL, NULL, lcs_protocol_error());
+        return 0;
+    }
     close(fd);
-    if (failed) return 0;
     lcs_config_mutation_result_t decoded; int32_t status; char message[256]; lcs_diagnostic_t diagnostic = {0};
     if (header.seq == seq && header.type == LCS_MSG_ERROR &&
-        !decode_cli_simple(payload, header.length, &status, message, sizeof(message), &diagnostic) && diagnostic.code == LCS_DIAG_WAITING)
+        !decode_cli_simple(payload, header.length, &status, message, sizeof(message), &diagnostic) && diagnostic.code)
     { response->result = LCS_CONFIG_MUTATION_REJECTED; response->diagnostic = diagnostic; }
     else if (header.seq != seq || header.type != LCS_MSG_CONFIG_MUTATION_RESP ||
         lcs_config_mutation_result_decode(payload, header.length, &decoded) || strcmp(decoded.request.id, response->request.id))
@@ -1500,7 +1286,8 @@ static void new_request_id(char id[LCS_CONFIG_REQUEST_MAX + 1])
  * their state regularly, and apply a change at slightly different times. A
  * request which arrives then is refused without any effect; repeat it briefly.
  * Without a request ID this chooses one, and a change overtaken by another one
- * is submitted again on top of it. */
+ * is submitted again on top of it. With one, an earlier attempt may have made
+ * the change, so the outcome stays unknown when the daemon cannot be reached. */
 int cli_submit(const char *socket_path, lcs_config_mutation_t *request, const char *import_document,
                size_t import_length, lcs_config_mutation_result_t *response)
 {
@@ -1510,6 +1297,7 @@ int cli_submit(const char *socket_path, lcs_config_mutation_t *request, const ch
     for (;; usleep(100000))
     {
         int result = submit_once(socket_path, request, import_document, import_length, response);
+        if (!choose_id && response->diagnostic.code == LCS_DIAG_DAEMON_UNREACHABLE) response->result = LCS_CONFIG_MUTATION_UNKNOWN;
         if (result || response->result != LCS_CONFIG_MUTATION_REJECTED) return result;
         uint64_t now = lcs_now_ms();
         if (response->diagnostic.code == LCS_DIAG_OVERTAKEN)
@@ -1547,15 +1335,14 @@ static int cmd_definition_mutation(const char *socket_path, int argc, char **arg
             snprintf(diagnostic.value, sizeof(diagnostic.value), "resource %s%s%s", argv[1],
                 !strcmp(argv[1], "group") && argc >= 3 ? " " : "",
                 !strcmp(argv[1], "group") && argc >= 3 ? argv[2] : "");
-            if (json_output) print_cli_response_json(false, diagnostic_message(diagnostic.code), &diagnostic);
-            else { fprintf(stderr, "lcs: "); diagnostic_print(stderr, &diagnostic); }
+            cli_failure(json_output, &diagnostic);
             return 2;
         }
     }
     lcs_config_mutation_t *request = calloc(1, sizeof(*request));
-    if (!request) { fprintf(stderr, "lcs: cannot allocate request\n"); return 1; }
+    if (!request) return cli_error(json_output, "cannot allocate request");
     if (id && (strlen(id) > LCS_CONFIG_REQUEST_MAX || !lcs_valid_name(id)))
-    { free(request); fprintf(stderr, "lcs: invalid request ID\n"); return 2; }
+    { free(request); cli_error(json_output, "invalid request ID (use 1-63 letters, digits, underscores, dots or hyphens)"); return 2; }
     if (id) strcpy(request->id, id);
     request->revision_set = revision_set; request->revision = revision;
     if (digest)
@@ -1571,14 +1358,13 @@ static int cmd_definition_mutation(const char *socket_path, int argc, char **arg
         request->digest_set = true; strcpy(request->digest, digest);
     }
     request->argc = argc;
-    if (argc > LCS_CONFIG_MUTATION_ARG_MAX) { free(request); fprintf(stderr, "lcs: too many definition arguments\n"); return 2; }
+    if (argc > LCS_CONFIG_MUTATION_ARG_MAX) { free(request); cli_error(json_output, "too many definition arguments"); return 2; }
     for (int i = 0; i < argc; i++) request->argv[i] = argv[i];
     lcs_config_mutation_result_t response;
     if (cli_submit(socket_path, request, import_document, import_length, &response))
     {
         free(request);
-        if (json_output) print_cli_response_json(false, diagnostic_message(response.diagnostic.code), &response.diagnostic);
-        else { fprintf(stderr, "lcs: "); diagnostic_print(stderr, &response.diagnostic); }
+        cli_failure(json_output, &response.diagnostic);
         return 2;
     }
     free(request);
@@ -1607,8 +1393,7 @@ static int cmd_config_import(const char *socket_path, const char *path, const ch
     if (input && input != stdin) fclose(input);
     if (*error)
     {
-        if (json_output) print_simple_response_json(false, error); else fprintf(stderr, "lcs: %s\n", error);
-        free(document); return 1; /* No request was constructed or sent. */
+        free(document); return cli_error(json_output, "%s", error); /* No request was constructed or sent. */
     }
     char *arguments[] = {"config", "import", "json"};
     int result = cmd_definition_mutation(socket_path, 3, arguments, id, revision_set, revision, digest,
@@ -1650,7 +1435,7 @@ static int cmd_resource(const char *socket_path, int argc, char **argv, int opti
             usage(stderr);
             return 2;
         }
-        return cmd_resource_control(socket_path, argv[optind], LCS_MSG_RESOURCE_START_REQ, LCS_MSG_RESOURCE_START_RESP, "start", json_output);
+        return cmd_resource_control(socket_path, argv[optind], LCS_MSG_RESOURCE_START_REQ, LCS_MSG_RESOURCE_START_RESP, json_output);
     }
     if (strcmp(cmd, "stop") == 0)
     {
@@ -1662,7 +1447,6 @@ static int cmd_resource(const char *socket_path, int argc, char **argv, int opti
         return cmd_resource_control(socket_path, argv[optind],
                                     LCS_MSG_RESOURCE_STOP_REQ,
                                     LCS_MSG_RESOURCE_STOP_RESP,
-                                    "stop",
                                     json_output);
     }
     if (strcmp(cmd, "clear-conflict") == 0)
@@ -1779,8 +1563,8 @@ int main(int argc, char **argv)
     {
         if (config_path || request_id || expected_revision_set || expected_digest) { usage(stderr); return 2; }
         int result = !strcmp(cmd, "host") ? cmd_host(socket_path, argc - optind, argv + optind, force, json_output) :
-            force ? 2 : cmd_cluster(socket_path, argc - optind, argv + optind, json_output);
-        if (result == 2) usage(stderr);
+            force ? CLI_USAGE : cmd_cluster(socket_path, argc - optind, argv + optind, json_output);
+        if (result == CLI_USAGE) { usage(stderr); return 2; }
         return result;
     }
     if (force) { usage(stderr); return 2; }
@@ -1854,7 +1638,7 @@ int main(int argc, char **argv)
             usage(stderr);
             return 2;
         }
-        return cmd_reload(socket_path, json_output);
+        return simple_command(socket_path, LCS_MSG_RELOAD_REQ, NULL, 0, LCS_MSG_RELOAD_RESP, json_output);
     }
     if (strcmp(cmd, "config") == 0)
     {
@@ -1870,7 +1654,7 @@ int main(int argc, char **argv)
                 if (!strcmp(argv[optind + 1], "applied")) selection = LCS_CONFIG_EXPORT_APPLIED;
                 else if (strcmp(argv[optind + 1], "committed")) { usage(stderr); return 2; }
             }
-            return cmd_config_export(socket_path, selection);
+            return cmd_config_export(socket_path, selection, json_output);
         }
         usage(stderr);
         return 2;

@@ -59,7 +59,7 @@ this host. Text output is `result: done`, or the outcome with an explanation.
 |---------------|-----------|---------|
 | `applied` | 0 | The change is in use on this host. |
 | `unchanged` | 0 | There was nothing to change. No new revision was made. |
-| `rejected` | 1 | Nothing was changed. |
+| `rejected` | 1 | Nothing was changed. Also when `lcsd` does not run or is too old. |
 | `pending` | 2 | The change is decided, but not in use on this host yet. It will be, once the obstacle named in the message is gone. |
 | `unknown` | 3 | It is not known whether the change is made, for example after a timeout or a lost connection. |
 

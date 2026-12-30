@@ -307,7 +307,7 @@ or the outcome and an explanation. They wait up to 30 seconds:
 Done, or nothing had to be changed.
 .TP
 .B 1
-Rejected. Nothing was changed.
+Rejected. Nothing was changed. Also when the daemon does not run or is too old.
 .TP
 .B 2
 Pending. The change is decided but not yet in use on this host, for example because
@@ -346,7 +346,7 @@ also reload groups and resources from the configuration files, see
 Afterwards it reports that there is nothing to reload, with status 1.
 .SH EXIT STATUS
 0 for success, 1 for failure and 2 for invalid arguments. The commands which change
-resources, and
+resources, hosts or the lease timing, and
 .BR nrpe ,
 have further meanings, described above.
 .SH RESOURCE FAILURES

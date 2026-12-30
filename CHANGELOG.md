@@ -31,6 +31,9 @@
 - Once a host has cluster state, only the `[cluster]` section of its configuration file counts. Leftover or invalid other sections no longer prevent a start.
 - The metrics endpoint waits for the request, so scrapes no longer fail with a reset connection when it arrives late or has long headers. Metrics of large clusters are complete, and all samples of a metric are together, as the format requires.
 - `lcs` prints an error when `lcsd` closes the connection. Before, it could end without any message.
+- With `--json`, commands print valid JSON also when `lcsd` cannot be reached and when a reported value is not valid text.
+- A change is `rejected` instead of `unknown` when `lcsd` is not running or too old, because nothing was submitted.
+- `lcs host add`, `host remove` and `cluster set` show the request ID when their outcome is open, and exit with 2 (pending) or 3 (unknown) as other changes do.
 - The manual describes how to replace a host with damaged state, rebuild a lost cluster from an exported configuration, continue an upgrade without a lost node, and go back to 1.1. Each procedure is an automated test.
 - The manual, the man pages and the configuration template describe the released behaviour; notes about its development were removed from them.
 
