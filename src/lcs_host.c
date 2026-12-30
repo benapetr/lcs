@@ -180,6 +180,8 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
         if (!strncmp(argv[i], "port=", 5) && argv[i][5]) port = argv[i] + 5;
         else if (!strcmp(argv[i], "role=full-member") || !strcmp(argv[i], "role=quorum-only")) role = argv[i] + 5;
         else return CLI_USAGE;
+    char *end; long number = strtol(port, &end, 10);
+    if (*port < '0' || *port > '9' || *end || number < 1 || number > UINT16_MAX) { cli_error(json_output, "port must be 1 to 65535"); return 2; }
     uint64_t deadline = lcs_now_ms() + SYNC_TIMEOUT_MS;
     char *text = NULL, error[256]; uint32_t length; lcs_diagnostic_t diagnostic;
     json_t *snapshot = NULL, *join = join_data(socket_path, &text, &length, deadline, &diagnostic), *answer = NULL;
@@ -216,7 +218,7 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
         goto out;
     }
     if (known && (strcmp(string_of(known, "role"), role) || strcmp(string_of(known, "address"), address) ||
-        json_integer_value(json_object_get(known, "port")) != strtol(port, NULL, 10)))
+        json_integer_value(json_object_get(known, "port")) != number))
     {
         result = cli_error(json_output, "host %s is already being added as %s at %s port %lld; repeat the command with these values, or run lcs host remove %s first",
             name, string_of(known, "role"), string_of(known, "address"), (long long)json_integer_value(json_object_get(known, "port")), name);

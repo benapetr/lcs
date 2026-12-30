@@ -129,6 +129,9 @@ int       lcs_config_group_index(const lcs_config_t *cfg, const char *name);
 int       lcs_config_resource_index(const lcs_config_t *cfg, const char *name);
 /* Whether both would use the same address or systemd unit. */
 bool      lcs_config_same_backend(const lcs_resource_config_t *a, const lcs_resource_config_t *b);
+/* Stricter than what a configuration may contain, because 1.1 accepted more: a
+ * VIP address which a host can have, and a unit which can be started. */
+bool      lcs_config_backend_usable(const lcs_resource_config_t *resource);
 int       lcs_config_validate(lcs_config_t *cfg, char *err, size_t err_len);
 /* Canonical ordering followed by the common INI/JSON candidate validation. */
 int lcs_config_finalize_diagnostic(lcs_config_t *cfg, char *err, size_t err_len, lcs_diagnostic_t *diagnostic);

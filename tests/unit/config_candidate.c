@@ -40,6 +40,14 @@ int main(void)
     assert(fclose(f) == 0);
     if (lcs_config_load(path, &base, error, sizeof(error))) { fprintf(stderr, "%s\n", error); abort(); }
     assert(unlink(path) == 0);
+    /* The port of the cluster applies to nodes without one, also when it comes last. */
+    f = fopen(path, "w");
+    assert(f && fputs("[node node1]\nrole = full-member\n[node node2]\nrole = full-member\nport = 5000\n"
+                      "[cluster]\nname = test\nnode = node1\nport = 4000\n", f) >= 0 && !fclose(f));
+    assert(!lcs_config_load(path, &output, error, sizeof(error)));
+    assert(output.port == 4000 && output.nodes[0].port == 4000 && output.nodes[1].port == 5000);
+    assert(!lcs_config_load_cluster(path, &output, error, sizeof(error)) && output.nodes[0].port == 4000);
+    assert(!unlink(path));
     assert(lcs_config_candidate_prepare(&base, &base, &output, error, sizeof(error)) == 0);
     assert(lcs_config_resources_equal(&base, &output));
 

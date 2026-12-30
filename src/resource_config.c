@@ -893,9 +893,18 @@ static int edit_cluster(json_t *root, const lcs_config_t *base, int argc, const 
     return 0;
 }
 
-int lcs_resource_config_check_duplicates(const lcs_config_t *base, const lcs_config_t *candidate,
+int lcs_resource_config_check_backends(const lcs_config_t *base, const lcs_config_t *candidate,
                                          char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {
+    for (size_t i = 0; i < candidate->resource_count; i++)
+    {
+        const lcs_resource_config_t *resource = &candidate->resources[i];
+        int old = lcs_config_resource_index(base, resource->name);
+        if (lcs_config_backend_usable(resource) || (old >= 0 && lcs_config_backend_equal(&base->resources[old], resource))) continue;
+        bool vip = resource->type == LCS_RESOURCE_VIP;
+        return fail_code(diagnostic, vip ? LCS_DIAG_INVALID_ADDRESS : LCS_DIAG_INVALID_SERVICE_UNIT, resource->name,
+            vip ? "address" : "systemd_unit", vip ? resource->address : resource->systemd_unit, err, err_len, "unusable address or systemd unit");
+    }
     for (size_t i = 0; i < candidate->resource_count; i++)
         for (size_t j = i + 1; j < candidate->resource_count; j++)
         {
@@ -1051,7 +1060,7 @@ int lcs_resource_config_edit_diagnostic(const lcs_config_t *base, uint64_t curre
         rc = lcs_resource_config_decode_diagnostic(document, strlen(document), base, edited,
                                         &revision, err, err_len, diagnostic);
         if (!rc)
-            rc = lcs_resource_config_check_duplicates(base, edited, err, err_len, diagnostic);
+            rc = lcs_resource_config_check_backends(base, edited, err, err_len, diagnostic);
         if (!rc && base->resource_schema_version == LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION)
             rc = lcs_resource_config_assign_identities(base, current_revision, edited,
                                                         candidate, err, err_len);
@@ -1118,7 +1127,7 @@ int lcs_resource_config_import_diagnostic(const lcs_config_t *base, uint64_t cur
             int old = lcs_config_resource_index(base, proposed->resources[i].name);
             proposed->resources[i].policy_revision = old >= 0 ? base->resources[old].policy_revision : 0;
         }
-    if (!result) result = lcs_resource_config_check_duplicates(base, proposed, err, err_len, diagnostic);
+    if (!result) result = lcs_resource_config_check_backends(base, proposed, err, err_len, diagnostic);
     if (!result) result = lcs_resource_config_assign_identities(base, current_revision, proposed, candidate, err, err_len);
     free(proposed); return result;
 }

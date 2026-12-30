@@ -42,6 +42,10 @@ of groups are `type` and `mode`.
 - `group add` creates the group if necessary, as `keep-together` and `best-effort`.
   `group remove` without resources, or for the last one, deletes the group. The resources
   remain.
+- The address of a new or changed VIP must be one which a host can have, not `0.0.0.0`, a
+  multicast address or a prefix length of 0. The unit must end with `.service`; one of a
+  template needs an instance, as in `app@blue.service`. Existing definitions which break
+  these rules keep running, with a warning in the log.
 - The interface of a new or changed VIP must exist on the host where the command runs,
   unless the resource is disabled. This says nothing about the other hosts.
 - `disable` and `enable` are explained in

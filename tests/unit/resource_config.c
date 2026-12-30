@@ -434,6 +434,32 @@ static void test_priorities(void)
     CHANGE(0, "resource", "create", "e", "service", "systemd_unit=e.service");
     CHANGE(-1, "resource", "create", "f", "service", "systemd_unit=a.service");
     CHANGE(0, "resource", "delete", "c");
+
+    /* 1.1 accepted addresses and units which cannot work. New ones are refused. */
+    static const char *const addresses[] = {"0.0.0.0/0", "0.0.0.0/32", "10.0.0.1/0", "224.0.0.1/24", "255.255.255.255/32", "10.0.0.1/+24",
+        "10.0.0.1/ 24", "10.0.0.1/", "::/0", "::/128", "ff02::1/64", "2001:db8::9/0"};
+    for (size_t i = 0; i < sizeof(addresses) / sizeof(*addresses); i++)
+    {
+        char option[80]; snprintf(option, sizeof(option), "address=%s", addresses[i]);
+        CHANGE(-1, "resource", "create", "w", "vip", option, "interface=eth0");
+        assert(diagnostic.code == LCS_DIAG_INVALID_ADDRESS && !strcmp(diagnostic.subject, "w") && !strcmp(diagnostic.value, addresses[i]));
+    }
+    static const char *const units[] = {"x.service.timer", "x@.service", "@.service", "@a.service", ".service", "x.serviceable"};
+    for (size_t i = 0; i < sizeof(units) / sizeof(*units); i++)
+    {
+        char option[80]; snprintf(option, sizeof(option), "systemd_unit=%s", units[i]);
+        CHANGE(-1, "resource", "create", "w", "service", option);
+        assert(diagnostic.code == LCS_DIAG_INVALID_SERVICE_UNIT && !strcmp(diagnostic.value, units[i]));
+    }
+    CHANGE(0, "resource", "create", "w", "service", "systemd_unit=x@a.b.service");
+    CHANGE(0, "resource", "create", "x", "vip", "address=127.0.0.9/8", "interface=lo");
+    /* Existing ones stay, and can be changed otherwise or repaired. */
+    strcpy(active.resources[lcs_config_resource_index(&active, "w")].systemd_unit, "x@.service");
+    strcpy(active.resources[lcs_config_resource_index(&active, "x")].address, "224.0.0.1/24");
+    CHANGE(0, "resource", "update", "w", "pre_start=/bin/true");
+    CHANGE(0, "resource", "update", "x", "priority=7");
+    CHANGE(-1, "resource", "update", "x", "address=224.0.0.2/24");
+    CHANGE(0, "resource", "update", "x", "address=10.0.0.9/24");
 #undef CHANGE
 }
 

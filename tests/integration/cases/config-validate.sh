@@ -110,6 +110,9 @@ for length in 500 509 510 511 5000; do
     output="$(check_ini "# $(long "$length")lease_ms = 1" "# $(long "$length") some words")"
     [[ -z "$output" ]] || die "a comment of $length characters: $output"
 done
+# The port of the cluster applies to all nodes without one, also when it follows them.
+printf '[node a]\nrole = full-member\n[node b]\nrole = full-member\nport = 0\n[cluster]\nname = example\nnode = a\nport = 4000\n' >"$TEST_TMP/order.conf"
+grep -Fq 'line 5: invalid value' <<<"$("$LCS" -c "$TEST_TMP/order.conf" config validate "$TEST_TMP/template.json" 2>&1)" || die 'node port 0 was accepted'
 names=''; sections=''
 for i in 1 2 3 4 5 6 7 8; do names+="$i$(long 62), "; sections+="[vip $i$(long 62)]"$'\n'"address = 10.0.0.$i/24"$'\n''interface = eth0'$'\n'; done
 output="$(check_ini '' "$sections[service all]"$'\n''systemd_unit = all.service'$'\n'"depends_on = ${names%, }")"

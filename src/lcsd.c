@@ -821,6 +821,12 @@ int main(int argc, char **argv)
             if (lcs_config_same_backend(&g_state.cfg.resources[i], &g_state.cfg.resources[j]))
                 lcs_log_warn("resources %s and %s use the same address or systemd unit, which can then run on two hosts",
                              g_state.cfg.resources[i].name, g_state.cfg.resources[j].name);
+    for (size_t i = 0; i < g_state.cfg.resource_count; i++)
+    {
+        const lcs_resource_config_t *resource = &g_state.cfg.resources[i];
+        if (!lcs_config_backend_usable(resource))
+            lcs_log_warn("resource %s has an unsuitable %s", resource->name, resource->type == LCS_RESOURCE_VIP ? "address" : "systemd unit");
+    }
     if (g_state.config_runtime.requires_recovery)
     {
         bool frozen = g_state.config_runtime.activation.phase == LCS_CONFIG_ACTIVATION_FROZEN ||

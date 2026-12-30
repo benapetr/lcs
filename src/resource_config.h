@@ -27,9 +27,9 @@ int lcs_resource_config_import_diagnostic(const lcs_config_t *base, uint64_t cur
 int lcs_resource_config_check_import(const lcs_config_t *local, const char *document, size_t length, lcs_config_t *candidate,
                                      uint32_t *schema, uint64_t *revision, char *err, size_t err_len, lcs_diagnostic_t *diagnostic);
 
-/* Refuse an address or unit which two resources would use. Pairs which base
- * already has are left alone, or no other change would be possible. */
-int lcs_resource_config_check_duplicates(const lcs_config_t *base, const lcs_config_t *candidate,
+/* Refuse an address or unit which is unusable, or which two resources would
+ * use. What base already has is left alone, or no other change would be possible. */
+int lcs_resource_config_check_backends(const lcs_config_t *base, const lcs_config_t *candidate,
                                          char *err, size_t err_len, lcs_diagnostic_t *diagnostic);
 
 /* These helpers construct candidates only. They never authorize a commit or

@@ -35,6 +35,8 @@
 - A change is `rejected` instead of `unknown` when `lcsd` is not running or too old, because nothing was submitted.
 - `lcs host add`, `host remove` and `cluster set` show the request ID when their outcome is open, and exit with 2 (pending) or 3 (unknown) as other changes do.
 - `lcs config validate` checks a document like `config import`. It refused every document on hosts whose `lcs.conf` has no `[node]` sections.
+- New resources need an address which a host can have, and a `.service` unit which can be started: `0.0.0.0/0`, multicast addresses or `app@.service` are refused. Existing ones keep running, with a warning.
+- The `port` of the `[cluster]` section applies to all nodes without a port, as documented, also to those listed before it.
 - Lines in `lcs.conf` may have any length. Before, the rest of a line with more than 511 bytes, even of a comment, was read as another line. Names of resources and groups with more than 63 characters are refused; before, such a resource ran without a name.
 - The manual describes how to replace a host with damaged state, rebuild a lost cluster from an exported configuration, continue an upgrade without a lost node, and go back to 1.1. Each procedure is an automated test.
 - The manual, the man pages and the configuration template describe the released behaviour; notes about its development were removed from them.

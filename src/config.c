@@ -206,7 +206,7 @@ static int parse_section(lcs_config_t *cfg, char *name, section_t *sec, char *er
             return -1;
         }
         int idx = (int)cfg->node_count++;
-        cfg->nodes[idx].port = cfg->port;
+        cfg->nodes[idx].port = 0; /* Until the whole file was read. */
         set_string(cfg->nodes[idx].name, sizeof(cfg->nodes[idx].name), node_name);
         cfg->nodes[idx].local = true;
         sec->type = SEC_NODE;
@@ -321,6 +321,30 @@ bool lcs_config_same_backend(const lcs_resource_config_t *a, const lcs_resource_
         family_a == family_b && !memcmp(&address_a, &address_b, sizeof(address_a)) &&
         /* A link-local address belongs to its interface. */
         (family_a != AF_INET6 || !IN6_IS_ADDR_LINKLOCAL(&address_a) || !strcmp(a->interface, b->interface));
+}
+
+bool lcs_config_backend_usable(const lcs_resource_config_t *resource)
+{
+    if (resource->type != LCS_RESOURCE_VIP)
+    {
+        /* NAME.service, or NAME@INSTANCE.service. */
+        const char *unit = resource->systemd_unit, *at = strchr(unit, '@');
+        size_t length = strlen(unit), suffix = strlen(".service");
+        if (length <= suffix || strcmp(unit + length - suffix, ".service") != 0)
+            return false;
+        return !at || (at > unit && at + 1 < unit + length - suffix);
+    }
+    int family;
+    struct in6_addr address;
+    if (!valid_vip_cidr(resource->address, &family, &address))
+        return false;
+    const char *prefix = strrchr(resource->address, '/') + 1;
+    if (strspn(prefix, "0123456789") != strlen(prefix) || strtoul(prefix, NULL, 10) == 0)
+        return false;
+    if (family == AF_INET6)
+        return !IN6_IS_ADDR_UNSPECIFIED(&address) && !IN6_IS_ADDR_MULTICAST(&address);
+    unsigned first = address.s6_addr[0];
+    return first > 0 && first < 224; /* Multicast, reserved and broadcast. */
 }
 
 static int valid_socket_path(const char *value)
@@ -467,7 +491,7 @@ static int apply_key(lcs_config_t *cfg, section_t sec, char *key, char *value, c
         }
 
         if (strcmp(key, "port") == 0)
-            return lcs_parse_u16(value, &node->port);
+            return lcs_parse_u16(value, &node->port) || !node->port ? -1 : 0;
     } else if (sec.type == SEC_GROUP)
     {
         lcs_group_config_t *group = &cfg->groups[sec.index];
@@ -647,6 +671,9 @@ static int load(const char *path, lcs_config_t *cfg, bool cluster_only, char *er
     fclose(f);
     if (result)
         return -1;
+    for (size_t i = 0; i < cfg->node_count; i++)
+        if (!cfg->nodes[i].port)
+            cfg->nodes[i].port = cfg->port;
     cfg->self_named = *cfg->self_name != 0;
     if (!cluster_only)
         return lcs_config_finalize(cfg, err, err_len);
