@@ -192,7 +192,7 @@ static int parse_section(lcs_config_t *cfg, char *name, section_t *sec, char *er
         char *node_name = lcs_trim(body + 5);
         if (!lcs_valid_name(node_name) || strlen(node_name) > LCS_NAME_MAX)
         {
-            set_err(err, err_len, line, "invalid node name");
+            set_err(err, err_len, line, "invalid or too long node name");
             return -1;
         }
         if (cfg->node_count >= LCS_MAX_NODES)
@@ -217,9 +217,9 @@ static int parse_section(lcs_config_t *cfg, char *name, section_t *sec, char *er
     if (strncmp(body, "group ", 6) == 0)
     {
         char *group_name = lcs_trim(body + 6);
-        if (!lcs_valid_name(group_name))
+        if (!lcs_valid_name(group_name) || strlen(group_name) > LCS_NAME_MAX)
         {
-            set_err(err, err_len, line, "invalid group name");
+            set_err(err, err_len, line, "invalid or too long group name");
             return -1;
         }
         if (cfg->group_count >= LCS_MAX_GROUPS)
@@ -243,9 +243,9 @@ static int parse_section(lcs_config_t *cfg, char *name, section_t *sec, char *er
     {
         bool is_service = strncmp(body, "service ", 8) == 0;
         char *vip_name = lcs_trim(body + (is_service ? 8 : 4));
-        if (!lcs_valid_name(vip_name))
+        if (!lcs_valid_name(vip_name) || strlen(vip_name) > LCS_NAME_MAX)
         {
-            set_err(err, err_len, line, is_service ? "invalid service name" : "invalid vip name");
+            set_err(err, err_len, line, is_service ? "invalid or too long service name" : "invalid or too long vip name");
             return -1;
         }
         if (cfg->resource_count >= LCS_MAX_RESOURCES)
@@ -360,15 +360,11 @@ static int valid_systemd_unit_name(const char *value)
     return strstr(value, ".service") != NULL;
 }
 
-static int parse_depends_on(lcs_resource_config_t *resource, const char *value)
+static int parse_depends_on(lcs_resource_config_t *resource, char *value)
 {
-    char buf[512];
-    if (set_string(buf, sizeof(buf), value) != 0)
-        return -1;
-
     resource->depends_on_count = 0;
     char *save = NULL;
-    for (char *tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save))
+    for (char *tok = strtok_r(value, ",", &save); tok; tok = strtok_r(NULL, ",", &save))
     {
         char *name = lcs_trim(tok);
         if (!lcs_valid_name(name))
@@ -571,6 +567,57 @@ static void strip_inline_comment(char *line)
     }
 }
 
+static int parse_line(lcs_config_t *cfg, char *line_buf, bool cluster_only, section_t *sec, char *err, size_t err_len, unsigned line_no)
+{
+    strip_inline_comment(line_buf);
+    char *line = lcs_trim(line_buf);
+    if (*line == '\0')
+        return 0;
+    char *eq = strchr(line, '=');
+    if (*line == '[')
+    {
+        if (!cluster_only || !strchr(line, ']'))
+            return parse_section(cfg, line, sec, err, err_len, line_no);
+        if (parse_section(cfg, line, sec, NULL, 0, line_no) != 0 || (sec->type != SEC_CLUSTER && sec->type != SEC_NODE))
+        {
+            *sec = (section_t){ SEC_IGNORED, -1 };
+            cfg->ignored_sections++;
+        }
+        return 0;
+    }
+    if (sec->type == SEC_IGNORED)
+        return 0;
+    if (sec->type == SEC_NODE && cluster_only)
+    {
+        char *node_value = eq ? lcs_trim(eq + 1) : line;
+        if (eq)
+            *eq = '\0';
+        if (eq && *node_value)
+            (void)apply_key(cfg, *sec, lcs_trim(line), node_value, NULL, 0, line_no);
+        return 0;
+    }
+    if (!eq)
+    {
+        set_err(err, err_len, line_no, "expected key = value");
+        return -1;
+    }
+    *eq = '\0';
+    char *key = lcs_trim(line);
+    char *value = lcs_trim(eq + 1);
+    if (*key == '\0' || *value == '\0')
+    {
+        set_err(err, err_len, line_no, "empty key or value");
+        return -1;
+    }
+    if (apply_key(cfg, *sec, key, value, err, err_len, line_no) != 0)
+    {
+        if (err && !*err)
+            set_err(err, err_len, line_no, "invalid value");
+        return -1;
+    }
+    return 0;
+}
+
 /* Without cluster_only every line counts. With it, the state directory describes
  * the cluster, and only [cluster] and usable [node] addresses matter. */
 static int load(const char *path, lcs_config_t *cfg, bool cluster_only, char *err, size_t err_len)
@@ -583,74 +630,23 @@ static int load(const char *path, lcs_config_t *cfg, bool cluster_only, char *er
             snprintf(err, err_len, "failed to open config %s: %s", path ? path : "-", strerror(errno));
         return -1;
     }
-    char line_buf[512];
+    char *line = NULL;
+    size_t capacity = 0;
     unsigned line_no = 0;
+    int result = 0;
     section_t sec = { SEC_NONE, -1 };
-    while (fgets(line_buf, sizeof(line_buf), f))
+    while (!result && getline(&line, &capacity, f) >= 0)
+        result = parse_line(cfg, line, cluster_only, &sec, err, err_len, ++line_no);
+    if (!result && ferror(f))
     {
-        line_no++;
-        strip_inline_comment(line_buf);
-        char *line = lcs_trim(line_buf);
-        if (*line == '\0' || *line == '#' || *line == ';')
-            continue;
-
-        if (cluster_only && *line == '[' && strchr(line, ']'))
-        {
-            char body[sizeof(line_buf)];
-            snprintf(body, sizeof(body), "%s", line);
-            if (parse_section(cfg, body, &sec, NULL, 0, line_no) != 0 || (sec.type != SEC_CLUSTER && sec.type != SEC_NODE))
-            {
-                sec = (section_t){ SEC_IGNORED, -1 };
-                cfg->ignored_sections++;
-            }
-            continue;
-        }
-        if (sec.type == SEC_IGNORED && *line != '[')
-            continue;
-        if (*line == '[')
-        {
-            if (parse_section(cfg, line, &sec, err, err_len, line_no) != 0)
-            {
-                fclose(f);
-                return -1;
-            }
-            continue;
-        }
-        char *eq = strchr(line, '=');
-        if (sec.type == SEC_NODE && cluster_only)
-        {
-            char *node_value = eq ? lcs_trim(eq + 1) : line;
-            if (eq)
-                *eq = '\0';
-            if (eq && *node_value)
-                (void)apply_key(cfg, sec, lcs_trim(line), node_value, NULL, 0, line_no);
-            continue;
-        }
-        if (!eq)
-        {
-            set_err(err, err_len, line_no, "expected key = value");
-            fclose(f);
-            return -1;
-        }
-        *eq = '\0';
-        char *key = lcs_trim(line);
-        char *value = lcs_trim(eq + 1);
-        if (*key == '\0' || *value == '\0')
-        {
-            set_err(err, err_len, line_no, "empty key or value");
-            fclose(f);
-            return -1;
-        }
-        if (apply_key(cfg, sec, key, value, err, err_len, line_no) != 0)
-        {
-            if (err && !*err)
-                set_err(err, err_len, line_no, "invalid value");
-
-            fclose(f);
-            return -1;
-        }
+        if (err && err_len)
+            snprintf(err, err_len, "failed to read config %s: %s", path, strerror(errno));
+        result = -1;
     }
+    free(line);
     fclose(f);
+    if (result)
+        return -1;
     cfg->self_named = *cfg->self_name != 0;
     if (!cluster_only)
         return lcs_config_finalize(cfg, err, err_len);

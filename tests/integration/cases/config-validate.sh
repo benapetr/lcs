@@ -98,4 +98,25 @@ echo '{"schema_version":1,"cluster":"example","revision":0,"groups":{},"resource
 "$LCS" -c "$TEST_TMP/template.conf" config validate "$TEST_TMP/template.json" >/dev/null 2>"$TEST_TMP/template.log" || die 'the documented template does not load'
 [[ ! -s "$TEST_TMP/template.log" ]] || die "the documented template does not load: $(cat "$TEST_TMP/template.log")"
 
+log 'long lines and names in the configuration file'
+long() { printf "%0*d" "$1" 0; }
+check_ini()
+{
+    printf '[cluster]\nname = example\nnode = a\n%s\n[node a]\nrole = full-member\n%s\n' "$1" "$2" >"$TEST_TMP/long.conf"
+    "$LCS" -c "$TEST_TMP/long.conf" config validate "$TEST_TMP/template.json" 2>&1 >/dev/null
+}
+# The rest of a long comment is no setting: these would be refused.
+for length in 500 509 510 511 5000; do
+    output="$(check_ini "# $(long "$length")lease_ms = 1" "# $(long "$length") some words")"
+    [[ -z "$output" ]] || die "a comment of $length characters: $output"
+done
+names=''; sections=''
+for i in 1 2 3 4 5 6 7 8; do names+="$i$(long 62), "; sections+="[vip $i$(long 62)]"$'\n'"address = 10.0.0.$i/24"$'\n''interface = eth0'$'\n'; done
+output="$(check_ini '' "$sections[service all]"$'\n''systemd_unit = all.service'$'\n'"depends_on = ${names%, }")"
+[[ -z "$output" ]] || die "eight long dependencies: $output"
+for section in vip service group node; do
+    output="$(check_ini '' "[$section $(long 64)]")"
+    grep -Fq "too long $section name" <<<"$output" || die "a $section name of 64 characters was accepted"
+done
+
 log 'offline JSON validation, schema checks, bounds and no-write regression passed'
