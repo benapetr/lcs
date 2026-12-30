@@ -716,16 +716,19 @@ static void resources_clear_volatile_state_after_quorum_loss(int epoll_fd)
         }
         resources_cancel_hook((int)i);
         resources_cancel_vip_probe(&g_state.resources[i]);
-        resources_cancel_vip_operation(&g_state.resources[i],
-                                       LCS_VIP_OP_NONE);
+        /* The clean-up of this start goes on, and this host does not vote before. */
+        if (g_state.resources[i].vip.op != LCS_VIP_OP_STARTUP_CLEANUP)
+            resources_cancel_vip_operation(&g_state.resources[i], LCS_VIP_OP_NONE);
         resource_hook_runtime_t hook = g_state.resources[i].hook;
         resource_vip_probe_runtime_t vip_probe =
             g_state.resources[i].vip_probe;
         resource_vip_runtime_t vip = g_state.resources[i].vip;
+        resource_service_runtime_t service = g_state.resources[i].service;
         memset(&g_state.resources[i], 0, sizeof(g_state.resources[i]));
         g_state.resources[i].hook = hook;
         g_state.resources[i].vip_probe = vip_probe;
         g_state.resources[i].vip = vip;
+        g_state.resources[i].service = service;
         g_state.resources[i].owner_node = -1;
         g_state.resources[i].state = LCS_RES_STOPPED;
         g_state.resources[i].epoch = epoch;
@@ -879,6 +882,7 @@ bool resources_startup_cleanup_complete(void)
     for (size_t i = 0; i < g_state.cfg.resource_count; i++)
     {
         if (g_state.resources[i].startup_cleanup_failed ||
+            g_state.resources[i].vip.op == LCS_VIP_OP_STARTUP_CLEANUP ||
             g_state.resources[i].service.op == LCS_SERVICE_OP_STARTUP_CLEANUP)
             return false;
     }
