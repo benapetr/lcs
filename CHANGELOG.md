@@ -42,6 +42,7 @@
 - The messages of `lcs` are easier to understand and say what to do. `resource start`, `resource stop` and `resource clear-conflict` tell what they did instead of `operation completed`, and a move to a quorum-only host says that this is the reason.
 - Lines in `lcs.conf` may have any length. Before, the rest of a line with more than 511 bytes, even of a comment, was read as another line. Names of resources and groups with more than 63 characters are refused; before, such a resource ran without a name.
 - In a cluster which still uses its configuration files, a starting host votes only after leftover VIPs were removed, as it did for services. Losing quorum meanwhile no longer interrupts or forgets this clean-up.
+- A `pre_stop` hook which waits for a cancelled hook no longer runs after the resource was stopped, when quorum or the lease is lost meanwhile.
 - The manual describes how to replace a host with damaged state, rebuild a lost cluster from an exported configuration, continue an upgrade without a lost node, and go back to 1.1. Each procedure is an automated test.
 - The manual, the man pages and the configuration template describe the released behaviour; notes about its development were removed from them.
 

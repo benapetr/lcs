@@ -331,6 +331,7 @@ static void resources_cancel_hook(int resource_idx)
     res->hook.deadline_ms = 0;
     res->hook.kill_sent = true;
     res->hook.discard_result = true;
+    res->hook.next_type = LCS_HOOK_NONE; /* One which waited for it is not wanted either. */
 }
 
 static int resources_start_hook(int resource_idx, resource_hook_type_t type, uint64_t epoch, uint64_t lease_id)

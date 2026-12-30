@@ -4,16 +4,20 @@
  * query while LCS_DNS_SLOW exists waits for its end, and gets 127.0.0.9.
  * The host name is the content of the file LCS_TEST_HOSTNAME, if set.
  * TCP buffers have LCS_TEST_BUFFERS bytes, if set.
+ * A process group is killed LCS_TEST_SLOW_KILL milliseconds later, if set, like
+ * one which waits for storage.
  * Connections of a process come from the address LCS_TEST_SOURCE, if set. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <netdb.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static void shrink(int fd)
@@ -51,6 +55,24 @@ int connect(int fd, const struct sockaddr *address, socklen_t length)
     if (source && address->sa_family == AF_INET && inet_pton(AF_INET, source, &own.sin_addr) == 1)
         (void)bind(fd, (const struct sockaddr *)&own, sizeof(own));
     return real(fd, address, length);
+}
+
+int kill(pid_t pid, int number)
+{
+    static int (*real)(pid_t, int);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "kill");
+    const char *delay = getenv("LCS_TEST_SLOW_KILL");
+    if (!delay || pid >= -1 || number != SIGKILL) return real(pid, number);
+    pid_t helper = fork();
+    if (!helper)
+    {
+        if (fork()) _exit(0); /* Nobody has to wait for the second one. */
+        usleep((useconds_t)atoi(delay) * 1000u);
+        real(pid, number);
+        _exit(0);
+    }
+    (void)waitpid(helper, NULL, 0);
+    return 0;
 }
 
 int gethostname(char *name, size_t size)
