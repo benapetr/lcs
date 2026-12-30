@@ -791,6 +791,11 @@ static int cli_server_process_frame(int epoll_fd, int slot_idx, const lcs_frame_
     cli_server_runtime_t *client = &g_state.cli_servers[slot_idx];
     bool query = hdr->type == LCS_MSG_STATUS_REQ || hdr->type == LCS_MSG_CONFIG_STATUS_REQ || hdr->type == LCS_MSG_CONFIG_EXPORT_REQ ||
         hdr->type == LCS_MSG_CONFIG_REQUEST_STATUS_REQ;
+    if (g_state.stopping && !query)
+    {
+        cli_server_queue_error(epoll_fd, slot_idx, hdr->seq, LCS_DIAG_DAEMON_STOPPING, "the daemon is stopping");
+        client->close_after_flush = true; return 0;
+    }
     if (client->import_document && hdr->type != LCS_MSG_CONFIG_IMPORT_CHUNK) return -1;
     if (hdr->type == LCS_MSG_CONFIG_IMPORT_BEGIN || hdr->type == LCS_MSG_CONFIG_IMPORT_CHUNK)
         return cli_server_import(epoll_fd, slot_idx, hdr, payload);

@@ -495,6 +495,7 @@ typedef struct
     lcs_resource_generation_t resource_generation;
     bool resource_generation_enabled, resource_generation_admitted;
     bool config_application_fenced, config_application_remapping;
+    bool stopping; /* The daemon is shutting down. */
     uint32_t config_application_drain_mask;
     lcs_config_bootstrap_t config_bootstrap;
     lcs_config_runtime_t config_runtime;

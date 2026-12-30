@@ -197,6 +197,7 @@ presentation independently. The mnemonic is stable machine-facing output.
 | 85 | `stop-requested` |
 | 86 | `start-requested` |
 | 87 | `no-conflict` |
+| 88 | `daemon-stopping` |
 
 Ordinary local status format **1005** keeps the resource layout and uses its
 former disabled byte as flags: bit 0 runtime stop, bit 1 persistent disable,

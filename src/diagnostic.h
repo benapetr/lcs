@@ -95,6 +95,7 @@ enum {
     LCS_DIAG_STOP_REQUESTED = 85,
     LCS_DIAG_START_REQUESTED = 86,
     LCS_DIAG_NO_CONFLICT = 87,
+    LCS_DIAG_DAEMON_STOPPING = 88,
 };
 typedef struct {
     uint16_t code;
@@ -201,6 +202,7 @@ static inline const char *lcs_diagnostic_name(uint16_t code)
         case LCS_DIAG_STOP_REQUESTED: return "stop-requested";
         case LCS_DIAG_START_REQUESTED: return "start-requested";
         case LCS_DIAG_NO_CONFLICT: return "no-conflict";
+        case LCS_DIAG_DAEMON_STOPPING: return "daemon-stopping";
         default: return "unknown-error";
     }
 }

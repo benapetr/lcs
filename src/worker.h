@@ -43,6 +43,8 @@ static inline _Noreturn void lcs_worker_exec_hook(const char *path)
     {
         if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != supervisor)
             _exit(125);
+        /* The daemon ignores it, which exec would pass on. */
+        (void)signal(SIGPIPE, SIG_DFL);
         execl(path, path, (char *)NULL);
         _exit(127);
     }

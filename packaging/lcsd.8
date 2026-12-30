@@ -329,6 +329,9 @@ commands.
 .TP
 .B SIGTERM
 Shut down. Resources which run here are stopped before exit.
+Until then,
+.BR lcs (8)
+still shows the status, but refuses other commands.
 .TP
 .B SIGINT
 Same as SIGTERM, typically used when running in the foreground.

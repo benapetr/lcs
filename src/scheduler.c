@@ -126,11 +126,9 @@ int scheduler_run_shutdown_once(const scheduler_t *sched)
         return -1;
     }
     for (int i = 0; i < rc; i++)
-    {
-        if (scheduler_is_peer_event(events[i].data.u32) || lcs_metrics_is_event(events[i].data.u32))
-            scheduler_dispatch_event(sched, &events[i]);
-    }
+        scheduler_dispatch_event(sched, &events[i]);
     lcs_metrics_expire();
+    cli_server_expire(sched->epoll_fd);
 
     peer_poll(sched->epoll_fd);
     handshake_expire(sched->epoll_fd);

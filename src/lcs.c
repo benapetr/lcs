@@ -239,6 +239,7 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_STOP_REQUESTED: return "the resource is being stopped, or is stopped already; lcs status shows its state";
         case LCS_DIAG_START_REQUESTED: return "the resource may run again; lcs status shows where it does";
         case LCS_DIAG_NO_CONFLICT: return "the resource has no conflict or failed stop; nothing was changed";
+        case LCS_DIAG_DAEMON_STOPPING: return "lcsd on this host is stopping; run the command again when it runs, or on another host";
         default: return "unrecognized server error code; inspect daemon logs";
     }
 }
