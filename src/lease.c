@@ -415,8 +415,7 @@ static int lease_op_send_to_peer(int epoll_fd, lease_runtime_t *op, int node_idx
                        &op->rpc_resp_len[node_idx], g_state.cfg.peer_timeout_ms,
                        lease_rpc_callback, &op->rpc_ctx[node_idx]) != 0)
     {
-        if (!op->rpc_done[node_idx]) /* Otherwise the callback counted it. */
-            op->pending_rpcs--;
+        op->pending_rpcs--;
         return -1;
     }
     return 0;

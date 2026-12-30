@@ -1729,8 +1729,8 @@ int peer_rpc_async(int epoll_fd, int node_idx, uint16_t req_type,
     if (peer_queue_frame(epoll_fd, node_idx, req_type, rpc->seq, req_payload, req_len) != 0 || peer_flush_output(epoll_fd, node_idx) != 0)
     {
         lcs_log_debug("peer %s persistent request type=%u seq=%u queue/write failed", g_state.cfg.nodes[node_idx].name, req_type, rpc->seq);
+        peer_clear_rpc(rpc); /* The caller learns it from the result, not from the callback. */
         peer_close_connection(epoll_fd, node_idx, true, "request queue/write failed");
-        peer_clear_rpc(rpc);
         return -1;
     }
     return 0;

@@ -20,6 +20,7 @@ uint16_t peer_effective_protocol_version(void);
 void handshake_expire(int epoll_fd);
 void handshake_close(int epoll_fd, int slot_idx, const char *reason);
 void peer_close_connection(int epoll_fd, int node_idx, bool mark_offline, const char *reason);
+/* The callback runs once, unless this returns -1. */
 int peer_rpc_async(int epoll_fd, int node_idx, uint16_t req_type,
                    const void *req_payload, uint32_t req_len,
                    uint16_t expected_type, unsigned char *resp_payload,

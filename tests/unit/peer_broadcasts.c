@@ -4,8 +4,13 @@
 
 #include <arpa/inet.h>
 #include <assert.h>
+#include <signal.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 daemon_state_t g_state;
 static unsigned char output[4][LCS_PEER_OUTBUF_SIZE];
@@ -29,6 +34,10 @@ void lcs_log_debug3(const char *fmt, ...)
 {
     (void)fmt;
 }
+
+void lcs_log_info(const char *fmt, ...) { (void)fmt; }
+uint64_t lcs_now_ms(void) { return 1000; }
+void lcs_config_transactions_disconnect(lcs_config_transactions_t *transactions, size_t node) { (void)transactions; (void)node; }
 
 static void test_broadcasts_wait_for_handshake(void)
 {
@@ -256,6 +265,34 @@ static void test_generation_cancels_only_resource_rpcs(void)
     assert(peer->out_len == 55 && peer->out_off == 7 && peer->in_len == 9);
 }
 
+static int answers;
+static void count_answer(void *ctx, int status, const unsigned char *payload, uint32_t len)
+{
+    (void)ctx; (void)payload; (void)len;
+    assert(status == -1);
+    answers++;
+}
+
+/* Operations count the requests which they wait for. One which cannot be sent
+ * is reported by the result alone; earlier ones fail through the callback. */
+static void test_failed_request_is_reported_once(void)
+{
+    memset(&g_state, 0, sizeof(g_state));
+    g_state.cfg.node_count = 2;
+    peer_runtime_t *peer = &g_state.peers[1];
+    unsigned char answer[16]; uint32_t length; int pair[2], epoll_fd = epoll_create1(0);
+    assert(epoll_fd >= 0 && !socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+    peer->fd = pair[0]; peer->conn_state = LCS_PEER_ESTABLISHED; peer->outbuf = malloc(LCS_PEER_OUTBUF_SIZE); peer->online = true;
+    struct epoll_event event = {.events = EPOLLIN};
+    assert(peer->outbuf && !epoll_ctl(epoll_fd, EPOLL_CTL_ADD, pair[0], &event));
+    assert(!peer_rpc_async(epoll_fd, 1, LCS_MSG_LEASE_REQ, "x", 1, LCS_MSG_LEASE_ACK, answer, sizeof(answer), &length, 1000, count_answer, &answers));
+    assert(!answers);
+    signal(SIGPIPE, SIG_IGN); close(pair[1]);
+    assert(peer_rpc_async(epoll_fd, 1, LCS_MSG_LEASE_REQ, "x", 1, LCS_MSG_LEASE_ACK, answer, sizeof(answer), &length, 1000, count_answer, &length) == -1);
+    assert(answers == 1 && peer->fd == -1 && !peer->online);
+    close(epoll_fd);
+}
+
 int main(void)
 {
     test_broadcasts_wait_for_handshake();
@@ -263,5 +300,6 @@ int main(void)
     test_long_document_leaves_room();
     test_resource_generation_admission();
     test_generation_cancels_only_resource_rpcs();
+    test_failed_request_is_reported_once();
     return 0;
 }
