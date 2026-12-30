@@ -128,10 +128,12 @@ uint64_t lcs_jittered_delay_ms(uint32_t base_ms)
     return (uint64_t)base_ms + (lcs_random_u64() % (jitter_max + 1u));
 }
 
+/* Unlike the monotonic clock, this one goes on while the system is suspended:
+ * the leases of this host ended meanwhile, and others may run its resources. */
 uint64_t lcs_now_ms(void)
 {
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0)
         return 0;
     return ((uint64_t)ts.tv_sec * 1000ull) + ((uint64_t)ts.tv_nsec / 1000000ull);
 }

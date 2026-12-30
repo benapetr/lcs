@@ -572,7 +572,9 @@ This needs quorum, does not interrupt resources, and applies to all hosts, inclu
 
 While a node still runs 1.1, all nodes must have the same values in their files. To reduce `lease_ms` or `peer_timeout_ms` then, stop all daemons, change every file, and start them again.
 
-Lease validity is measured against each node's local monotonic clock. Wall-clock timestamps from different machines are never compared. Durations and epochs are carried in lease messages, but a node's lease is valid only as long as its own monotonic timer has not passed the accepted expiry. If the local timer indicates expiry, the node treats the lease as expired and removes any associated VIP.
+Lease validity is measured against a local clock of each node, which changes of the time do not affect. Wall-clock timestamps from different machines are never compared. Durations and epochs are carried in lease messages, but a node's lease is valid only as long as its own monotonic timer has not passed the accepted expiry. If the local timer indicates expiry, the node treats the lease as expired and removes any associated VIP. The timer also counts the time during which the system was suspended.
+
+A paused virtual machine cannot notice this: all its clocks stand still. When it continues, it keeps its resources until it reaches the other hosts again, usually within two seconds, although another host may run them by then. If it does not reach them, it keeps them for the rest of `lease_ms`. Before you pause a cluster host, stop `lcsd` there.
 
 ---
 

@@ -6,6 +6,8 @@
  * TCP buffers have LCS_TEST_BUFFERS bytes, if set.
  * A process group is killed LCS_TEST_SLOW_KILL milliseconds later, if set, like
  * one which waits for storage.
+ * LCS_TEST_SUSPENDED is a file with the seconds for which the system was
+ * suspended, when the monotonic clock stands still.
  * Connections of a process come from the address LCS_TEST_SOURCE, if set. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -18,6 +20,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static void shrink(int fd)
@@ -73,6 +76,20 @@ int kill(pid_t pid, int number)
     }
     (void)waitpid(helper, NULL, 0);
     return 0;
+}
+
+int clock_gettime(clockid_t id, struct timespec *now)
+{
+    static int (*real)(clockid_t, struct timespec *);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "clock_gettime");
+    int result = real(id, now);
+    const char *path = getenv("LCS_TEST_SUSPENDED");
+    FILE *file = !result && path && id == CLOCK_MONOTONIC ? fopen(path, "r") : NULL;
+    if (!file) return result;
+    long seconds = 0;
+    if (fscanf(file, "%ld", &seconds) == 1) now->tv_sec -= seconds;
+    (void)fclose(file);
+    return result;
 }
 
 int gethostname(char *name, size_t size)
