@@ -41,6 +41,19 @@ static uint64_t resources_vip_probe_timeout_ms(void)
     return timeout < 5000u ? 5000u : timeout;
 }
 
+enum { LOGGED_DISABLED = 1, LOGGED_EXPIRED = 2, LOGGED_NOT_RENEWED = 4, LOGGED_SHUTDOWN = 8 };
+
+/* A stop may take long, and is requested again in every pass of the event loop. */
+static bool log_once(resource_runtime_t *res, uint8_t what)
+{
+    if (res->logged_lease_id != res->lease_id)
+        res->logged = 0;
+    res->logged_lease_id = res->lease_id;
+    bool first = !(res->logged & what);
+    res->logged |= what;
+    return first;
+}
+
 static void resources_clear_vip_probe(resource_runtime_t *res)
 {
     memset(&res->vip_probe, 0, sizeof(res->vip_probe));
@@ -322,9 +335,9 @@ static void resources_cancel_hook(int resource_idx)
     if (res->hook.pid <= 0)
         return;
 
-    lcs_log_warn("cancelling %s hook for resource %s pid=%ld", resources_hook_name(res->hook.type), g_state.cfg.resources[resource_idx].name, (long)res->hook.pid);
     if (!res->hook.kill_sent)
     {
+        lcs_log_warn("cancelling %s hook for resource %s pid=%ld", resources_hook_name(res->hook.type), g_state.cfg.resources[resource_idx].name, (long)res->hook.pid);
         if (kill(-res->hook.pid, SIGKILL) != 0)
             (void)kill(res->hook.pid, SIGKILL);
     }
@@ -1232,8 +1245,8 @@ void resources_progress_graceful_shutdown(int epoll_fd)
             res->state != LCS_RES_STOPPING &&
             res->state != LCS_RES_STOP_FAILED)
         {
-            lcs_log_info("releasing resource %s before shutdown",
-                         g_state.cfg.resources[i].name);
+            if (log_once(res, LOGGED_SHUTDOWN))
+                lcs_log_info("releasing resource %s before shutdown", g_state.cfg.resources[i].name);
             resources_release_local((int)i, epoll_fd);
         }
     }
@@ -2102,7 +2115,8 @@ void resources_maintain_owned_leases(int epoll_fd)
              res->state == LCS_RES_STARTING ||
              res->state == LCS_RES_STOPPING))
         {
-            lcs_log_info("releasing administratively stopped resource %s", g_state.cfg.resources[i].name);
+            if (log_once(res, LOGGED_DISABLED))
+                lcs_log_info("releasing administratively stopped resource %s", g_state.cfg.resources[i].name);
             resources_release_local((int)i, epoll_fd);
         }
         if (res->owner_node != g_state.self_index ||
@@ -2113,7 +2127,8 @@ void resources_maintain_owned_leases(int epoll_fd)
             continue;
         if (res->lease_deadline_ms && now >= res->lease_deadline_ms)
         {
-            lcs_log_warn("dropping resource %s because local lease expired", g_state.cfg.resources[i].name);
+            if (log_once(res, LOGGED_EXPIRED))
+                lcs_log_warn("dropping resource %s because local lease expired", g_state.cfg.resources[i].name);
             resources_release_local_internal((int)i, epoll_fd, false);
             continue;
         }
@@ -2143,7 +2158,8 @@ void resources_maintain_owned_leases(int epoll_fd)
         {
             if (now + lease_renew_ms() >= res->lease_deadline_ms)
             {
-                lcs_log_warn("dropping resource %s because lease renewal could not start", g_state.cfg.resources[i].name);
+                if (log_once(res, LOGGED_NOT_RENEWED))
+                    lcs_log_warn("dropping resource %s because lease renewal could not start", g_state.cfg.resources[i].name);
                 resources_release_local_internal((int)i, epoll_fd, false);
             } else
             {

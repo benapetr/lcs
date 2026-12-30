@@ -193,6 +193,8 @@ typedef struct
     bool startup_cleanup_failed;
     bool startup_cleanup_broadcast_pending;
     uint64_t next_startup_cleanup_attempt_ms;
+    uint64_t logged_lease_id;        /* log_once(): the lease, and what was logged about it. */
+    uint8_t logged;
     resource_hook_runtime_t hook;
     resource_vip_probe_runtime_t vip_probe;
     resource_vip_runtime_t vip;
