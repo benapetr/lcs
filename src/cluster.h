@@ -18,6 +18,7 @@ int         cluster_has_quorum(void);
 lcs_node_state_t cluster_reported_node_state(size_t node_idx);
 uint32_t    cluster_reported_votes(void);
 bool        cluster_reported_quorum(void);
+bool cluster_quorum_returns(void);
 bool        cluster_local_voting_ready(void);
 void        cluster_update_recovery_state(void);
 void        cluster_recompute_votes(void);

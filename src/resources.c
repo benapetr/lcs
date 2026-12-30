@@ -2077,10 +2077,20 @@ void resources_maintain_owned_leases(int epoll_fd)
         return;
     if (!cluster_has_quorum())
     {
-        /* Full members may switch to new definitions before a host which only
-         * votes. It runs nothing, and follows them; what it knows remains true. */
-        if (g_state.cfg.nodes[g_state.self_index].role != LCS_NODE_FULL && cluster_reported_quorum())
+        if (cluster_quorum_returns())
+        {
+            for (size_t i = 0; i < g_state.cfg.resource_count; i++)
+            {
+                resource_runtime_t *res = &g_state.resources[i];
+                if (!resource_locally_owned_running((int)i) || res->state == LCS_RES_STOP_FAILED ||
+                    (res->lease_deadline_ms && now < res->lease_deadline_ms))
+                    continue;
+                if (log_once(res, LOGGED_EXPIRED))
+                    lcs_log_warn("dropping resource %s because local lease expired", g_state.cfg.resources[i].name);
+                resources_release_local_internal((int)i, epoll_fd, false);
+            }
             return;
+        }
         if (g_state.had_quorum && !g_state.no_quorum_state_cleared)
             resources_clear_volatile_state_after_quorum_loss(epoll_fd);
         else if (g_state.had_quorum)

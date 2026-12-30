@@ -38,6 +38,9 @@ uint64_t lcs_jittered_delay_ms(uint32_t base_ms)
     return base_ms;
 }
 
+static bool quorum_returns;
+bool cluster_quorum_returns(void) { return quorum_returns; }
+
 int cluster_has_quorum(void)
 {
     return quorum_available;
@@ -372,6 +375,30 @@ static void test_failed_renew_does_not_extend_owner_deadline(void)
     assert(g_state.resources[0].state == LCS_RES_STOPPED);
 }
 
+/* Without quorum a renewal drops the resource, unless the others are about to
+ * follow a change of the configuration, and the lease still lasts. */
+static void test_renewal_without_quorum(void)
+{
+    for (int returns = 0; returns < 2; returns++)
+    {
+        initialize_state();
+        establish_local_ownership(4000);
+        assert(lease_start_renew(0, -1) == 0);
+        quorum_available = 0; quorum_returns = returns;
+        finish_rpc(1, -1);
+        finish_rpc(2, -1);
+        lease_process_operations(-1);
+        assert(drop_count == !returns);
+    }
+    quorum_available = 1;
+    assert(lease_start_renew(0, -1) == 0);
+    quorum_available = 0;
+    fake_now_ms = 4000;
+    lease_process_operations(-1);
+    assert(drop_count == 1);
+    quorum_returns = false; quorum_available = 1;
+}
+
 static void test_slow_majority_uses_operation_deadline(void)
 {
     initialize_state();
@@ -597,6 +624,7 @@ int main(void)
     test_unanswered_renewal_is_repeated_in_time();
     test_discarded_acquire_is_released_on_silent_host();
     test_failed_renew_does_not_extend_owner_deadline();
+    test_renewal_without_quorum();
     test_slow_majority_uses_operation_deadline();
     test_failed_acquire_preserves_committed_epoch();
     test_commit_during_unsuccessful_acquire_preserves_promise();

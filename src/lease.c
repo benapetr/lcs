@@ -657,8 +657,8 @@ static void lease_finish_renew(int epoll_fd, lease_runtime_t *op)
     }
     /* Peers may switch to new definitions slightly earlier and take the
      * majority with them. The granted lease stays valid until its deadline. */
-    if (g_state.config_application_fenced && now < res->lease_deadline_ms &&
-        (!cluster_has_quorum() || op->votes < (int)g_state.quorum_needed))
+    if (now < res->lease_deadline_ms && (cluster_quorum_returns() || (g_state.config_application_fenced &&
+        (!cluster_has_quorum() || op->votes < (int)g_state.quorum_needed))))
     {
         res->renew_after_ms = now + lease_renew_ms();
         lease_op_clear(op);

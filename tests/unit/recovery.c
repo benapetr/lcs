@@ -112,6 +112,22 @@ static void test_generation_admission_and_matching_votes(void)
     cluster_recompute_votes();
     assert(g_state.votes_seen == 1 && !cluster_has_quorum());
     assert(cluster_node_state(2) == LCS_NODE_RECOVERING);
+
+    /* It is about to follow a change. Resources wait for it, but no longer than a lease. */
+    assert(cluster_quorum_returns());
+    uint64_t now = fake_now_ms;
+    fake_now_ms += g_state.cfg.lease_ms; g_state.peers[2].last_seen_ms = fake_now_ms;
+    cluster_recompute_votes();
+    assert(!cluster_quorum_returns());
+    fake_now_ms = now; g_state.peers[2].last_seen_ms = now;
+    assert(cluster_quorum_returns());
+    /* Not for a host which is gone, or which never voted since it came back. */
+    g_state.peers[2].online = false;
+    cluster_recompute_votes();
+    assert(!cluster_quorum_returns());
+    g_state.peers[2].online = true;
+    cluster_recompute_votes();
+    assert(!cluster_has_quorum() && !cluster_quorum_returns());
 }
 
 int main(void)

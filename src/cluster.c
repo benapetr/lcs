@@ -89,6 +89,13 @@ bool cluster_reported_quorum(void)
         cluster_reported_votes() >= g_state.quorum_needed);
 }
 
+/* Quorum is only missing because connected hosts have not followed a change of
+ * the configuration yet. What runs here may wait for them while its lease lasts. */
+bool cluster_quorum_returns(void)
+{
+    return !cluster_has_quorum() && cluster_reported_quorum();
+}
+
 void cluster_update_recovery_state(void)
 {
     if (g_state.config_application_remapping || (g_state.resource_generation_enabled && !g_state.resource_generation_admitted) ||
