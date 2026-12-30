@@ -18,32 +18,12 @@
 #include <errno.h>
 #include <string.h>
 #include <sys/epoll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include "util.h"
 
 static int scheduler_is_peer_event(uint32_t event_id)
 {
     return event_id == LCS_EPOLL_PEER || (event_id >= LCS_EPOLL_PEER_CONN_BASE && event_id < LCS_EPOLL_HANDSHAKE_BASE + LCS_HANDSHAKE_MAX);
-}
-
-static void scheduler_handle_metrics_clients(const scheduler_t *sched)
-{
-    if (sched->metrics_fd < 0)
-        return;
-    for (;;)
-    {
-        int client = accept4(sched->metrics_fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
-        if (client < 0)
-        {
-            if (errno != EAGAIN && errno != EWOULDBLOCK)
-                lcs_log_debug("metrics accept failed: %s", strerror(errno));
-            break;
-        }
-        lcs_metrics_handle_client(client);
-        close(client);
-    }
 }
 
 static void scheduler_dispatch_event(const scheduler_t *sched, const struct epoll_event *ev)
@@ -59,14 +39,13 @@ static void scheduler_dispatch_event(const scheduler_t *sched, const struct epol
         cli_server_pump_epoll_event(sched->epoll_fd, ev);
         return;
     }
-
-    if (!(ev->events & EPOLLIN))
+    if (lcs_metrics_is_event(event_id))
+    {
+        lcs_metrics_event(sched->epoll_fd, sched->metrics_fd, ev);
         return;
-        
-    if (event_id == LCS_EPOLL_CLI_SERVER_LISTENER)
+    }
+    if (event_id == LCS_EPOLL_CLI_SERVER_LISTENER && (ev->events & EPOLLIN))
         cli_server_accept(sched->epoll_fd, sched->cli_server_fd);
-    else if (event_id == LCS_EPOLL_METRICS)
-        scheduler_handle_metrics_clients(sched);
 }
 
 void scheduler_exec_subsystems(const scheduler_t *sched)
@@ -130,6 +109,7 @@ int scheduler_run_once(const scheduler_t *sched)
     for (int i = 0; i < rc; i++)
         scheduler_dispatch_event(sched, &events[i]);
 
+    lcs_metrics_expire();
     scheduler_exec_subsystems(sched);
     return 0;
 }
@@ -147,9 +127,10 @@ int scheduler_run_shutdown_once(const scheduler_t *sched)
     }
     for (int i = 0; i < rc; i++)
     {
-        if (scheduler_is_peer_event(events[i].data.u32))
+        if (scheduler_is_peer_event(events[i].data.u32) || lcs_metrics_is_event(events[i].data.u32))
             scheduler_dispatch_event(sched, &events[i]);
     }
+    lcs_metrics_expire();
 
     peer_poll(sched->epoll_fd);
     handshake_expire(sched->epoll_fd);

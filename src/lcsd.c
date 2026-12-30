@@ -714,6 +714,7 @@ static bool shutdown_daemon(int epoll_fd)
             handshake_close(epoll_fd, (int)i, "shutdown");
     }
     cli_server_close_all(epoll_fd);
+    lcs_metrics_close_all();
     close(epoll_fd);
     close_listener_fds();
     unlink(g_state.cfg.socket_path);
