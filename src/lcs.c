@@ -13,7 +13,6 @@
 
 #include <errno.h>
 #include <getopt.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -519,7 +518,7 @@ static int fetch_status(const char *socket_path, status_snapshot_t *status)
     uint32_t seq = lcs_next_seq();
     if (lcs_write_frame(fd, LCS_MSG_STATUS_REQ, seq, NULL, 0) != 0)
     {
-        fprintf(stderr, "lcs: failed to send status request\n");
+        fprintf(stderr, "lcs: failed to send status request: %s\n", lcs_protocol_error());
         close(fd);
         return 1;
     }
@@ -927,7 +926,7 @@ static int cmd_clear_conflict(const char *socket_path, const char *vip, bool jso
     uint32_t seq = lcs_next_seq();
     if (lcs_write_frame(fd, LCS_MSG_CLEAR_CONFLICT_REQ, seq, req, (uint32_t)req_len) != 0)
     {
-        fprintf(stderr, "lcs: failed to send clear-conflict request\n");
+        fprintf(stderr, "lcs: failed to send clear-conflict request: %s\n", lcs_protocol_error());
         close(fd);
         return 1;
     }
@@ -1247,7 +1246,7 @@ static int cmd_reload(const char *socket_path, bool json_output)
     uint32_t seq = lcs_next_seq();
     if (lcs_write_frame(fd, LCS_MSG_RELOAD_REQ, seq, NULL, 0) != 0)
     {
-        fprintf(stderr, "lcs: failed to send configuration reload request\n");
+        fprintf(stderr, "lcs: failed to send configuration reload request: %s\n", lcs_protocol_error());
         close(fd);
         return 1;
     }
@@ -1305,7 +1304,7 @@ static int cmd_resource_control(const char *socket_path, const char *resource, u
     uint32_t seq = lcs_next_seq();
     if (lcs_write_frame(fd, req_type, seq, req, (uint32_t)req_len) != 0)
     {
-        fprintf(stderr, "lcs: failed to send resource %s request\n", action);
+        fprintf(stderr, "lcs: failed to send resource %s request: %s\n", action, lcs_protocol_error());
         close(fd);
         return 1;
     }
@@ -1366,7 +1365,7 @@ static int cmd_move(const char *socket_path, const char *vip, const char *node, 
     uint32_t seq = lcs_next_seq();
     if (lcs_write_frame(fd, LCS_MSG_MOVE_REQ, seq, req, (uint32_t)req_len) != 0)
     {
-        fprintf(stderr, "lcs: failed to send move request\n");
+        fprintf(stderr, "lcs: failed to send move request: %s\n", lcs_protocol_error());
         close(fd);
         return 1;
     }
@@ -1465,10 +1464,8 @@ static int submit_once(const char *socket_path, const lcs_config_mutation_t *req
     int fd = connect_socket(socket_path);
     if (fd < 0) return 0;
     struct timeval timeout = {.tv_sec = 35};
-    /* A peer may reject BEGIN or disconnect while a bulk body is still being
-     * written. Preserve the request ID/unknown outcome rather than dying on EPIPE. */
     if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) || signal(SIGPIPE, SIG_IGN) == SIG_ERR)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)))
     { close(fd); return 0; }
     uint32_t seq = lcs_next_seq(); lcs_frame_header_t header;
     int failed = lcs_write_frame(fd, import_document ? LCS_MSG_CONFIG_IMPORT_BEGIN : LCS_MSG_CONFIG_MUTATION_REQ,

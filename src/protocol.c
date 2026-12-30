@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 static uint32_t g_seq = 1;
@@ -88,9 +89,13 @@ static ssize_t write_full(int fd, const void *buf, size_t len)
     size_t done = 0;
     while (done < len)
     {
-        ssize_t n = write(fd, p + done, len - done);
+        /* A closed connection is an error, not a signal which ends the program. */
+        ssize_t n = send(fd, p + done, len - done, MSG_NOSIGNAL);
         if (n < 0)
+        {
+            set_protocol_error("cannot send: %s", strerror(errno));
             return -1;
+        }
 
         done += (size_t)n;
     }

@@ -30,6 +30,7 @@
 - A service which systemd restarts by itself is stopped before another host starts it, so it no longer runs twice. A reloading service keeps running.
 - Once a host has cluster state, only the `[cluster]` section of its configuration file counts. Leftover or invalid other sections no longer prevent a start.
 - The metrics endpoint waits for the request, so scrapes no longer fail with a reset connection when it arrives late or has long headers. Metrics of large clusters are complete, and all samples of a metric are together, as the format requires.
+- `lcs` prints an error when `lcsd` closes the connection. Before, it could end without any message.
 - The manual describes how to replace a host with damaged state, rebuild a lost cluster from an exported configuration, continue an upgrade without a lost node, and go back to 1.1. Each procedure is an automated test.
 - The manual, the man pages and the configuration template describe the released behaviour; notes about its development were removed from them.
 

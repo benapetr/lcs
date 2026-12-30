@@ -7,7 +7,6 @@
 #include <jansson.h>
 #include <netdb.h>
 #include <poll.h>
-#include <signal.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <sys/socket.h>
@@ -199,7 +198,6 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
         if (!strncmp(argv[i], "port=", 5) && argv[i][5]) port = argv[i] + 5;
         else if (!strcmp(argv[i], "role=full-member") || !strcmp(argv[i], "role=quorum-only")) role = argv[i] + 5;
         else return 2;
-    (void)signal(SIGPIPE, SIG_IGN);
     uint64_t deadline = lcs_now_ms() + SYNC_TIMEOUT_MS;
     char *text = NULL, error[256]; uint32_t length; lcs_diagnostic_t diagnostic;
     json_t *snapshot = NULL, *join = join_data(socket_path, &text, &length, deadline, &diagnostic), *answer = NULL;
