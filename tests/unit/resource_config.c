@@ -256,6 +256,12 @@ static void test_import(void)
     assert(!lcs_resource_config_import(&active, 7, 7, document, length, &imported, err, sizeof(err)));
     for (size_t i = 0; i < imported.resource_count; i++) assert(imported.resources[i].birth_revision == 3);
     free(document);
+    /* A host which the cluster does not have cannot be a home. */
+    lcs_diagnostic_t diagnostic;
+    const char typo[] = "{\"schema_version\":1,\"cluster\":\"test\",\"revision\":0,\"groups\":{},\"resources\":"
+        "{\"a\":{\"type\":\"service\",\"systemd_unit\":\"a.service\",\"home_node\":\"typo\"}}}";
+    assert(lcs_resource_config_import_diagnostic(&active, 7, 7, typo, strlen(typo), &imported, err, sizeof(err), &diagnostic) < 0);
+    assert(diagnostic.code == LCS_DIAG_UNKNOWN_NODE && !strcmp(diagnostic.subject, "a") && !strcmp(diagnostic.value, "typo"));
     const char invalid[] = "{\"schema_version\":1,\"schema_version\":2}";
     imported = unchanged;
     assert(lcs_resource_config_import(&active, 7, 7, invalid, strlen(invalid), &imported, err, sizeof(err)) < 0);

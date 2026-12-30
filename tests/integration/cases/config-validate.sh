@@ -52,14 +52,14 @@ candidate = copy.deepcopy(base); candidate['resources']['public']['depends_on'] 
 candidate = copy.deepcopy(base); candidate['groups'] = {}; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(dynamic); candidate['resources']['app']['birth_revision'] = 8; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(dynamic); del candidate['cluster_uuid']; invalid.append(json.dumps(candidate).encode())
-candidate = copy.deepcopy(dynamic); del candidate['timing']['renew_ms']; invalid.append(json.dumps(candidate).encode())
-candidate = copy.deepcopy(dynamic); candidate['timing']['renew_ms'] = 5000; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(base); candidate['timing'] = dynamic['timing']; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(dynamic); candidate['cluster_uuid'] = candidate['cluster_uuid'].upper(); invalid.append(json.dumps(candidate).encode())
-for change in ({'id': 2}, {'id': 4}, {'id': 0}, {'slot': 1}, {'slot': 32}, {'port': 0}, {'role': 'observer'}, {'joining': False}, {'pair_key': 'x'}, {'extra': 1}):
-    candidate = copy.deepcopy(dynamic); candidate['hosts']['node1'].update(change); invalid.append(json.dumps(candidate).encode())
-candidate = copy.deepcopy(dynamic); del candidate['hosts']; invalid.append(json.dumps(candidate).encode())
-candidate = copy.deepcopy(dynamic); candidate['hosts'] = {}; invalid.append(json.dumps(candidate).encode())
+candidate = copy.deepcopy(base); candidate['resources']['copy'] = dict(base['resources']['public'], home_node='node1'); invalid.append(json.dumps(candidate).encode())
+candidate = copy.deepcopy(dynamic); candidate['resources']['public']['home_node'] = 'typo'; invalid.append(json.dumps(candidate).encode())
+# An import takes hosts and timing from the cluster, so those of the document do not matter.
+candidate = copy.deepcopy(dynamic); candidate['timing']['renew_ms'] = 5000; run('-', True, json.dumps(candidate).encode())
+for key in ('timing', 'hosts', 'next_host_id'):
+    candidate = copy.deepcopy(dynamic); del candidate[key]; run('-', True, json.dumps(candidate).encode())
 candidate = copy.deepcopy(base); candidate['hosts'] = dynamic['hosts']; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(base); candidate['cluster_uuid'] = dynamic['cluster_uuid']; invalid.append(json.dumps(candidate).encode())
 candidate = copy.deepcopy(base); candidate['resources']['public']['secret'] = 'unknown'; invalid.append(json.dumps(candidate).encode())
@@ -70,6 +70,17 @@ boundary = good.read_bytes().ljust(512*1024, b' ')
 assert run('-', True, boundary)['revision'] == 0
 run('-', False, boundary+b' ')
 run(root/'missing.json', False)
+# With the short configuration file of "cluster init", home nodes are checked against
+# the hosts in the document. Other sections may be outdated after the conversion.
+bare = root/'bare.conf'; bare.write_text('[cluster]\nname = integration\n')
+leftover = root/'leftover.conf'; leftover.write_text(Path(config).read_text().replace('quorum-only', 'nonsense'))
+before = snapshot()
+for context in (str(bare), str(leftover)):
+    run(good, True, context=context); run(active, True, context=context)
+    for document in invalid[1:]:
+        if b'"home_node": "node3"' not in document: run('-', False, document, context=context)
+plain = subprocess.run([cli, '-c', str(leftover), 'config', 'validate', str(good)], capture_output=True, timeout=5)
+assert plain.returncode == 0 and b'only the [cluster] section' in plain.stderr and b'line ' in plain.stderr, plain
 run(good, False, context=str(root/'missing.conf'))
 plain = subprocess.run([cli, '-c', config, 'config', 'validate', str(root/'missing.json')], capture_output=True, timeout=5)
 assert plain.returncode == 1 and not plain.stdout and b'cannot open resource JSON' in plain.stderr
@@ -84,6 +95,7 @@ PY
 # The annotated template in the documentation must load.
 awk '/^## Full template/ { found = 1 } found && /^```ini/ { copy = 1; next } copy && /^```/ { exit } copy' "$ROOT_DIR/docs/config.md" >"$TEST_TMP/template.conf"
 echo '{"schema_version":1,"cluster":"example","revision":0,"groups":{},"resources":{}}' >"$TEST_TMP/template.json"
-"$LCS" -c "$TEST_TMP/template.conf" config validate "$TEST_TMP/template.json" >/dev/null || die 'the documented template does not load'
+"$LCS" -c "$TEST_TMP/template.conf" config validate "$TEST_TMP/template.json" >/dev/null 2>"$TEST_TMP/template.log" || die 'the documented template does not load'
+[[ ! -s "$TEST_TMP/template.log" ]] || die "the documented template does not load: $(cat "$TEST_TMP/template.log")"
 
 log 'offline JSON validation, schema checks, bounds and no-write regression passed'

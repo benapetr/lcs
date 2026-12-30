@@ -155,9 +155,12 @@ lcs config validate resources.json
 lcs --config /path/node.conf --json config validate - < resources.json
 ```
 
-This checks a document without a running daemon and changes nothing. The cluster name and
-nodes come from the configuration file, `/etc/lcs/lcs.conf` by default. It does not check
-interfaces, units, hooks or permissions. The exit code is 0 for a valid document, 1 for an
+This checks a document like an import does, but without a running daemon and without
+changing anything. The cluster name comes from the configuration file, `/etc/lcs/lcs.conf`
+by default. Home nodes are checked against the hosts in the document, else against the
+`[node]` sections of the file, and not at all if neither lists any. So an import can still
+refuse a home node which the cluster does not have. Interfaces, units, hooks and permissions
+are not checked. The exit code is 0 for a valid document, 1 for an
 invalid one, and 2 for wrong arguments.
 
 ## Document format

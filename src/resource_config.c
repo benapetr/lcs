@@ -1068,6 +1068,17 @@ out:
     return rc;
 }
 
+static void number_hosts(lcs_config_t *cfg)
+{
+    for (size_t i = 0; i < cfg->node_count; i++)
+    {
+        lcs_node_config_t *node = &cfg->nodes[i];
+        node->id = (uint32_t)i + 1; node->shared_port = node->port;
+        snprintf(node->shared_address, sizeof(node->shared_address), "%s", node->address_set ? node->address : "");
+    }
+    cfg->dynamic_hosts = true; cfg->next_host_id = (uint32_t)cfg->node_count + 1;
+}
+
 int lcs_resource_config_import_diagnostic(const lcs_config_t *base, uint64_t current_revision,
                                  uint64_t expected_revision, const char *document, size_t length,
                                  lcs_config_t *candidate, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
@@ -1091,6 +1102,14 @@ int lcs_resource_config_import_diagnostic(const lcs_config_t *base, uint64_t cur
     int result = lcs_resource_config_decode_diagnostic(local ? local : document, local ? strlen(local) : length, base, proposed,
         &source_revision, err, err_len, diagnostic);
     free(local);
+    /* Version 1 documents may name a host which was removed, but not in an import. */
+    for (size_t i = 0; !result && i < proposed->resource_count; i++)
+    {
+        const lcs_resource_config_t *resource = &proposed->resources[i];
+        if (*resource->home_node_name && lcs_config_node_index(base, resource->home_node_name) < 0)
+            result = fail_code(diagnostic, LCS_DIAG_UNKNOWN_NODE, resource->name, "home_node", resource->home_node_name,
+                err, err_len, "resource references unknown home node");
+    }
     /* Imported revision/identity metadata describes the source only. Even an
      * exported old or future snapshot must get identities from this predecessor. */
     if (!result)
@@ -1102,6 +1121,43 @@ int lcs_resource_config_import_diagnostic(const lcs_config_t *base, uint64_t cur
     if (!result) result = lcs_resource_config_check_duplicates(base, proposed, err, err_len, diagnostic);
     if (!result) result = lcs_resource_config_assign_identities(base, current_revision, proposed, candidate, err, err_len);
     free(proposed); return result;
+}
+
+/* What an import into a cluster with these hosts would say. They come from the
+ * document, else from the configuration file. If neither lists any, home nodes
+ * cannot be checked and count as known. */
+int lcs_resource_config_check_import(const lcs_config_t *local, const char *document, size_t length, lcs_config_t *candidate,
+                                     uint32_t *schema, uint64_t *revision, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
+{
+    lcs_config_t *base = malloc(sizeof(*base));
+    if (!base) return fail_code(diagnostic, LCS_DIAG_OUT_OF_MEMORY, NULL, NULL, NULL, err, err_len, "out of memory checking an import");
+    *base = *local;
+    json_error_t parse;
+    json_t *root = document && length <= LCS_RESOURCE_DOCUMENT_MAX ? json_loadb(document, length, JSON_REJECT_DUPLICATES, &parse) : NULL;
+    if (decode_hosts(json_object_get(root, "hosts"), json_object_get(root, "next_host_id"), local, base))
+    {
+        memcpy(base->nodes, local->nodes, sizeof(base->nodes)); base->node_count = local->node_count;
+        const char *name; json_t *resource;
+        if (!local->node_count)
+            json_object_foreach(json_object_get(root, "resources"), name, resource)
+            {
+                const char *home = json_string_value(json_object_get(resource, "home_node"));
+                if (!name_valid(home) || lcs_config_node_index(base, home) >= 0 || base->node_count == LCS_MAX_NODES) continue;
+                snprintf(base->nodes[base->node_count++].name, sizeof(base->nodes[0].name), "%s", home);
+            }
+        if (!base->node_count) snprintf(base->nodes[base->node_count++].name, sizeof(base->nodes[0].name), "node");
+        for (size_t i = 0; !local->node_count && i < base->node_count; i++)
+        { base->nodes[i].role = LCS_NODE_FULL; base->nodes[i].port = LCS_DEFAULT_PORT; }
+        number_hosts(base);
+    }
+    base->resource_schema_version = LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION;
+    snprintf(base->cluster_uuid, sizeof(base->cluster_uuid), "00000000-0000-4000-8000-000000000000");
+    if (!*base->self_name) snprintf(base->self_name, sizeof(base->self_name), "node");
+    int result = lcs_resource_config_import_diagnostic(base, 1, 1, document, length, candidate, err, err_len, diagnostic);
+    *schema = (uint32_t)json_integer_value(json_object_get(root, "schema_version"));
+    *revision = (uint64_t)json_integer_value(json_object_get(root, "revision"));
+    json_decref(root); free(base);
+    return result;
 }
 
 /* 1.1 derives unset priorities from the number of all resources. Conversion
@@ -1176,13 +1232,7 @@ int lcs_resource_config_assign_identities(const lcs_config_t *base,
     {
         next->resource_schema_version = LCS_RESOURCE_DYNAMIC_SCHEMA_VERSION;
         /* Conversion numbers the INI hosts in their existing, sorted order. */
-        for (size_t i = 0; !active && i < next->node_count; i++)
-        {
-            lcs_node_config_t *node = &next->nodes[i];
-            node->id = (uint32_t)i + 1; node->shared_port = node->port;
-            snprintf(node->shared_address, sizeof(node->shared_address), "%s", node->address_set ? node->address : "");
-        }
-        if (!active) { next->dynamic_hosts = true; next->next_host_id = (uint32_t)next->node_count + 1; }
+        if (!active) number_hosts(next);
         for (size_t i = 0; i < next->resource_count; i++)
         {
             int old = lcs_config_resource_index(base, next->resources[i].name);

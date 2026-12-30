@@ -930,11 +930,20 @@ static int cmd_clear_conflict(const char *socket_path, const char *vip, bool jso
 static int cmd_config_validate(const char *config_path, const char *input_path, bool json_output)
 {
     lcs_config_t *configs = calloc(2, sizeof(*configs));
-    char *document = NULL, error[256] = ""; uint64_t revision = 0;
+    char *document = NULL, error[256] = ""; uint64_t revision = 0; uint32_t schema = 0;
     lcs_diagnostic_t diagnostic = {0};
     size_t length = 0; FILE *input = NULL; bool valid = false;
     if (!configs) { snprintf(error, sizeof(error), "cannot allocate validation context"); goto result; }
-    if (lcs_config_load(config_path, &configs[0], error, sizeof(error))) goto result;
+    if (lcs_config_load(config_path, &configs[0], error, sizeof(error)))
+    {
+        /* A host in a cluster only uses [cluster], so the rest may be outdated. */
+        char cluster_error[256] = "";
+        if (lcs_config_load_cluster(config_path, &configs[0], cluster_error, sizeof(cluster_error)))
+        { snprintf(error, sizeof(error), "%s", cluster_error); goto result; }
+        configs[0].node_count = 0;
+        if (!json_output) fprintf(stderr, "lcs: note: only the [cluster] section of %s is used: %s\n", config_path, error);
+        *error = 0;
+    }
     input = !strcmp(input_path, "-") ? stdin : fopen(input_path, "rb");
     if (!input) { snprintf(error, sizeof(error), "cannot open resource JSON: %s", strerror(errno)); goto result; }
     document = malloc(LCS_RESOURCE_DOCUMENT_MAX + 1u);
@@ -946,8 +955,7 @@ static int cmd_config_validate(const char *config_path, const char *input_path, 
         if (ferror(input)) { snprintf(error, sizeof(error), "cannot read resource JSON input"); goto result; }
         if (!count) break;
     }
-    valid = !lcs_resource_config_decode_diagnostic(document, length, &configs[0], &configs[1], &revision, error, sizeof(error), &diagnostic) &&
-        !lcs_resource_config_check_duplicates(&configs[0], &configs[1], error, sizeof(error), &diagnostic);
+    valid = !lcs_resource_config_check_import(&configs[0], document, length, &configs[1], &schema, &revision, error, sizeof(error), &diagnostic);
 result:
     if (input && input != stdin) fclose(input);
     if (json_output)
@@ -955,14 +963,14 @@ result:
         printf("{\"valid\":%s", valid ? "true" : "false");
         if (valid)
             printf(",\"schema_version\":%u,\"revision\":%llu,\"resource_count\":%zu,\"group_count\":%zu",
-                configs[1].resource_schema_version, (unsigned long long)revision, configs[1].resource_count, configs[1].group_count);
+                schema, (unsigned long long)revision, configs[1].resource_count, configs[1].group_count);
         else { printf(",\"error\":"); print_json_string(stdout, diagnostic.code ? diagnostic_message(diagnostic.code) : error);
             if (diagnostic.code) diagnostic_json_fields(&diagnostic); }
         printf("}\n");
     }
     else if (valid)
         printf("Resource configuration is valid: schema=%u revision=%llu resources=%zu groups=%zu\n",
-            configs[1].resource_schema_version, (unsigned long long)revision, configs[1].resource_count, configs[1].group_count);
+            schema, (unsigned long long)revision, configs[1].resource_count, configs[1].group_count);
     else if (diagnostic.code) { fprintf(stderr, "lcs: "); diagnostic_print(stderr, &diagnostic); }
     else fprintf(stderr, "lcs: %s\n", error);
     free(document); free(configs);

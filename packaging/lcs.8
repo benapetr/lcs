@@ -336,8 +336,8 @@ configuration;
 selects the one recorded as in use on this host. Works without quorum.
 .TP
 .BI "config validate " FILE
-Check a JSON document against a configuration file, without the daemon and without
-changing anything. It does not check whether interfaces, units or hooks exist.
+Check a JSON document like an import, but without the daemon and without changing
+anything. The configuration file provides the cluster name. It does not check whether interfaces, units or hooks exist.
 .TP
 .B reload
 Look up the addresses of the other hosts again. In a cluster which was not converted yet,
