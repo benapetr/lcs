@@ -505,3 +505,18 @@ int lcs_buf_get_fixed_string(lcs_buf_reader_t *r, char *dst, size_t dst_len, siz
     r->off += width;
     return 0;
 }
+
+int lcs_buf_get_padded_string(lcs_buf_reader_t *r, char *dst, size_t width)
+{
+    if (r->off > r->len || width > r->len - r->off)
+        return -1;
+    const unsigned char *start = r->data + r->off, *end = memchr(start, 0, width);
+    if (!end)
+        return -1;
+    for (const unsigned char *p = end; p < start + width; p++)
+        if (*p)
+            return -1;
+    memcpy(dst, start, width);
+    r->off += width;
+    return 0;
+}

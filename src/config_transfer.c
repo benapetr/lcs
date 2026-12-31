@@ -10,17 +10,6 @@
 
 #define TRANSFER_FORMAT 1
 
-static bool digest_valid(const char *digest)
-{
-    if (!digest || strnlen(digest, LCS_CONFIG_DIGEST_SIZE) != 64)
-        return false;
-    for (size_t i = 0; i < 64; i++)
-        if (!((digest[i] >= '0' && digest[i] <= '9') ||
-              (digest[i] >= 'a' && digest[i] <= 'f')))
-            return false;
-    return true;
-}
-
 static bool valid(const lcs_config_transfer_metadata_t *metadata)
 {
     return metadata && metadata->kind >= LCS_CONFIG_TRANSFER_ACCEPT &&
@@ -28,8 +17,8 @@ static bool valid(const lcs_config_transfer_metadata_t *metadata)
         metadata->revision <= LCS_RESOURCE_REVISION_MAX && metadata->length &&
         metadata->length <= LCS_RESOURCE_DOCUMENT_MAX &&
         strnlen(metadata->request_id, sizeof(metadata->request_id)) < sizeof(metadata->request_id) &&
-        lcs_valid_name(metadata->request_id) && digest_valid(metadata->membership) &&
-        digest_valid(metadata->parent_digest) && digest_valid(metadata->value_digest);
+        lcs_valid_name(metadata->request_id) && lcs_valid_digest(metadata->membership) &&
+        lcs_valid_digest(metadata->parent_digest) && lcs_valid_digest(metadata->value_digest);
 }
 
 int lcs_config_transfer_encode_begin(const lcs_config_transfer_metadata_t *metadata,
@@ -129,7 +118,7 @@ int lcs_config_transfer_begin(lcs_config_transfer_t *transfer,
                               const lcs_config_transfer_metadata_t *metadata,
                               const char *membership, uint64_t now_ms)
 {
-    if (!valid(metadata) || !digest_valid(membership) || strcmp(membership, metadata->membership) ||
+    if (!valid(metadata) || !lcs_valid_digest(membership) || strcmp(membership, metadata->membership) ||
         now_ms > UINT64_MAX - LCS_CONFIG_TRANSFER_TIMEOUT_MS)
         return -1;
     lcs_config_transfer_expire(transfer, now_ms);

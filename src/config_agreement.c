@@ -3,9 +3,9 @@
 #include "config_agreement.h"
 #include "config_candidate.h"
 #include "util.h"
+#include "json_record.h"
 
 #include <jansson.h>
-#include <openssl/sha.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,51 +20,6 @@ static int fail(char *err, size_t len, const char *message)
     if (err && len)
         snprintf(err, len, "configuration agreement: %s", message);
     return -1;
-}
-
-static int hash_json(json_t *object, char digest[LCS_CONFIG_DIGEST_SIZE])
-{
-    char *canonical = json_dumps(object, JSON_SORT_KEYS | JSON_COMPACT | JSON_ENSURE_ASCII);
-    if (!canonical)
-        return -1;
-    unsigned char hash[SHA256_DIGEST_LENGTH];
-    unsigned char *result = SHA256((const unsigned char *)canonical, strlen(canonical), hash);
-    free(canonical);
-    if (!result)
-        return -1;
-    static const char hex[] = "0123456789abcdef";
-    for (size_t i = 0; i < sizeof(hash); i++)
-    {
-        digest[i * 2] = hex[hash[i] >> 4];
-        digest[i * 2 + 1] = hex[hash[i] & 15];
-    }
-    digest[64] = '\0';
-    return 0;
-}
-
-static bool digest_valid(const char *value)
-{
-    if (!value || strlen(value) != 64)
-        return false;
-    for (size_t i = 0; i < 64; i++)
-        if (!((value[i] >= '0' && value[i] <= '9') ||
-              (value[i] >= 'a' && value[i] <= 'f')))
-            return false;
-    return true;
-}
-
-static bool exact_keys(json_t *object, const char *const *keys)
-{
-    if (!json_is_object(object))
-        return false;
-    size_t count = 0;
-    while (keys[count])
-    {
-        if (!json_object_get(object, keys[count]))
-            return false;
-        count++;
-    }
-    return json_object_size(object) == count;
 }
 
 static json_t *value_object(const lcs_config_value_t *value)
@@ -125,7 +80,7 @@ int lcs_config_value_init(lcs_config_value_t *value, const lcs_config_t *base,
         return -1;
     snprintf(next.request_id, sizeof(next.request_id), "%s", request_id);
     json_t *object = value_object(&next);
-    rc = object ? hash_json(object, next.digest) : -1;
+    rc = object ? lcs_json_digest(object, next.digest) : -1;
     json_decref(object);
     if (rc)
     {
@@ -141,7 +96,7 @@ static int parse_value(json_t *object, const lcs_config_t *base,
 {
     static const char *const keys[] = {"request_id", "snapshot", NULL};
     const char *request = json_string_value(json_object_get(object, "request_id"));
-    if (!exact_keys(object, keys) || !request)
+    if (!lcs_json_exact_keys(object, keys) || !request)
         return fail(err, err_len, "invalid journal value");
     char *document = json_dumps(json_object_get(object, "snapshot"), JSON_COMPACT);
     if (!document)
@@ -179,7 +134,7 @@ int lcs_config_agreement_membership(const lcs_config_t *base, char digest[LCS_CO
             goto out;
     if (json_object_set(root, "nodes", nodes))
         goto out;
-    rc = hash_json(root, digest);
+    rc = lcs_json_digest(root, digest);
 out:
     json_decref(nodes);
     json_decref(root);
@@ -291,10 +246,7 @@ int lcs_config_agreement_export(const lcs_config_agreement_t *agreement,
         json_object_set_new(root, "accepted", agreement->accepted.document ?
             value_object(&agreement->accepted) : json_null()))
         goto memory;
-    char checksum[LCS_CONFIG_DIGEST_SIZE];
-    if (hash_json(root, checksum) || json_object_set_new(root, "checksum", json_string(checksum)))
-        goto memory;
-    document = json_dumps(root, JSON_SORT_KEYS | JSON_INDENT(2) | JSON_ENSURE_ASCII);
+    document = lcs_json_seal(root);
     if (!document || strlen(document) > LCS_CONFIG_JOURNAL_MAX)
         goto memory;
     *result = document;
@@ -365,15 +317,7 @@ static int load(lcs_config_agreement_t *agreement, const char *document, size_t 
     json_error_t error;
     json_t *root = json_loadb(document, length, JSON_REJECT_DUPLICATES, &error);
     int rc = -1;
-    if (!exact_keys(root, keys))
-        goto invalid;
-    const char *checksum = json_string_value(json_object_get(root, "checksum"));
-    char expected[LCS_CONFIG_DIGEST_SIZE], actual[LCS_CONFIG_DIGEST_SIZE];
-    if (!digest_valid(checksum))
-        goto invalid;
-    snprintf(expected, sizeof(expected), "%s", checksum);
-    json_object_del(root, "checksum");
-    if (hash_json(root, actual) || strcmp(expected, actual))
+    if (!lcs_json_exact_keys(root, keys) || !lcs_json_unseal(root))
         goto invalid;
     const char *member = json_string_value(json_object_get(root, "member"));
     const char *membership = json_string_value(json_object_get(root, "membership"));
@@ -383,7 +327,7 @@ static int load(lcs_config_agreement_t *agreement, const char *document, size_t 
     if (!json_is_integer(format) || json_integer_value(format) != 1 ||
         !member || strcmp(member, agreement->member) ||
         !membership || strcmp(membership, agreement->membership) ||
-        !parent || (*parent && !digest_valid(parent)) ||
+        !parent || (*parent && !lcs_valid_digest(parent)) ||
         !json_is_integer(voters) || json_integer_value(voters) < 0 ||
         (uint64_t)json_integer_value(voters) > UINT32_MAX ||
         get_u64(root, "committed_ballot", &agreement->committed_ballot) ||
@@ -401,7 +345,7 @@ static int load(lcs_config_agreement_t *agreement, const char *document, size_t 
             strcmp(agreement->committed.request_id, "bootstrap"))
             goto invalid;
     }
-    else if (!digest_valid(parent) || !lcs_config_agreement_ballot_valid(agreement, agreement->committed_ballot) ||
+    else if (!lcs_valid_digest(parent) || !lcs_config_agreement_ballot_valid(agreement, agreement->committed_ballot) ||
              !lcs_config_agreement_decided(agreement) || agreement->promised < agreement->committed_ballot)
         goto invalid;
     if (agreement->promised && !lcs_config_agreement_ballot_valid(agreement, agreement->promised))
@@ -533,7 +477,7 @@ static int slot_check(const lcs_config_agreement_t *agreement, uint64_t revision
 {
     if (agreement->poisoned)
         return fail(err, err_len, "storage outcome uncertain; reopen/recover before voting");
-    if (!lcs_config_agreement_ballot_valid(agreement, ballot) || !digest_valid(parent))
+    if (!lcs_config_agreement_ballot_valid(agreement, ballot) || !lcs_valid_digest(parent))
         return fail(err, err_len, "invalid ballot or parent digest");
     if (revision <= agreement->committed.revision)
         return LCS_CONFIG_STALE;
@@ -661,7 +605,7 @@ int lcs_config_agreement_learn(lcs_config_agreement_t *agreement,
                                uint32_t voters, const lcs_config_value_t *value,
                                char *err, size_t err_len)
 {
-    if (!quorum(agreement, voters) || !digest_valid(parent_digest) ||
+    if (!quorum(agreement, voters) || !lcs_valid_digest(parent_digest) ||
         !lcs_config_agreement_ballot_valid(agreement, ballot))
         return fail(err, err_len, "decision lacks a valid voting majority");
     int rc = slot_check(agreement, value->revision, parent_digest, ballot, err, err_len);
@@ -704,7 +648,7 @@ int lcs_config_agreement_check_checkpoint(const lcs_config_agreement_t *agreemen
                                           const char *parent_digest, uint64_t ballot, uint32_t voters,
                                           const lcs_config_value_t *value, char *err, size_t err_len)
 {
-    if (agreement->poisoned || !value || !value->document || !value->length || !value->revision || !digest_valid(parent_digest) ||
+    if (agreement->poisoned || !value || !value->document || !value->length || !value->revision || !lcs_valid_digest(parent_digest) ||
         !voters || !lcs_config_agreement_ballot_valid(agreement, ballot) ||
         checked_value(agreement, value, err, err_len) || !checkpoint_quorum(agreement, voters, value))
         return fail(err, err_len, "invalid committed checkpoint or voting majority");

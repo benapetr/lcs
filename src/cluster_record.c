@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "cluster_record.h"
 #include "util.h"
+#include "json_record.h"
 #include <jansson.h>
-#include <openssl/sha.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,20 +13,10 @@ static int fail(char *err, size_t len, const char *message)
     return -1;
 }
 
-static int checksum(json_t *root, char hash[65])
-{
-    char *text = json_dumps(root, JSON_SORT_KEYS | JSON_COMPACT | JSON_ENSURE_ASCII);
-    unsigned char digest[SHA256_DIGEST_LENGTH];
-    if (!text || !SHA256((const unsigned char *)text, strlen(text), digest)) { free(text); return -1; }
-    free(text);
-    for (size_t i = 0; i < sizeof(digest); i++) snprintf(hash + 2 * i, 3, "%02x", digest[i]);
-    return 0;
-}
-
 char *lcs_cluster_record_encode(const lcs_config_t *cfg, const char *member, uint32_t member_id)
 {
     const lcs_genesis_t *g = &cfg->genesis;
-    char voting[17], full[17], hash[65], *text = NULL;
+    char voting[17], full[17], *text = NULL;
     snprintf(voting, sizeof(voting), "%016llx", (unsigned long long)g->voting_fingerprint);
     snprintf(full, sizeof(full), "%016llx", (unsigned long long)g->full_fingerprint);
     json_t *hosts = json_array(), *root = json_pack("{s:i,s:s,s:s,s:I,s:I,s:I,s:I,s:s,s:I,s:I,s:I,s:I,s:s,s:s}",
@@ -41,9 +31,8 @@ char *lcs_cluster_record_encode(const lcs_config_t *cfg, const char *member, uin
         ok = !json_array_append_new(hosts, json_pack("{s:s,s:i,s:s,s:i}", "name", cfg->nodes[i].name,
             "role", (int)cfg->nodes[i].role, "address", cfg->nodes[i].address_set ? cfg->nodes[i].address : "",
             "port", (int)cfg->nodes[i].port));
-    if (ok && !json_object_set(root, "hosts", hosts) && !checksum(root, hash) &&
-        !json_object_set_new(root, "checksum", json_string(hash)))
-        text = json_dumps(root, JSON_SORT_KEYS | JSON_INDENT(2) | JSON_ENSURE_ASCII);
+    if (ok && !json_object_set(root, "hosts", hosts))
+        text = lcs_json_seal(root);
     json_decref(hosts); json_decref(root);
     return text;
 }
@@ -72,13 +61,12 @@ static int hexadecimal(json_t *root, const char *key, uint64_t *out)
 int lcs_cluster_record_decode(const char *text, size_t length, lcs_config_t *cfg, char member[LCS_NAME_MAX + 1],
                               char *err, size_t err_len)
 {
-    json_error_t error; char expected[65], actual[65], cluster[LCS_NAME_MAX + 1];
+    json_error_t error; char cluster[LCS_NAME_MAX + 1];
     json_t *root = json_loadb(text, length, JSON_REJECT_DUPLICATES, &error), *hosts = json_object_get(root, "hosts");
     lcs_genesis_t g = {0}; uint64_t version, member_id, lease, renew, timeout, members, nodes, groups, resources;
     lcs_config_t *next = malloc(sizeof(*next));
     bool ok = next && json_is_object(root) && json_object_size(root) == 16 &&
-        !text_field(root, "checksum", expected, sizeof(expected)) && !json_object_del(root, "checksum") &&
-        !checksum(root, actual) && !strcmp(expected, actual) && !number(root, "record_version", 1, &version) && version == 1 &&
+        lcs_json_unseal(root) && !number(root, "record_version", 1, &version) && version == 1 &&
         !text_field(root, "cluster", cluster, sizeof(cluster)) && !text_field(root, "member", member, LCS_NAME_MAX + 1) &&
         lcs_valid_name(member) && !number(root, "member_id", UINT32_MAX, &member_id) && member_id && !number(root, "lease_ms", UINT32_MAX, &lease) && !number(root, "renew_ms", UINT32_MAX, &renew) &&
         !number(root, "peer_timeout_ms", UINT32_MAX, &timeout) && lease && timeout && /* 1.1 allowed renew_ms = 0. */

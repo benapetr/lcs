@@ -3,9 +3,9 @@
 #include "config_barrier.h"
 #include "cluster_record.h"
 #include "config_requests.h"
+#include "json_record.h"
 
 #include <jansson.h>
-#include <openssl/sha.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,39 +21,10 @@ static int fail(char *err, size_t len, const char *message)
     return -1;
 }
 
-static bool keys_match(json_t *object, const char *const *keys)
-{
-    if (!json_is_object(object))
-        return false;
-    size_t count = 0;
-    while (keys[count])
-    {
-        if (!json_object_get(object, keys[count]))
-            return false;
-        count++;
-    }
-    return json_object_size(object) == count;
-}
-
 static bool string_matches(json_t *value, const char *expected)
 {
     const char *text = json_string_value(value);
     return text && json_string_length(value) == strlen(expected) && !strcmp(text, expected);
-}
-
-static int checksum(json_t *root, char hash[65])
-{
-    char *text = json_dumps(root, JSON_SORT_KEYS | JSON_COMPACT | JSON_ENSURE_ASCII);
-    if (!text)
-        return -1;
-    unsigned char digest[SHA256_DIGEST_LENGTH];
-    unsigned char *ok = SHA256((const unsigned char *)text, strlen(text), digest);
-    free(text);
-    if (!ok)
-        return -1;
-    for (size_t i = 0; i < sizeof(digest); i++)
-        snprintf(hash + 2 * i, 3, "%02x", digest[i]);
-    return 0;
 }
 
 static int persist(lcs_config_activation_t *activation, lcs_config_activation_phase_t phase,
@@ -65,9 +36,7 @@ static int persist(lcs_config_activation_t *activation, lcs_config_activation_ph
                  phase == LCS_CONFIG_ACTIVATION_PREPARED ? "prepared" : "initializing",
         "member", activation->member, "membership", activation->membership,
         "baseline_digest", activation->baseline.digest, "baseline", activation->baseline.document);
-    char hash[65], *text = NULL;
-    if (root && !checksum(root, hash) && !json_object_set_new(root, "checksum", json_string(hash)))
-        text = json_dumps(root, JSON_SORT_KEYS | JSON_INDENT(2) | JSON_ENSURE_ASCII);
+    char *text = lcs_json_seal(root);
     json_decref(root);
     int result = -1;
     /* A frozen member must be able to restart without its [node] sections. */
@@ -108,20 +77,11 @@ static int decode(lcs_config_activation_t *activation, const char *text, size_t 
     json_error_t error;
     json_t *root = json_loadb(text, length, JSON_REJECT_DUPLICATES, &error);
     json_t *format = json_object_get(root, "record_version");
-    json_t *stored = json_object_get(root, "checksum");
-    const char *hash = json_string_value(stored);
-    char expected[65], actual[65];
     json_int_t version = json_is_integer(format) ? json_integer_value(format) : 0;
-    bool valid = keys_match(root, keys) && (version == RECORD_VERSION || version == FROZEN_VERSION) &&
+    bool valid = lcs_json_exact_keys(root, keys) && (version == RECORD_VERSION || version == FROZEN_VERSION) &&
         string_matches(json_object_get(root, "member"), activation->member) &&
         string_matches(json_object_get(root, "membership"), activation->membership) &&
-        hash && json_string_length(stored) == 64 && strlen(hash) == 64;
-    if (valid)
-    {
-        memcpy(expected, hash, sizeof(expected));
-        json_object_del(root, "checksum");
-        valid = !checksum(root, actual) && !strcmp(expected, actual);
-    }
+        lcs_json_unseal(root);
     if (valid && version == FROZEN_VERSION && string_matches(json_object_get(root, "phase"), "frozen"))
         activation->phase = LCS_CONFIG_ACTIVATION_FROZEN;
     else if (valid && version == RECORD_VERSION && string_matches(json_object_get(root, "phase"), "initializing"))

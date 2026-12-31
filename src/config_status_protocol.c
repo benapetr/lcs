@@ -4,18 +4,10 @@
 
 #include <string.h>
 
-static bool digest_valid(const char digest[LCS_CONFIG_STATUS_DIGEST_SIZE])
-{
-    for (size_t i = 0; i < 64; i++)
-        if (!((digest[i] >= '0' && digest[i] <= '9') || (digest[i] >= 'a' && digest[i] <= 'f')))
-            return false;
-    return digest[64] == 0;
-}
-
 static bool status_valid(const lcs_config_status_t *status)
 {
     return status->serial && status->prepared <= 1 &&
-        digest_valid(status->membership) && digest_valid(status->baseline) &&
+        lcs_valid_digest(status->membership) && lcs_valid_digest(status->baseline) &&
         (!*status->cluster_uuid || lcs_valid_uuid(status->cluster_uuid)) && lcs_config_claims_valid(&status->claims);
 }
 
@@ -98,11 +90,11 @@ static bool view_valid(const lcs_config_status_view_t *view)
             (!view->applied_revision && (view->committed_revision != 1 || view->admitted || view->dynamic_commands ||
                 view->phase == LCS_CONFIG_DIAG_ACTIVE || view->phase == LCS_CONFIG_DIAG_ADMITTING)) ||
             view->applied_revision > view->committed_revision ||
-            view->committed_revision > INT64_MAX || !digest_valid(view->committed_digest) ||
-            !digest_valid(view->applied_digest) ||
+            view->committed_revision > INT64_MAX || !lcs_valid_digest(view->committed_digest) ||
+            !lcs_valid_digest(view->applied_digest) ||
             (view->applied_revision == view->committed_revision && strcmp(view->applied_digest, view->committed_digest)) ||
             (view->pending_revision && (view->pending_revision <= view->applied_revision ||
-                view->pending_revision > view->committed_revision || !digest_valid(view->pending_digest))) ||
+                view->pending_revision > view->committed_revision || !lcs_valid_digest(view->pending_digest))) ||
             (!view->pending_revision && *view->pending_digest) ||
             (view->pending_revision == view->committed_revision && view->pending_revision &&
                 strcmp(view->pending_digest, view->committed_digest)) ||

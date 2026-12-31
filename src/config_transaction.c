@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "config_transaction.h"
+#include "util.h"
 #include "protocol.h"
 
 #include <string.h>
@@ -14,27 +15,17 @@ static int sync_control(lcs_config_transactions_t *, size_t, const lcs_config_tx
 static int sync_transfer(lcs_config_transactions_t *, size_t, uint16_t, const void *, size_t, uint64_t);
 static void sync_process(lcs_config_transactions_t *, uint64_t, lcs_config_tx_send_t, void *);
 
-static bool digest_valid(const char *text, bool empty)
-{
-    if (empty && !*text)
-        return true;
-    for (size_t i = 0; i < 64; i++)
-        if (!((text[i] >= '0' && text[i] <= '9') || (text[i] >= 'a' && text[i] <= 'f')))
-            return false;
-    return !text[64];
-}
-
 static bool valid(const lcs_config_tx_control_t *control)
 {
     if (control->kind < LCS_CONFIG_TX_PREPARE || control->kind > LCS_CONFIG_TX_SYNC_STATUS ||
         control->result > LCS_CONFIG_TX_UNKNOWN || !control->sender_instance || !control->target_instance ||
         !control->id || control->revision > LCS_RESOURCE_REVISION_MAX ||
-        !digest_valid(control->membership, false) ||
-        !digest_valid(control->parent, false) || !digest_valid(control->value, true))
+        !lcs_valid_digest(control->membership) ||
+        !lcs_valid_digest(control->parent) || (*control->value && !lcs_valid_digest(control->value)))
         return false;
     if (control->kind == LCS_CONFIG_TX_SYNC_QUERY)
         return !control->result && !control->ballot && !control->promised && !control->accepted_ballot &&
-            digest_valid(control->value, false);
+            lcs_valid_digest(control->value);
     if (control->kind == LCS_CONFIG_TX_SYNC_STATUS)
         return !control->promised && !control->accepted_ballot && (control->result ?
             !control->ballot && !*control->value : *control->value &&

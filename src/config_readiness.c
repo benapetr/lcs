@@ -1,22 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "config_readiness.h"
+#include "util.h"
 #include "protocol.h"
 
 #include <stdio.h>
 #include <string.h>
 
-static bool digest_valid(const char *digest)
-{
-    for (size_t i = 0; i < 64; i++)
-        if (!((digest[i] >= '0' && digest[i] <= '9') || (digest[i] >= 'a' && digest[i] <= 'f')))
-            return false;
-    return digest[64] == 0;
-}
-
 static bool valid(const lcs_config_readiness_message_t *message)
 {
     return message->requester_instance && message->attempt &&
-        digest_valid(message->membership) && digest_valid(message->baseline) &&
+        lcs_valid_digest(message->membership) && lcs_valid_digest(message->baseline) &&
         ((message->kind == LCS_READINESS_QUERY && !message->responder_instance && !message->status) ||
          (message->kind == LCS_READINESS_REPLY && message->responder_instance &&
           message->status >= LCS_READINESS_READY && message->status <= LCS_READINESS_MISMATCH));

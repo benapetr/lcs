@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "config_barrier.h"
+#include "json_record.h"
 
 #include <jansson.h>
-#include <openssl/sha.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,21 +90,6 @@ int lcs_config_barrier_seal(lcs_config_barrier_round_t *round, char *err, size_t
     return 0;
 }
 
-static int checksum(json_t *root, char digest[LCS_CONFIG_DIGEST_SIZE])
-{
-    char *text = json_dumps(root, JSON_COMPACT | JSON_SORT_KEYS | JSON_ENSURE_ASCII);
-    if (!text)
-        return -1;
-    unsigned char hash[SHA256_DIGEST_LENGTH];
-    unsigned char *ok = SHA256((unsigned char *)text, strlen(text), hash);
-    free(text);
-    if (!ok)
-        return -1;
-    for (size_t i = 0; i < sizeof(hash); i++)
-        snprintf(digest + i * 2, 3, "%02x", hash[i]);
-    return 0;
-}
-
 static bool matches(json_t *object, const char *key, const char *expected)
 {
     json_t *value = json_object_get(object, key);
@@ -119,21 +104,12 @@ static int decode(lcs_config_barrier_t *barrier, const char *text, size_t length
     json_t *root = json_loadb(text, length, JSON_REJECT_DUPLICATES, &error);
     json_t *version = json_object_get(root, "record_version");
     json_t *ready = json_object_get(root, "ready_voters");
-    json_t *stored = json_object_get(root, "checksum");
-    const char *digest = json_string_value(stored);
-    char expected[65], actual[65];
     bool valid = json_is_object(root) && json_object_size(root) == 6 &&
         json_is_integer(version) && json_integer_value(version) == 1 &&
         matches(root, "member", barrier->member) && matches(root, "membership", barrier->membership) &&
         matches(root, "baseline_digest", barrier->baseline) &&
         json_is_integer(ready) && json_integer_value(ready) == (json_int_t)all_members(barrier->base) &&
-        digest && json_string_length(stored) == 64 && strlen(digest) == 64;
-    if (valid)
-    {
-        memcpy(expected, digest, sizeof(expected));
-        json_object_del(root, "checksum");
-        valid = !checksum(root, actual) && !strcmp(expected, actual);
-    }
+        lcs_json_unseal(root);
     if (valid)
         barrier->ready = all_members(barrier->base);
     json_decref(root);
@@ -171,9 +147,7 @@ int lcs_config_barrier_open(lcs_config_barrier_t *barrier,
             json_t *root = json_pack("{s:i,s:s,s:s,s:s,s:I}", "record_version", 1,
                 "member", next.member, "membership", next.membership, "baseline_digest", next.baseline,
                 "ready_voters", (json_int_t)authorization->ready);
-            char hash[65];
-            if (root && !checksum(root, hash) && !json_object_set_new(root, "checksum", json_string(hash)))
-                text = json_dumps(root, JSON_SORT_KEYS | JSON_INDENT(2) | JSON_ENSURE_ASCII);
+            text = lcs_json_seal(root);
             json_decref(root);
             result = text && strlen(text) <= LCS_CONFIG_BARRIER_MAX ?
                 lcs_config_store_write(next.store, "barrier.json", text, strlen(text), err, err_len) :

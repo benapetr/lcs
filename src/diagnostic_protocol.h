@@ -14,21 +14,13 @@ static inline int lcs_diagnostic_put(lcs_buf_writer_t *w, const lcs_diagnostic_t
         lcs_buf_put_fixed_string(w, d->field, sizeof(d->field)) ||
         lcs_buf_put_fixed_string(w, d->value, sizeof(d->value)) ? -1 : 0;
 }
-static inline int lcs_diagnostic_string(lcs_buf_reader_t *r, char *out, size_t width)
-{
-    if (r->off > r->len || width > r->len - r->off) return -1;
-    const unsigned char *p = r->data + r->off, *end = memchr(p, 0, width);
-    if (!end) return -1;
-    for (const unsigned char *q = end; q < p + width; q++) if (*q) return -1;
-    memcpy(out, p, width); r->off += width; return 0;
-}
 static inline int lcs_diagnostic_get(lcs_buf_reader_t *r, lcs_diagnostic_t *d)
 {
     lcs_diagnostic_t next = {0};
     if (lcs_buf_get_u16(r, &next.code) || lcs_buf_get_u32(r, &next.line) ||
-        lcs_diagnostic_string(r, next.subject, sizeof(next.subject)) ||
-        lcs_diagnostic_string(r, next.field, sizeof(next.field)) ||
-        lcs_diagnostic_string(r, next.value, sizeof(next.value))) return -1;
+        lcs_buf_get_padded_string(r, next.subject, sizeof(next.subject)) ||
+        lcs_buf_get_padded_string(r, next.field, sizeof(next.field)) ||
+        lcs_buf_get_padded_string(r, next.value, sizeof(next.value))) return -1;
     *d = next; return 0;
 }
 static inline int lcs_cli_result_encode(void *payload, size_t cap, size_t *length,

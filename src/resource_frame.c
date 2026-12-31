@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "resource_frame.h"
+#include "util.h"
 #include <string.h>
-
-static bool digest_valid(const char *value)
-{
-    for (size_t i = 0; i < 64; i++)
-        if (!((value[i] >= '0' && value[i] <= '9') || (value[i] >= 'a' && value[i] <= 'f')))
-            return false;
-    return !value[64];
-}
 
 bool lcs_resource_frame_type(uint16_t type)
 {
@@ -39,7 +32,7 @@ int lcs_resource_frame_prefix(const lcs_resource_generation_t *generation,
                                 void *payload, size_t cap, size_t *length)
 {
     if (!generation || !payload || !length || !sender || !target || !generation->revision || generation->revision > INT64_MAX ||
-        !digest_valid(generation->membership) || !digest_valid(generation->digest) ||
+        !lcs_valid_digest(generation->membership) || !lcs_valid_digest(generation->digest) ||
         !lcs_resource_frame_type(type) || body_length > LCS_MAX_FRAME - LCS_RESOURCE_FRAME_PREFIX)
         return -1;
     lcs_buf_writer_t writer;
@@ -73,7 +66,7 @@ int lcs_resource_frame_decode(const void *payload, size_t length, uint64_t sende
     /* Fixed canonical 64-hex-plus-NUL fields; no alternate padding encodings. */
     memcpy(next.membership, reader.data + reader.off, sizeof(next.membership)); reader.off += sizeof(next.membership);
     memcpy(next.digest, reader.data + reader.off, sizeof(next.digest)); reader.off += sizeof(next.digest);
-    if (!digest_valid(next.membership) || !digest_valid(next.digest))
+    if (!lcs_valid_digest(next.membership) || !lcs_valid_digest(next.digest))
         return -1;
     *generation = next; *type = kind;
     *body = reader.data + reader.off; *body_length = reader.len - reader.off;

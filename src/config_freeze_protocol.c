@@ -1,20 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "config_freeze_protocol.h"
+#include "util.h"
 #include "protocol.h"
-
-static bool digest_valid(const char digest[LCS_CONFIG_DIGEST_SIZE])
-{
-    for (size_t i = 0; i < 64; i++)
-        if (!((digest[i] >= '0' && digest[i] <= '9') || (digest[i] >= 'a' && digest[i] <= 'f'))) return false;
-    return !digest[64];
-}
 
 static bool valid(const lcs_config_freeze_message_t *message)
 {
     if (!message) return false;
     const lcs_config_initialization_receipt_t *r = &message->receipt;
     return r->requester_instance && r->attempt && r->responder_instance &&
-        digest_valid(r->membership) && digest_valid(r->baseline) &&
+        lcs_valid_digest(r->membership) && lcs_valid_digest(r->baseline) &&
         ((message->kind == LCS_FREEZE_QUERY && !r->status) ||
          (message->kind == LCS_FREEZE_REPLY && r->status >= LCS_INITIALIZATION_FROZEN &&
           r->status <= LCS_INITIALIZATION_LOCKED));

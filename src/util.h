@@ -20,6 +20,14 @@ uint64_t lcs_random_u64(void);
 int lcs_random_uuid(char *uuid, size_t len);
 /* Only the canonical lowercase version 4 text form is accepted. */
 bool lcs_valid_uuid(const char *uuid);
+/* A SHA-256 digest as text. */
+static inline bool lcs_valid_digest(const char *digest)
+{
+    size_t i = 0;
+    while (digest && i < 64 && ((digest[i] >= '0' && digest[i] <= '9') || (digest[i] >= 'a' && digest[i] <= 'f')))
+        i++;
+    return i == 64 && !digest[64];
+}
 uint64_t lcs_jittered_delay_ms(uint32_t base_ms);
 uint64_t lcs_now_ms(void);
 void lcs_format_duration(uint64_t seconds, char *buf, size_t len);

@@ -2,9 +2,9 @@
 
 #include "config_application.h"
 #include "config_candidate.h"
+#include "json_record.h"
 
 #include <jansson.h>
-#include <openssl/sha.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,35 +19,6 @@ static int fail(char *err, size_t len, const char *message)
     return -1;
 }
 
-static bool exact_keys(json_t *object, const char *const *keys)
-{
-    size_t count = 0;
-    if (!json_is_object(object))
-        return false;
-    while (keys[count])
-    {
-        if (!json_object_get(object, keys[count]))
-            return false;
-        count++;
-    }
-    return json_object_size(object) == count;
-}
-
-static int checksum(json_t *object, char result[65])
-{
-    char *text = json_dumps(object, JSON_SORT_KEYS | JSON_COMPACT | JSON_ENSURE_ASCII);
-    if (!text)
-        return -1;
-    unsigned char digest[SHA256_DIGEST_LENGTH];
-    unsigned char *ok = SHA256((const unsigned char *)text, strlen(text), digest);
-    free(text);
-    if (!ok)
-        return -1;
-    for (size_t i = 0; i < sizeof(digest); i++)
-        snprintf(result + 2 * i, 3, "%02x", digest[i]);
-    return 0;
-}
-
 static json_t *encode_value(const lcs_config_value_t *value)
 {
     return value->document ? json_pack("{s:s,s:s,s:s}", "request_id", value->request_id,
@@ -58,7 +29,7 @@ static int decode_value(json_t *object, const lcs_config_t *base,
                           lcs_config_value_t *value, char *err, size_t err_len)
 {
     static const char *const keys[] = {"request_id", "digest", "document", NULL};
-    if (!exact_keys(object, keys))
+    if (!lcs_json_exact_keys(object, keys))
         return fail(err, err_len, "invalid catalog value");
     json_t *request = json_object_get(object, "request_id");
     json_t *digest = json_object_get(object, "digest");
@@ -90,10 +61,7 @@ int lcs_config_application_export(const lcs_config_application_t *application,
         "member", application->member, "membership", application->membership,
         "applied", encode_value(&application->applied), "pending", encode_value(&application->pending),
         "history", encode_value(&application->history[0]), encode_value(&application->history[1]));
-    char hash[65], *text = NULL;
-    if (root && !checksum(root, hash) &&
-        !json_object_set_new(root, "checksum", json_string(hash)))
-        text = json_dumps(root, JSON_SORT_KEYS | JSON_INDENT(2) | JSON_ENSURE_ASCII);
+    char *text = lcs_json_seal(root);
     json_decref(root);
     if (!text || strlen(text) > LCS_CONFIG_APPLICATION_MAX)
     {
@@ -256,21 +224,13 @@ static int decode_catalog(lcs_config_application_t *application,
     static const char *const keys[] = {"record_version", "member", "membership", "applied", "pending", "history", "checksum", NULL};
     json_error_t error;
     json_t *root = json_loadb(text, length, JSON_REJECT_DUPLICATES, &error);
-    const char *stored = json_string_value(json_object_get(root, "checksum"));
-    char expected[65] = "", actual[65];
     const char *member = json_string_value(json_object_get(root, "member"));
     const char *membership = json_string_value(json_object_get(root, "membership"));
     json_t *format = json_object_get(root, "record_version");
-    bool valid = json_is_integer(format) && json_integer_value(format) == RECORD_VERSION && exact_keys(root, keys) &&
-        stored && strlen(stored) == 64 && json_string_length(json_object_get(root, "checksum")) == 64 &&
+    bool valid = json_is_integer(format) && json_integer_value(format) == RECORD_VERSION && lcs_json_exact_keys(root, keys) &&
         member && strlen(member) == json_string_length(json_object_get(root, "member")) && !strcmp(member, next.member) &&
-        membership && json_string_length(json_object_get(root, "membership")) == 64 && !strcmp(membership, next.membership);
-    if (valid)
-    {
-        snprintf(expected, sizeof(expected), "%s", stored);
-        json_object_del(root, "checksum");
-        valid = !checksum(root, actual) && !strcmp(expected, actual);
-    }
+        membership && json_string_length(json_object_get(root, "membership")) == 64 && !strcmp(membership, next.membership) &&
+        lcs_json_unseal(root);
     result = valid ? decode_value(json_object_get(root, "applied"), next.base, &next.applied, err, err_len) : -1;
     json_t *pending = json_object_get(root, "pending");
     if (!result && !json_is_null(pending))

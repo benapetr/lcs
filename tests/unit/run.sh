@@ -81,7 +81,7 @@ read -ra CRYPTO_LIBS <<< "$(pkg-config --libs libcrypto)"
     "${JSON_CFLAGS[@]}" "${CRYPTO_CFLAGS[@]}" \
     "$ROOT_DIR/tests/unit/config_requests.c" "$ROOT_DIR/src/config_requests.c" \
     "$ROOT_DIR/src/config_initialization.c" "$ROOT_DIR/src/config_agreement_worker.c" "$ROOT_DIR/src/config_application.c" \
-    "$ROOT_DIR/src/config_bootstrap.c" "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" \
+    "$ROOT_DIR/src/config_bootstrap.c" "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/json_record.c" \
     "$ROOT_DIR/src/config_barrier.c" "$ROOT_DIR/src/config_runtime.c" \
     "$ROOT_DIR/src/config_agreement.c" "$ROOT_DIR/src/config_store.c" \
     "$ROOT_DIR/src/resource_config.c" "$ROOT_DIR/src/config_candidate.c" \
@@ -93,7 +93,7 @@ read -ra CRYPTO_LIBS <<< "$(pkg-config --libs libcrypto)"
     -Wall -Wextra -Wpedantic "${JSON_CFLAGS[@]}" "${CRYPTO_CFLAGS[@]}" \
     "$ROOT_DIR/tests/unit/config_transaction.c" "$ROOT_DIR/src/config_transaction.c" "$ROOT_DIR/src/config_transfer.c" \
     "$ROOT_DIR/src/config_coordinator.c" "$ROOT_DIR/src/config_readiness.c" "$ROOT_DIR/src/config_initialization.c" "$ROOT_DIR/src/config_agreement_worker.c" "$ROOT_DIR/src/config_requests.c" \
-    "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/config_barrier.c" "$ROOT_DIR/src/config_runtime.c" \
+    "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/json_record.c" "$ROOT_DIR/src/config_barrier.c" "$ROOT_DIR/src/config_runtime.c" \
     "$ROOT_DIR/src/config_agreement.c" "$ROOT_DIR/src/config_application.c" "$ROOT_DIR/src/config_store.c" \
     "$ROOT_DIR/src/config_candidate.c" "$ROOT_DIR/src/resource_config.c" "$ROOT_DIR/src/protocol.c" \
     "$ROOT_DIR/src/config.c" "$ROOT_DIR/src/util.c" "$ROOT_DIR/src/source_allowlist.c" \
@@ -105,7 +105,7 @@ read -ra CRYPTO_LIBS <<< "$(pkg-config --libs libcrypto)"
     "$ROOT_DIR/tests/unit/config_reconcile.c" "$ROOT_DIR/src/config_reconcile.c" "$ROOT_DIR/src/log.c" "$ROOT_DIR/src/protocol.c" \
     "$ROOT_DIR/src/resource_generation.c" "$ROOT_DIR/src/resource_frame.c" "$ROOT_DIR/src/config_live.c" "$ROOT_DIR/src/config_stops.c" \
     "$ROOT_DIR/src/config_coordinator.c" "$ROOT_DIR/src/config_readiness.c" "$ROOT_DIR/src/config_initialization.c" "$ROOT_DIR/src/config_agreement_worker.c" "$ROOT_DIR/src/config_requests.c" \
-    "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/config_barrier.c" "$ROOT_DIR/src/config_runtime.c" \
+    "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/json_record.c" "$ROOT_DIR/src/config_barrier.c" "$ROOT_DIR/src/config_runtime.c" \
     "$ROOT_DIR/src/config_agreement.c" "$ROOT_DIR/src/config_application.c" "$ROOT_DIR/src/config_store.c" \
     "$ROOT_DIR/src/config_candidate.c" "$ROOT_DIR/src/resource_config.c" "$ROOT_DIR/src/config.c" \
     "$ROOT_DIR/src/util.c" "$ROOT_DIR/src/source_allowlist.c" \
@@ -117,7 +117,7 @@ read -ra CRYPTO_LIBS <<< "$(pkg-config --libs libcrypto)"
     "$ROOT_DIR/src/cluster.c" "$ROOT_DIR/src/config_recovery_live.c" "$ROOT_DIR/src/resource_generation.c" "$ROOT_DIR/src/resource_frame.c" \
     "$ROOT_DIR/src/config_coordinator.c" "$ROOT_DIR/src/config_readiness.c" "$ROOT_DIR/src/config_initialization.c" "$ROOT_DIR/src/config_agreement_worker.c" "$ROOT_DIR/src/config_requests.c" \
     "$ROOT_DIR/src/config_stops.c" \
-    "$ROOT_DIR/src/config_runtime.c" "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/config_barrier.c" \
+    "$ROOT_DIR/src/config_runtime.c" "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/json_record.c" "$ROOT_DIR/src/config_barrier.c" \
     "$ROOT_DIR/src/config_application.c" "$ROOT_DIR/src/config_agreement.c" "$ROOT_DIR/src/config_store.c" \
     "$ROOT_DIR/src/config_candidate.c" "$ROOT_DIR/src/resource_config.c" "$ROOT_DIR/src/config.c" \
     "$ROOT_DIR/src/vip.c" "$ROOT_DIR/src/systemd_service.c" "$ROOT_DIR/src/log.c" \
@@ -130,7 +130,7 @@ read -ra CRYPTO_LIBS <<< "$(pkg-config --libs libcrypto)"
     -Wall -Wextra -Wpedantic "${JSON_CFLAGS[@]}" "${CRYPTO_CFLAGS[@]}" \
     "$ROOT_DIR/tests/unit/config_coordinator.c" "$ROOT_DIR/src/config_coordinator.c" \
     "$ROOT_DIR/src/config_readiness.c" "$ROOT_DIR/src/config_initialization.c" "$ROOT_DIR/src/config_agreement_worker.c" "$ROOT_DIR/src/config_requests.c" \
-    "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/config_barrier.c" "$ROOT_DIR/src/config_runtime.c" \
+    "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/json_record.c" "$ROOT_DIR/src/config_barrier.c" "$ROOT_DIR/src/config_runtime.c" \
     "$ROOT_DIR/src/config_agreement.c" "$ROOT_DIR/src/config_application.c" "$ROOT_DIR/src/config_store.c" \
     "$ROOT_DIR/src/config_candidate.c" "$ROOT_DIR/src/resource_config.c" "$ROOT_DIR/src/protocol.c" \
     "$ROOT_DIR/src/config.c" "$ROOT_DIR/src/util.c" "$ROOT_DIR/src/source_allowlist.c" \
@@ -139,7 +139,7 @@ read -ra CRYPTO_LIBS <<< "$(pkg-config --libs libcrypto)"
 
 "${CC:-cc}" -D_GNU_SOURCE -I"$ROOT_DIR/src" -std=c11 \
     -Wall -Wextra -Wpedantic "${JSON_CFLAGS[@]}" "${CRYPTO_CFLAGS[@]}" \
-    "$ROOT_DIR/tests/unit/config_activation.c" "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/config_barrier.c" \
+    "$ROOT_DIR/tests/unit/config_activation.c" "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/json_record.c" "$ROOT_DIR/src/config_barrier.c" \
     "$ROOT_DIR/src/config_initialization.c" "$ROOT_DIR/src/config_agreement_worker.c" "$ROOT_DIR/src/config_requests.c" "$ROOT_DIR/src/config_bootstrap.c" \
     "$ROOT_DIR/src/config_runtime.c" "$ROOT_DIR/src/config_agreement.c" "$ROOT_DIR/src/config_application.c" \
     "$ROOT_DIR/src/config_store.c" "$ROOT_DIR/src/config_candidate.c" "$ROOT_DIR/src/resource_config.c" \
@@ -154,7 +154,7 @@ read -ra CRYPTO_LIBS <<< "$(pkg-config --libs libcrypto)"
     "$ROOT_DIR/src/config_transaction.c" "$ROOT_DIR/src/config_transfer.c" \
     "$ROOT_DIR/src/config_coordinator.c" "$ROOT_DIR/src/config_initialization.c" "$ROOT_DIR/src/config_agreement_worker.c" "$ROOT_DIR/src/config_requests.c" \
     "$ROOT_DIR/src/config_readiness.c" "$ROOT_DIR/src/config_barrier.c" \
-    "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/config_application.c" "$ROOT_DIR/src/config_runtime.c" \
+    "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/json_record.c" "$ROOT_DIR/src/config_application.c" "$ROOT_DIR/src/config_runtime.c" \
     "$ROOT_DIR/src/config_status_protocol.c" "$ROOT_DIR/src/config_agreement.c" \
     "$ROOT_DIR/src/config_store.c" "$ROOT_DIR/src/config_candidate.c" "$ROOT_DIR/src/resource_config.c" \
     "$ROOT_DIR/src/protocol.c" "$ROOT_DIR/src/config.c" "$ROOT_DIR/src/util.c" "$ROOT_DIR/src/source_allowlist.c" \
@@ -165,7 +165,7 @@ read -ra CRYPTO_LIBS <<< "$(pkg-config --libs libcrypto)"
     -Wall -Wextra -Wpedantic "${JSON_CFLAGS[@]}" "${CRYPTO_CFLAGS[@]}" \
     "$ROOT_DIR/tests/unit/config_agreement.c" "$ROOT_DIR/src/config_agreement.c" \
     "$ROOT_DIR/src/config_initialization.c" "$ROOT_DIR/src/config_agreement_worker.c" "$ROOT_DIR/src/config_requests.c" "$ROOT_DIR/src/config_application.c" \
-    "$ROOT_DIR/src/config_transfer.c" "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/config_barrier.c" "$ROOT_DIR/src/config_runtime.c" "$ROOT_DIR/src/protocol.c" \
+    "$ROOT_DIR/src/config_transfer.c" "$ROOT_DIR/src/config_activation.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/json_record.c" "$ROOT_DIR/src/config_barrier.c" "$ROOT_DIR/src/config_runtime.c" "$ROOT_DIR/src/protocol.c" \
     "$ROOT_DIR/src/config_store.c" "$ROOT_DIR/src/config_candidate.c" "$ROOT_DIR/src/resource_config.c" \
     "$ROOT_DIR/src/config.c" "$ROOT_DIR/src/util.c" "$ROOT_DIR/src/source_allowlist.c" \
     -Wl,--wrap=fsync "${JSON_LIBS[@]}" "${CRYPTO_LIBS[@]}" -o "$AGREEMENT_BIN"
@@ -257,7 +257,7 @@ echo "state synchronization unit tests passed"
 
 "${CC:-cc}" -D_GNU_SOURCE -I"$ROOT_DIR/src" -std=c11 \
     -Wall -Wextra -Wpedantic "${JSON_CFLAGS[@]}" "${CRYPTO_CFLAGS[@]}" \
-    "$ROOT_DIR/tests/unit/hosts.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/config_agreement.c" \
+    "$ROOT_DIR/tests/unit/hosts.c" "$ROOT_DIR/src/cluster_record.c" "$ROOT_DIR/src/json_record.c" "$ROOT_DIR/src/config_agreement.c" \
     "$ROOT_DIR/src/config_stops.c" "$ROOT_DIR/src/config_store.c" "$ROOT_DIR/src/config_candidate.c" \
     "$ROOT_DIR/src/resource_config.c" "$ROOT_DIR/src/config.c" "$ROOT_DIR/src/util.c" "$ROOT_DIR/src/source_allowlist.c" \
     "${JSON_LIBS[@]}" "${CRYPTO_LIBS[@]}" -o "$HOSTS_BIN"

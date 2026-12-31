@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "config_requests.h"
 #include "util.h"
+#include "json_record.h"
 #include <jansson.h>
-#include <openssl/sha.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,42 +12,17 @@
 static int fail(char *err, size_t size, const char *message)
 { if (err && size) snprintf(err, size, "configuration request history: %s", message); return -1; }
 
-static bool digest_valid(const char *text)
-{
-    if (strnlen(text, LCS_CONFIG_DIGEST_SIZE) != 64) return false;
-    for (size_t i = 0; i < 64; i++)
-        if (!((text[i] >= '0' && text[i] <= '9') || (text[i] >= 'a' && text[i] <= 'f'))) return false;
-    return true;
-}
-static bool keys_valid(json_t *object, const char *const *keys)
-{
-    if (!json_is_object(object)) return false;
-    size_t count = 0;
-    while (keys[count]) { if (!json_object_get(object, keys[count])) return false; count++; }
-    return json_object_size(object) == count;
-}
 static const char *string_value(json_t *object, const char *key)
 {
     json_t *value = json_object_get(object, key); const char *text = json_string_value(value);
     return text && json_string_length(value) == strlen(text) ? text : NULL;
 }
-static int checksum(json_t *object, char digest[LCS_CONFIG_DIGEST_SIZE])
-{
-    char *text = json_dumps(object, JSON_SORT_KEYS | JSON_COMPACT | JSON_ENSURE_ASCII);
-    unsigned char hash[SHA256_DIGEST_LENGTH];
-    if (!text) return -1;
-    unsigned char *result = SHA256((const unsigned char *)text, strlen(text), hash); free(text);
-    if (!result) return -1;
-    const char hex[] = "0123456789abcdef";
-    for (size_t i = 0; i < sizeof(hash); i++) { digest[2*i] = hex[hash[i] >> 4]; digest[2*i+1] = hex[hash[i] & 15]; }
-    digest[64] = 0; return 0;
-}
 static bool record_valid(const lcs_config_request_record_t *record)
 {
     return memchr(record->id, 0, sizeof(record->id)) && lcs_valid_name(record->id) &&
         (!record->applied || record->committed) &&
-        (!record->client_digest[0] || digest_valid(record->client_digest)) &&
-        record->base_revision < LCS_RESOURCE_REVISION_MAX && digest_valid(record->base_digest) && digest_valid(record->value_digest);
+        (!record->client_digest[0] || lcs_valid_digest(record->client_digest)) &&
+        record->base_revision < LCS_RESOURCE_REVISION_MAX && lcs_valid_digest(record->base_digest) && lcs_valid_digest(record->value_digest);
 }
 static bool same_identity(const lcs_config_request_record_t *a, const lcs_config_request_record_t *b)
 {
@@ -89,7 +64,7 @@ int lcs_config_requests_export(const lcs_config_requests_t *history, char **docu
     if (!history->store || !history->base || history->poisoned || history->count > LCS_CONFIG_REQUEST_HISTORY_MAX)
         return fail(err, err_len, "unavailable/poisoned history requires recovery");
     json_t *root = json_pack("{s:i,s:s,s:s}", "record_version", RECORD_VERSION, "member", history->member, "membership", history->membership);
-    json_t *records = json_array(); int result = -1; char *text = NULL, digest[LCS_CONFIG_DIGEST_SIZE];
+    json_t *records = json_array(); int result = -1; char *text = NULL;
     if (!root || !records) goto done;
     for (size_t i = 0; i < history->count; i++)
     {
@@ -100,9 +75,8 @@ int lcs_config_requests_export(const lcs_config_requests_t *history, char **docu
             "base_revision", (json_int_t)r->base_revision, "base_digest", r->base_digest,
             "value_digest", r->value_digest, "committed", r->committed, "applied", r->applied, "client_digest", r->client_digest))) goto done;
     }
-    if (json_object_set(root, "requests", records) || checksum(root, digest) ||
-        json_object_set_new(root, "checksum", json_string(digest))) goto done;
-    text = json_dumps(root, JSON_SORT_KEYS | JSON_INDENT(2) | JSON_ENSURE_ASCII);
+    if (json_object_set(root, "requests", records)) goto done;
+    text = lcs_json_seal(root);
     if (!text || strlen(text) > LCS_CONFIG_REQUEST_RECORD_MAX) goto done;
     *length = strlen(text); *document = text; text = NULL; result = 0;
 done:
@@ -115,25 +89,23 @@ static int load(lcs_config_requests_t *history, const char *document, size_t len
     const char *const entry_keys[] = {"request_id", "base_revision", "base_digest", "value_digest", "committed", "applied", "client_digest", NULL};
     if (!length || length > LCS_CONFIG_REQUEST_RECORD_MAX) return fail(err, err_len, "invalid history size");
     json_error_t error; json_t *root = json_loadb(document, length, JSON_REJECT_DUPLICATES, &error);
-    int result = -1; char expected[LCS_CONFIG_DIGEST_SIZE], actual[LCS_CONFIG_DIGEST_SIZE];
-    if (!keys_valid(root, keys)) goto done;
-    const char *hash = string_value(root, "checksum"), *member = string_value(root, "member"), *membership = string_value(root, "membership");
+    int result = -1;
+    if (!lcs_json_exact_keys(root, keys)) goto done;
+    const char *member = string_value(root, "member"), *membership = string_value(root, "membership");
     json_t *version = json_object_get(root, "record_version"), *records = json_object_get(root, "requests");
-    if (!hash || !digest_valid(hash) || !member || strcmp(member, history->member) || !membership ||
+    if (!member || strcmp(member, history->member) || !membership ||
         strcmp(membership, history->membership) || !json_is_integer(version) || json_integer_value(version) != RECORD_VERSION ||
-        !json_is_array(records) || json_array_size(records) > LCS_CONFIG_REQUEST_HISTORY_MAX) goto done;
-    strcpy(expected, hash); json_object_del(root, "checksum");
-    if (checksum(root, actual) || strcmp(expected, actual)) goto done;
+        !json_is_array(records) || json_array_size(records) > LCS_CONFIG_REQUEST_HISTORY_MAX || !lcs_json_unseal(root)) goto done;
     for (size_t i = 0; i < json_array_size(records); i++)
     {
         json_t *entry = json_array_get(records, i), *revision = json_object_get(entry, "base_revision"), *chosen = json_object_get(entry, "committed");
         const char *id = string_value(entry, "request_id"), *base = string_value(entry, "base_digest"), *value = string_value(entry, "value_digest");
         json_t *applied = json_object_get(entry, "applied");
         const char *client = string_value(entry, "client_digest");
-        if (!keys_valid(entry, entry_keys) ||
-            !client || (*client && !digest_valid(client)) ||
+        if (!lcs_json_exact_keys(entry, entry_keys) ||
+            !client || (*client && !lcs_valid_digest(client)) ||
             !json_is_boolean(applied) || (json_is_true(applied) && !json_is_true(chosen)) || !id || strlen(id) > LCS_CONFIG_REQUEST_MAX || !lcs_valid_name(id) ||
-            !base || !digest_valid(base) || !value || !digest_valid(value) || !json_is_integer(revision) ||
+            !base || !lcs_valid_digest(base) || !value || !lcs_valid_digest(value) || !json_is_integer(revision) ||
             json_integer_value(revision) < 0 || json_integer_value(revision) >= LCS_RESOURCE_REVISION_MAX || !json_is_boolean(chosen)) goto done;
         if (lcs_config_requests_find(history, id)) goto done;
         lcs_config_request_record_t *r = &history->records[history->count++];
@@ -312,8 +284,8 @@ int lcs_config_requests_reserve(lcs_config_requests_t *history, const lcs_config
                                          const lcs_config_value_t *requested, const char *client_digest,
                                          char *err, size_t err_len)
 {
-    if (!client_digest || (*client_digest && !digest_valid(client_digest)) ||
-        !bound(history, agreement) || !expected_digest || !digest_valid(expected_digest) ||
+    if (!client_digest || (*client_digest && !lcs_valid_digest(client_digest)) ||
+        !bound(history, agreement) || !expected_digest || !lcs_valid_digest(expected_digest) ||
         expected_revision >= LCS_RESOURCE_REVISION_MAX || !requested || !requested->document ||
         requested->revision != expected_revision + 1)
         return fail(err, err_len, "valid immutable request and matching healthy agreement required");
@@ -339,7 +311,7 @@ int lcs_config_requests_accept(lcs_config_requests_t *history, const lcs_config_
 {
     if (!bound(history, agreement) || !value || !value->document ||
         value->revision != agreement->committed.revision + 1 || !lcs_valid_name(value->request_id) ||
-        !digest_valid(value->digest))
+        !lcs_valid_digest(value->digest))
         return fail(err, err_len, "acceptable value and matching healthy agreement required");
     lcs_config_request_record_t request = {.base_revision = agreement->committed.revision};
     strcpy(request.id, value->request_id); strcpy(request.base_digest, agreement->committed.digest);
@@ -353,7 +325,7 @@ int lcs_config_requests_client_digest(const lcs_config_t *base, const char *id,
 {
     char membership[LCS_CONFIG_DIGEST_SIZE];
     if (!base || !id || strnlen(id, LCS_CONFIG_REQUEST_MAX + 1) > LCS_CONFIG_REQUEST_MAX ||
-        !lcs_valid_name(id) || !expected_digest || !digest_valid(expected_digest) ||
+        !lcs_valid_name(id) || !expected_digest || !lcs_valid_digest(expected_digest) ||
         expected_revision >= LCS_RESOURCE_REVISION_MAX || argc < 1 || argc > 128 || !argv || !digest ||
         lcs_config_agreement_membership(base, membership))
         return fail(err, err_len, "invalid client descriptor context");
@@ -370,7 +342,7 @@ int lcs_config_requests_client_digest(const lcs_config_t *base, const char *id,
         bytes += length + 1;
         if (json_array_append_new(arguments, lcs_resource_config_text(argv[i], length))) goto done;
     }
-    if (!json_object_set(root, "argv", arguments)) result = checksum(root, digest);
+    if (!json_object_set(root, "argv", arguments)) result = lcs_json_digest(root, digest);
 done:
     json_decref(root); json_decref(arguments);
     return result ? fail(err, err_len, "invalid or oversized client descriptor") : 0;
@@ -382,17 +354,15 @@ int lcs_config_requests_import_client_digest(const lcs_config_t *base, const cha
 {
     if (!document || !length || length > LCS_RESOURCE_DOCUMENT_MAX)
         return fail(err, err_len, "invalid bounded import document");
-    unsigned char hash[SHA256_DIGEST_LENGTH]; char content[65]; const char hex[] = "0123456789abcdef";
-    if (!SHA256((const unsigned char *)document, length, hash)) return fail(err, err_len, "cannot hash import document");
-    for (size_t i = 0; i < sizeof(hash); i++) { content[2*i] = hex[hash[i] >> 4]; content[2*i+1] = hex[hash[i] & 15]; }
-    content[64] = 0;
+    char content[65];
+    if (lcs_sha256_hex(document, length, content)) return fail(err, err_len, "cannot hash import document");
     const char *argv[] = {"config", "import", content};
     return lcs_config_requests_client_digest(base, id, expected_revision, expected_digest, 3, argv, digest, err, err_len);
 }
 int lcs_config_requests_observe(lcs_config_requests_t *history, const lcs_config_agreement_t *agreement, char *err, size_t err_len)
 {
     if (!bound(history, agreement) || !agreement->committed.document || !agreement->committed.revision ||
-        !digest_valid(agreement->parent_digest) || !digest_valid(agreement->committed.digest) ||
+        !lcs_valid_digest(agreement->parent_digest) || !lcs_valid_digest(agreement->committed.digest) ||
         !lcs_config_agreement_ballot_valid(agreement, agreement->committed_ballot) ||
         !lcs_config_agreement_decided(agreement))
         return fail(err, err_len, "an exact learned majority decision is required");

@@ -3,26 +3,11 @@
 #include "util.h"
 #include <string.h>
 
-static bool digest_valid(const char *digest)
-{
-    if (strnlen(digest, 65) != 64) return false;
-    for (size_t i = 0; i < 64; i++)
-        if (!((digest[i] >= '0' && digest[i] <= '9') || (digest[i] >= 'a' && digest[i] <= 'f'))) return false;
-    return true;
-}
-static int fixed(lcs_buf_reader_t *reader, char *out, size_t width)
-{
-    if (reader->off > reader->len || width > reader->len - reader->off) return -1;
-    const unsigned char *start = reader->data + reader->off, *nul = memchr(start, 0, width);
-    if (!nul) return -1;
-    for (const unsigned char *p = nul; p < start + width; p++) if (*p) return -1;
-    memcpy(out, start, width); reader->off += width; return 0;
-}
 static bool valid(const lcs_config_mutation_t *request)
 {
     return memchr(request->id, 0, sizeof(request->id)) && lcs_valid_name(request->id) &&
         (request->revision_set ? request->revision < LCS_RESOURCE_REVISION_MAX : !request->revision) &&
-        (request->digest_set ? digest_valid(request->digest) : !memcmp(request->digest, (char[65]){0}, 65)) &&
+        (request->digest_set ? lcs_valid_digest(request->digest) : !memcmp(request->digest, (char[65]){0}, 65)) &&
         request->argc >= 3 && request->argc <= LCS_CONFIG_MUTATION_ARG_MAX;
 }
 int lcs_config_mutation_encode(const lcs_config_mutation_t *request, void *payload, size_t cap, size_t *length)
@@ -48,9 +33,9 @@ int lcs_config_mutation_decode(const void *payload, size_t length, lcs_config_mu
     lcs_buf_reader_t r; lcs_buf_reader_init(&r, payload, length);
     uint16_t format, argc; uint8_t flags;
     memset(request, 0, sizeof(*request));
-    if (lcs_buf_get_u16(&r, &format) || format != LCS_CONFIG_MUTATION_FORMAT || fixed(&r, request->id, sizeof(request->id)) ||
+    if (lcs_buf_get_u16(&r, &format) || format != LCS_CONFIG_MUTATION_FORMAT || lcs_buf_get_padded_string(&r, request->id, sizeof(request->id)) ||
         lcs_buf_get_u8(&r, &flags) || flags > 3 || lcs_buf_get_u64(&r, &request->revision) ||
-        fixed(&r, request->digest, sizeof(request->digest)) || lcs_buf_get_u16(&r, &argc)) return -1;
+        lcs_buf_get_padded_string(&r, request->digest, sizeof(request->digest)) || lcs_buf_get_u16(&r, &argc)) return -1;
     request->revision_set = flags & 1; request->digest_set = flags & 2; request->argc = argc;
     if (!valid(request)) return -1;
     size_t used = 0;
@@ -68,7 +53,7 @@ static bool result_valid(const lcs_config_mutation_result_t *result)
 {
     bool unchanged = result->result == LCS_CONFIG_MUTATION_UNCHANGED;
     if (unchanged ? (!result->unchanged_revision || result->unchanged_revision > LCS_RESOURCE_REVISION_MAX ||
-            !digest_valid(result->unchanged_digest) || result->request.state != LCS_CONFIG_REQUEST_UNKNOWN) :
+            !lcs_valid_digest(result->unchanged_digest) || result->request.state != LCS_CONFIG_REQUEST_UNKNOWN) :
         (result->unchanged_revision || memcmp(result->unchanged_digest, (char[65]){0}, 65))) return false;
     return result->result <= LCS_CONFIG_MUTATION_UNCHANGED &&
         (result->result != LCS_CONFIG_MUTATION_APPLIED || result->request.state == LCS_CONFIG_REQUEST_APPLIED) &&
@@ -95,7 +80,7 @@ int lcs_config_mutation_result_decode(const void *payload, size_t length, lcs_co
         lcs_config_request_view_decode(r.data + r.off, LCS_CONFIG_REQUEST_STATUS_SIZE, &next.request)) return -1;
     r.off += LCS_CONFIG_REQUEST_STATUS_SIZE;
     if (lcs_diagnostic_get(&r, &next.diagnostic) || lcs_buf_get_u64(&r, &next.unchanged_revision) ||
-        fixed(&r, next.unchanged_digest, sizeof(next.unchanged_digest)) || !result_valid(&next)) return -1;
+        lcs_buf_get_padded_string(&r, next.unchanged_digest, sizeof(next.unchanged_digest)) || !result_valid(&next)) return -1;
     *result = next; return 0;
 }
 
