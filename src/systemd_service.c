@@ -328,36 +328,17 @@ typedef enum
     SYSTEMD_WORKER_KILL,
 } systemd_worker_action_t;
 
-static void systemd_worker_test_delay(void)
-{
-    const char *value = getenv("LCS_SYSTEMD_DELAY_MS");
-    if (!value || !*value)
-        return;
-    char *end = NULL;
-    unsigned long delay_ms = strtoul(value, &end, 10);
-    if (!end || *end != '\0' || delay_ms > 60000ul)
-        return;
-    usleep((useconds_t)(delay_ms * 1000ul));
-}
-
 static int systemd_service_spawn_worker(const lcs_resource_config_t *res, systemd_worker_action_t action, pid_t *pid)
 {
     if (!res || !pid)
         return -1;
-    pid_t parent = getpid();
-    pid_t child = fork();
+    pid_t child = lcs_worker_fork();
     if (child < 0)
         return -1;
     if (child == 0)
     {
-        lcs_worker_bind_parent(parent);
-        (void)setpgid(0, 0);
-        /* Do not keep daemon listeners or peer sockets alive if the parent
-         * exits while this short-lived worker is waiting on systemd. */
-        (void)close_range(3, ~0u, 0);
-        lcs_log_forget_descriptors();
         if (action != SYSTEMD_WORKER_KILL)
-            systemd_worker_test_delay();
+            lcs_worker_test_delay("LCS_SYSTEMD_DELAY_MS");
         int result = -1;
         if (action == SYSTEMD_WORKER_START)
             result = systemd_service_start_sync(res);
@@ -374,7 +355,6 @@ static int systemd_service_spawn_worker(const lcs_resource_config_t *res, system
             _exit(0);
         _exit(action == SYSTEMD_WORKER_CHECK ? 2 : (int)lcs_backend_exit(result) + 1);
     }
-    (void)setpgid(child, child);
     *pid = child;
     return 0;
 }
@@ -403,30 +383,9 @@ int lcs_systemd_service_collect(pid_t pid, int *result)
 {
     if (pid <= 0 || !result)
         return -1;
-    int status = 0;
-    pid_t rc;
-    do
-    {
-        rc = waitpid(pid, &status, WNOHANG);
-    } while (rc < 0 && errno == EINTR);
-    if (rc == 0)
-        return 0;
-    if (rc < 0)
-        return -1;
-    if (!WIFEXITED(status))
-    {
-        *result = -1;
-        return 1;
-    }
-    int code = WEXITSTATUS(status);
-    *result = code == 0 ? 0 : code == 1 ? 1 : lcs_backend_from_exit((unsigned)code - 1u);
+    int code, collected = lcs_worker_collect(pid, &code);
+    if (collected <= 0)
+        return collected;
+    *result = code <= 1 ? code : lcs_backend_from_exit((unsigned)code - 1u);
     return 1;
-}
-
-void lcs_systemd_service_cancel(pid_t pid)
-{
-    if (pid <= 0)
-        return;
-    if (kill(-pid, SIGKILL) != 0)
-        (void)kill(pid, SIGKILL);
 }

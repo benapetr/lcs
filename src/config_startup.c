@@ -138,14 +138,11 @@ static int start_hook(lcs_config_startup_t *startup, const char *path, const cha
 {
     const lcs_config_t *cfg = cleanup_config(startup);
     const lcs_resource_config_t *resource = &cfg->resources[startup->index];
-    pid_t parent = getpid(), child = fork();
+    pid_t child = lcs_worker_fork();
     if (child < 0)
         return -1;
     if (!child)
     {
-        lcs_worker_bind_parent(parent);
-        (void)setpgid(0, 0);
-        (void)close_range(3, ~0u, 0);
         char revision[32], timeout[32];
         snprintf(revision, sizeof(revision), "%llu", (unsigned long long)(startup->snapshot ? startup->others[startup->snapshot - 1].revision : startup->applied.revision));
         snprintf(timeout, sizeof(timeout), "%u", cfg->hook_timeout_ms);
@@ -163,7 +160,6 @@ static int start_hook(lcs_config_startup_t *startup, const char *path, const cha
         setenv("LCS_HOOK_TIMEOUT_MS", timeout, 1);
         lcs_worker_exec_hook(path);
     }
-    (void)setpgid(child, child);
     startup->pid = child; startup->hook_worker = true;
     return 0;
 }
@@ -172,15 +168,7 @@ static void cancel_worker(lcs_config_startup_t *startup)
 {
     if (startup->pid <= 0 || startup->killed)
         return;
-    if (startup->hook_worker)
-    {
-        if (kill(-startup->pid, SIGKILL))
-            (void)kill(startup->pid, SIGKILL);
-    }
-    else if (startup->service_worker)
-        lcs_systemd_service_cancel(startup->pid);
-    else
-        lcs_vip_operation_cancel(startup->pid);
+    lcs_worker_cancel(startup->pid);
     startup->killed = true;
 }
 
@@ -189,14 +177,10 @@ static int collect_worker(lcs_config_startup_t *startup, int *result)
     if (!startup->hook_worker)
         return startup->service_worker ? lcs_systemd_service_collect(startup->pid, result) :
             lcs_vip_operation_collect(startup->pid, result);
-    int status;
-    pid_t got;
-    do { got = waitpid(startup->pid, &status, WNOHANG); } while (got < 0 && errno == EINTR);
-    if (!got) return 0;
-    if (got < 0) return -1;
-    *result = WIFEXITED(status) && !WEXITSTATUS(status) ? 0 :
-        WIFEXITED(status) && WEXITSTATUS(status) != 75 ? LCS_BACKEND_PERMANENT : LCS_BACKEND_RETRY;
-    return 1;
+    int code, collected = lcs_worker_collect(startup->pid, &code);
+    if (collected > 0)
+        *result = !code ? 0 : code > 0 && code != 75 ? LCS_BACKEND_PERMANENT : LCS_BACKEND_RETRY;
+    return collected;
 }
 
 int lcs_config_startup_process(lcs_config_startup_t *startup, uint64_t now_ms)

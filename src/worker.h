@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef LCS_WORKER_H
 #define LCS_WORKER_H
+#include "log.h"
 #include <errno.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -30,6 +32,53 @@ static inline void lcs_worker_bind_parent(pid_t parent)
         _exit(125);
     if (getppid() != parent)
         lcs_worker_parent_lost(SIGTERM);
+}
+
+/* As fork(). The child keeps none of the listeners, connections and files of the
+ * daemon, and is the leader of a process group which cancel() can kill. */
+static inline pid_t lcs_worker_fork(void)
+{
+    pid_t parent = getpid(), child = fork();
+    if (!child)
+    {
+        lcs_worker_bind_parent(parent);
+        (void)close_range(3, ~0u, 0);
+        lcs_log_forget_descriptors();
+    }
+    else if (child > 0)
+        (void)setpgid(child, child); /* It may be cancelled before it runs. */
+    return child;
+}
+
+/* Returns 0 while it runs, 1 with its exit code (-1 if a signal ended it), and
+ * -1 when waitpid fails. */
+static inline int lcs_worker_collect(pid_t pid, int *code)
+{
+    int status = 0;
+    pid_t got;
+    do { got = waitpid(pid, &status, WNOHANG); } while (got < 0 && errno == EINTR);
+    if (got <= 0)
+        return got < 0 ? -1 : 0;
+    *code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return 1;
+}
+
+static inline void lcs_worker_cancel(pid_t pid)
+{
+    if (pid > 0 && kill(-pid, SIGKILL))
+        (void)kill(pid, SIGKILL);
+}
+
+/* Tests make a worker slow with an environment variable. */
+static inline void lcs_worker_test_delay(const char *name)
+{
+    const char *value = getenv(name);
+    if (!value || !*value)
+        return;
+    char *end;
+    unsigned long delay_ms = strtoul(value, &end, 10);
+    if (!*end && delay_ms <= 60000)
+        usleep((useconds_t)(delay_ms * 1000));
 }
 
 /* Exec resets caught signals. Keep the process-group supervisor alive while

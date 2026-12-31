@@ -119,6 +119,7 @@ int lcs_buf_get_fixed_string(lcs_buf_reader_t *r, char *dst, size_t dst_len, siz
 /* Only a terminated string padded with zeros is accepted. */
 int lcs_buf_get_padded_string(lcs_buf_reader_t *r, char *dst, size_t width);
 
+void lcs_encode_frame_header(void *encoded, uint16_t type, uint32_t seq, uint32_t length);
 /* Reject a header which is invalid or announces more than payload_cap bytes. */
 int lcs_decode_frame_header(const void *encoded, lcs_frame_header_t *hdr, size_t payload_cap);
 int lcs_read_frame(int fd, lcs_frame_header_t *hdr, void *payload, size_t payload_cap);

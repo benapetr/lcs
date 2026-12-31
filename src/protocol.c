@@ -102,6 +102,17 @@ static ssize_t write_full(int fd, const void *buf, size_t len)
     return (ssize_t)done;
 }
 
+void lcs_encode_frame_header(void *encoded, uint16_t type, uint32_t seq, uint32_t length)
+{
+    lcs_frame_header_t wire;
+    wire.magic = htonl(LCS_PROTO_MAGIC);
+    wire.type = htons(type);
+    wire.flags = 0;
+    wire.length = htonl(length);
+    wire.seq = htonl(seq);
+    memcpy(encoded, &wire, sizeof(wire));
+}
+
 int lcs_decode_frame_header(const void *encoded, lcs_frame_header_t *hdr, size_t payload_cap)
 {
     lcs_frame_header_t wire;
@@ -174,13 +185,9 @@ int lcs_write_frame(int fd, uint16_t type, uint32_t seq, const void *payload, ui
 {
     if (length > LCS_MAX_FRAME)
         return -1;
-    lcs_frame_header_t wire;
-    wire.magic = htonl(LCS_PROTO_MAGIC);
-    wire.type = htons(type);
-    wire.flags = 0;
-    wire.length = htonl(length);
-    wire.seq = htonl(seq);
-    if (write_full(fd, &wire, sizeof(wire)) != (ssize_t)sizeof(wire))
+    unsigned char wire[sizeof(lcs_frame_header_t)];
+    lcs_encode_frame_header(wire, type, seq, length);
+    if (write_full(fd, wire, sizeof(wire)) != (ssize_t)sizeof(wire))
         return -1;
 
     if (length && write_full(fd, payload, length) != (ssize_t)length)

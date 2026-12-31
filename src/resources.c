@@ -65,7 +65,7 @@ static void resources_cancel_vip_probe(resource_runtime_t *res)
         return;
     if (!res->vip_probe.kill_sent)
     {
-        lcs_vip_probe_cancel(res->vip_probe.pid);
+        lcs_worker_cancel(res->vip_probe.pid);
         lcs_log_debug("requested asynchronous VIP probe cancellation pid=%ld", (long)res->vip_probe.pid);
     }
     res->vip_probe.deadline_ms = 0;
@@ -152,7 +152,7 @@ static void resources_cancel_vip_operation(resource_runtime_t *res,
     }
     if (!res->vip.kill_sent)
     {
-        lcs_vip_operation_cancel(res->vip.pid);
+        lcs_worker_cancel(res->vip.pid);
         lcs_log_debug("requested asynchronous VIP operation cancellation pid=%ld",
                       (long)res->vip.pid);
     }
@@ -241,7 +241,7 @@ static void resources_cancel_service_operation(resource_runtime_t *res, resource
     }
     if (!res->service.kill_sent)
     {
-        lcs_systemd_service_cancel(res->service.pid);
+        lcs_worker_cancel(res->service.pid);
         lcs_log_debug("requested asynchronous systemd worker cancellation pid=%ld", (long)res->service.pid);
     }
     res->service.op = LCS_SERVICE_OP_CANCELLING;
@@ -338,8 +338,7 @@ static void resources_cancel_hook(int resource_idx)
     if (!res->hook.kill_sent)
     {
         lcs_log_warn("cancelling %s hook for resource %s pid=%ld", resources_hook_name(res->hook.type), g_state.cfg.resources[resource_idx].name, (long)res->hook.pid);
-        if (kill(-res->hook.pid, SIGKILL) != 0)
-            (void)kill(res->hook.pid, SIGKILL);
+        lcs_worker_cancel(res->hook.pid);
     }
     res->hook.deadline_ms = 0;
     res->hook.kill_sent = true;
@@ -370,8 +369,7 @@ static int resources_start_hook(int resource_idx, resource_hook_type_t type, uin
         return -1;
     }
 
-    pid_t parent = getpid();
-    pid_t pid = fork();
+    pid_t pid = lcs_worker_fork();
     if (pid < 0)
     {
         lcs_log_warn("failed to fork %s hook for resource %s: %s", resources_hook_name(type), resource->name, strerror(errno));
@@ -379,8 +377,6 @@ static int resources_start_hook(int resource_idx, resource_hook_type_t type, uin
     }
     if (pid == 0)
     {
-        lcs_worker_bind_parent(parent);
-        (void)setpgid(0, 0);
         char epoch_buf[32];
         char lease_buf[32];
         char timeout_buf[32];
@@ -399,11 +395,9 @@ static int resources_start_hook(int resource_idx, resource_hook_type_t type, uin
         setenv("LCS_EPOCH", epoch_buf, 1);
         setenv("LCS_LEASE_ID", lease_buf, 1);
         setenv("LCS_HOOK_TIMEOUT_MS", timeout_buf, 1);
-        (void)close_range(3, ~0u, 0);
         lcs_worker_exec_hook(path);
     }
 
-    (void)setpgid(pid, pid);
     res->hook.pid = pid;
     res->hook.type = type;
     res->hook.deadline_ms = lcs_now_ms() + g_state.cfg.hook_timeout_ms;
@@ -1379,7 +1373,7 @@ void resources_process_vip_operations(int epoll_fd)
             if (timed_out && !res->vip_probe.kill_sent)
             {
                 lcs_log_warn("asynchronous VIP conflict probe timed out resource=%s pid=%ld; requesting cancellation", g_state.cfg.resources[i].name, (long)res->vip_probe.pid);
-                lcs_vip_probe_cancel(res->vip_probe.pid);
+                lcs_worker_cancel(res->vip_probe.pid);
                 res->vip_probe.kill_sent = true;
                 res->vip_probe.deadline_ms = 0;
             }
@@ -1457,7 +1451,7 @@ void resources_process_vip_operations(int epoll_fd)
                 lcs_log_warn("asynchronous VIP operation timed out resource=%s op=%u pid=%ld; requesting cancellation",
                              g_state.cfg.resources[i].name,
                              (unsigned)res->vip.op, (long)res->vip.pid);
-                lcs_vip_operation_cancel(res->vip.pid);
+                lcs_worker_cancel(res->vip.pid);
                 res->vip.kill_sent = true;
                 res->vip.deadline_ms = 0;
             }
@@ -1671,7 +1665,7 @@ void resources_process_service_operations(int epoll_fd)
                              g_state.cfg.resources[i].name,
                              (unsigned)res->service.op,
                              (long)res->service.pid);
-                lcs_systemd_service_cancel(res->service.pid);
+                lcs_worker_cancel(res->service.pid);
                 res->service.kill_sent = true;
                 res->service.deadline_ms = 0;
             }
@@ -1858,7 +1852,7 @@ void resources_check_vips(void)
         {
             if (g_vip_check.deadline_ms && now >= g_vip_check.deadline_ms)
             {
-                lcs_vip_operation_cancel(g_vip_check.pid);
+                lcs_worker_cancel(g_vip_check.pid);
                 g_vip_check.deadline_ms = 0;
             }
             return;
@@ -2188,21 +2182,14 @@ void resources_process_hooks(int epoll_fd)
         if (res->hook.pid <= 0)
             continue;
 
-        int status = 0;
-        pid_t rc;
-        do
-        {
-            rc = waitpid(res->hook.pid, &status, WNOHANG);
-        } while (rc < 0 && errno == EINTR);
-        bool done = rc == res->hook.pid || rc < 0;
-        bool ok = done && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        int code = -1, rc = lcs_worker_collect(res->hook.pid, &code);
+        bool done = rc != 0, ok = rc > 0 && code == 0;
         if (!done && res->hook.deadline_ms && now >= res->hook.deadline_ms)
         {
             lcs_log_warn("%s hook for resource %s timed out; killing pid=%ld",
                          resources_hook_name(res->hook.type), g_state.cfg.resources[i].name,
                          (long)res->hook.pid);
-            if (kill(-res->hook.pid, SIGKILL) != 0)
-                (void)kill(res->hook.pid, SIGKILL);
+            lcs_worker_cancel(res->hook.pid);
             res->hook.deadline_ms = 0;
             res->hook.kill_sent = true;
             continue;
@@ -2214,7 +2201,6 @@ void resources_process_hooks(int epoll_fd)
             lcs_log_warn("%s hook for resource %s waitpid failed: %s",
                          resources_hook_name(res->hook.type), g_state.cfg.resources[i].name,
                          strerror(errno));
-            ok = false;
         }
 
         resource_hook_type_t type = res->hook.type;
@@ -2258,7 +2244,7 @@ void resources_process_hooks(int epoll_fd)
                     res->start_error = "the pre_start hook failed";
                     lease_release_majority((int)i, g_state.self_index, hook_epoch, hook_lease_id, epoll_fd);
                     resources_clear_local_lease(res, hook_epoch);
-                    resources_activation_failed((int)i, rc > 0 && WIFEXITED(status) && WEXITSTATUS(status) != 75 ?
+                    resources_activation_failed((int)i, rc > 0 && code >= 0 && code != 75 ?
                         LCS_BACKEND_PERMANENT_INACTIVE : LCS_BACKEND_RETRY_INACTIVE, epoll_fd);
                 }
                 continue;

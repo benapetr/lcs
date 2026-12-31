@@ -123,14 +123,8 @@ static int cli_server_queue_frame(int epoll_fd, int slot_idx, uint16_t type, uin
     client->out_off = 0;
     client->out_len = queued;
 
-    lcs_frame_header_t wire;
-    wire.magic = htonl(LCS_PROTO_MAGIC);
-    wire.type = htons(type);
-    wire.flags = 0;
-    wire.length = htonl(length);
-    wire.seq = htonl(seq);
-    memcpy(client->outbuf + client->out_len, &wire, sizeof(wire));
-    client->out_len += sizeof(wire);
+    lcs_encode_frame_header(client->outbuf + client->out_len, type, seq, length);
+    client->out_len += LCS_FRAME_HEADER_SIZE;
     if (length)
     {
         memcpy(client->outbuf + client->out_len, payload, length);
@@ -868,15 +862,8 @@ static int cli_server_parse_frames(int epoll_fd, int slot_idx)
     size_t off = 0;
     while (client->in_len - off >= LCS_FRAME_HEADER_SIZE)
     {
-        lcs_frame_header_t wire;
-        memcpy(&wire, client->inbuf + off, sizeof(wire));
         lcs_frame_header_t hdr;
-        hdr.magic = ntohl(wire.magic);
-        hdr.type = ntohs(wire.type);
-        hdr.flags = ntohs(wire.flags);
-        hdr.length = ntohl(wire.length);
-        hdr.seq = ntohl(wire.seq);
-        if (hdr.magic != LCS_PROTO_MAGIC || hdr.flags != 0 || hdr.length > LCS_MAX_FRAME)
+        if (lcs_decode_frame_header(client->inbuf + off, &hdr, LCS_MAX_FRAME))
             return -1;
 
         size_t frame_len = LCS_FRAME_HEADER_SIZE + (size_t)hdr.length;

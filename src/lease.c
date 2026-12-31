@@ -63,15 +63,27 @@ uint64_t lease_next_epoch(int resource_idx)
     return epoch == UINT64_MAX ? 0 : epoch + 1;
 }
 
+static void lease_clear_grant(lease_grant_t *grant)
+{
+    grant->active = false;
+    grant->owner_node = -1;
+    grant->owner_instance_id = 0;
+    grant->lease_id = 0;
+    grant->deadline_ms = 0;
+}
+
+static void lease_release_grant(lease_grant_t *grant, uint64_t epoch)
+{
+    lease_clear_grant(grant);
+    if (epoch != UINT64_MAX && epoch + 1 > grant->promised_epoch)
+        grant->promised_epoch = epoch + 1;
+}
+
 static void lease_expire_grant(lease_grant_t *grant, uint64_t now)
 {
     if (grant->active && grant->deadline_ms && now >= grant->deadline_ms)
     {
-        grant->active = false;
-        grant->owner_node = -1;
-        grant->owner_instance_id = 0;
-        grant->lease_id = 0;
-        grant->deadline_ms = 0;
+        lease_clear_grant(grant);
     }
 }
 
@@ -125,13 +137,7 @@ void lease_grant_local_release(int resource_idx, int owner_idx, uint64_t epoch, 
     lease_grant_t *grant = &g_state.lease_grants[resource_idx];
     if (lease_identity_matches(grant, owner_idx, g_state.instance_id, epoch, lease_id))
     {
-        grant->active = false;
-        grant->owner_node = -1;
-        grant->owner_instance_id = 0;
-        grant->lease_id = 0;
-        grant->deadline_ms = 0;
-        if (epoch != UINT64_MAX && epoch + 1 > grant->promised_epoch)
-            grant->promised_epoch = epoch + 1;
+        lease_release_grant(grant, epoch);
     }
 }
 
@@ -163,13 +169,7 @@ int lease_accept_message(uint16_t type, const void *payload, size_t len, int sou
     {
         if (lease_identity_matches(grant, owner_node, sender_instance_id, epoch, lease_id))
         {
-            grant->active = false;
-            grant->owner_node = -1;
-            grant->owner_instance_id = 0;
-            grant->lease_id = 0;
-            grant->deadline_ms = 0;
-            if (epoch != UINT64_MAX && epoch + 1 > grant->promised_epoch)
-                grant->promised_epoch = epoch + 1;
+            lease_release_grant(grant, epoch);
         }
         if (res->owner_node == (int)owner_node &&
             res->owner_instance_id == sender_instance_id &&

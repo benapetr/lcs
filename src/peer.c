@@ -142,7 +142,7 @@ static void peer_dns_refresh_start(void)
         return;
     }
     memset(result, 0, sizeof(*result));
-    pid_t parent = getpid(), pid = fork();
+    pid_t pid = lcs_worker_fork();
     if (pid < 0)
     {
         lcs_log_warn("DNS cache refresh worker could not start: %s", strerror(errno));
@@ -151,8 +151,6 @@ static void peer_dns_refresh_start(void)
     }
     if (pid == 0)
     {
-        lcs_worker_bind_parent(parent);
-        (void)close_range(3, ~0u, 0); /* Not the sockets of the daemon. */
         const char *forced_failure = getenv("LCS_DNS_REFRESH_TEST_FAILURE");
         for (size_t n = 0; n < g_state.cfg.node_count; n++)
         {
@@ -753,14 +751,8 @@ static int peer_queue_raw_frame(unsigned char *outbuf, size_t outbuf_cap,
         memmove(outbuf, outbuf + *out_off, queued);
     *out_off = 0;
     *out_len = queued;
-    lcs_frame_header_t wire;
-    wire.magic = htonl(LCS_PROTO_MAGIC);
-    wire.type = htons(type);
-    wire.flags = 0;
-    wire.length = htonl(length);
-    wire.seq = htonl(seq);
-    memcpy(outbuf + *out_len, &wire, sizeof(wire));
-    *out_len += sizeof(wire);
+    lcs_encode_frame_header(outbuf + *out_len, type, seq, length);
+    *out_len += LCS_FRAME_HEADER_SIZE;
     if (length)
     {
         memcpy(outbuf + *out_len, payload, length);
@@ -808,14 +800,8 @@ static int peer_queue_frame(int epoll_fd, int node_idx, uint16_t type, uint32_t 
         memmove(peer->outbuf, peer->outbuf + peer->out_off, queued);
     peer->out_off = 0;
     peer->out_len = queued;
-    lcs_frame_header_t wire;
-    wire.magic = htonl(LCS_PROTO_MAGIC);
-    wire.type = htons(type);
-    wire.flags = 0;
-    wire.length = htonl(length);
-    wire.seq = htonl(seq);
-    memcpy(peer->outbuf + peer->out_len, &wire, sizeof(wire));
-    peer->out_len += sizeof(wire);
+    lcs_encode_frame_header(peer->outbuf + peer->out_len, type, seq, length);
+    peer->out_len += LCS_FRAME_HEADER_SIZE;
     if (prefix_length)
     {
         memcpy(peer->outbuf + peer->out_len, prefix, prefix_length);
@@ -832,59 +818,44 @@ static int peer_queue_frame(int epoll_fd, int node_idx, uint16_t type, uint32_t 
     return peer_update_epoll(epoll_fd, node_idx);
 }
 
-int peer_queue_config_status(int epoll_fd, int node_idx, const void *payload, uint32_t length)
+/* Returns 1 if the host cannot take it now. */
+static int peer_queue_config(int epoll_fd, int node_idx, uint16_t version, uint16_t type,
+                             const void *payload, uint32_t length)
 {
     if (node_idx < 0 || (size_t)node_idx >= g_state.cfg.node_count || node_idx == g_state.self_index)
         return 1;
     const peer_runtime_t *peer = &g_state.peers[node_idx];
-    if (peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED ||
-        peer->protocol_version < LCS_PROTO_FEATURE_CONFIG_STATUS)
+    if (peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED || peer->protocol_version < version)
         return 1;
-    return peer_queue_frame(epoll_fd, node_idx, LCS_MSG_CONFIG_BOOTSTRAP_STATUS,
-                            lcs_next_seq(), payload, length);
+    return peer_queue_frame(epoll_fd, node_idx, type, lcs_next_seq(), payload, length);
+}
+
+int peer_queue_config_status(int epoll_fd, int node_idx, const void *payload, uint32_t length)
+{
+    return peer_queue_config(epoll_fd, node_idx, LCS_PROTO_FEATURE_CONFIG_STATUS, LCS_MSG_CONFIG_BOOTSTRAP_STATUS, payload, length);
 }
 
 int peer_queue_config_readiness(int epoll_fd, int node_idx, uint16_t type,
                                  const void *payload, uint32_t length)
 {
-    if (node_idx < 0 || (size_t)node_idx >= g_state.cfg.node_count || node_idx == g_state.self_index ||
-        (type != LCS_MSG_CONFIG_READINESS_QUERY && type != LCS_MSG_CONFIG_READINESS_REPLY))
-        return 1;
-    const peer_runtime_t *peer = &g_state.peers[node_idx];
-    if (peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED ||
-        peer->protocol_version < LCS_PROTO_FEATURE_CONFIG_READINESS)
-        return 1;
-    /* Both envelopes use fresh frame sequences; request correlation and replay
-     * protection are carried by the daemon-instance/attempt fields. */
-    return peer_queue_frame(epoll_fd, node_idx, type, lcs_next_seq(), payload, length);
+    return peer_queue_config(epoll_fd, node_idx, LCS_PROTO_FEATURE_CONFIG_READINESS, type, payload, length);
 }
 
 int peer_queue_config_freeze(int epoll_fd, int node_idx, uint16_t type,
     const void *payload, uint32_t length)
 {
-    if (node_idx < 0 || (size_t)node_idx >= g_state.cfg.node_count || node_idx == g_state.self_index ||
-        (type != LCS_MSG_CONFIG_FREEZE_QUERY && type != LCS_MSG_CONFIG_FREEZE_REPLY)) return 1;
-    const peer_runtime_t *peer = &g_state.peers[node_idx];
-    if (peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED || !peer->instance_id ||
-        peer->protocol_version < LCS_PROTO_FEATURE_CONFIG_FREEZE) return 1;
-    return peer_queue_frame(epoll_fd, node_idx, type, lcs_next_seq(), payload, length);
+    return peer_queue_config(epoll_fd, node_idx, LCS_PROTO_FEATURE_CONFIG_FREEZE, type, payload, length);
 }
 
 int peer_queue_config_transaction(int epoll_fd, int node_idx, uint16_t type,
                                    const void *payload, uint32_t length)
 {
-    if (node_idx < 0 || (size_t)node_idx >= g_state.cfg.node_count || node_idx == g_state.self_index ||
-        type < LCS_MSG_CONFIG_TX_CONTROL || type > LCS_MSG_CONFIG_TX_END)
-        return 1;
-    const peer_runtime_t *peer = &g_state.peers[node_idx];
-    if (peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED ||
-        peer->protocol_version < LCS_PROTO_FEATURE_CONFIG_TRANSACTIONS)
-        return 1;
     /* The caller tries again. When the other host reads slowly, a long document must
      * not take the room of heartbeats and lease requests, which cannot wait. */
-    if (peer->out_len - peer->out_off >= LCS_MAX_FRAME)
+    if (node_idx >= 0 && (size_t)node_idx < g_state.cfg.node_count &&
+        g_state.peers[node_idx].out_len - g_state.peers[node_idx].out_off >= LCS_MAX_FRAME)
         return 1;
-    return peer_queue_frame(epoll_fd, node_idx, type, lcs_next_seq(), payload, length);
+    return peer_queue_config(epoll_fd, node_idx, LCS_PROTO_FEATURE_CONFIG_TRANSACTIONS, type, payload, length);
 }
 
 int peer_queue_simple_resp(int epoll_fd, int node_idx, uint32_t seq, uint16_t type, int32_t status, const char *msg)
@@ -1158,15 +1129,8 @@ static int handshake_parse_frames(int epoll_fd, int slot_idx)
     inbound_handshake_t *hs = &g_state.handshakes[slot_idx];
     if (hs->in_len < LCS_FRAME_HEADER_SIZE)
         return 0;
-    lcs_frame_header_t wire;
-    memcpy(&wire, hs->inbuf, sizeof(wire));
     lcs_frame_header_t hdr;
-    hdr.magic = ntohl(wire.magic);
-    hdr.type = ntohs(wire.type);
-    hdr.flags = ntohs(wire.flags);
-    hdr.length = ntohl(wire.length);
-    hdr.seq = ntohl(wire.seq);
-    if (hdr.magic != LCS_PROTO_MAGIC || hdr.flags != 0 || hdr.length > LCS_MAX_FRAME)
+    if (lcs_decode_frame_header(hs->inbuf, &hdr, LCS_MAX_FRAME))
         return -1;
     size_t frame_len = LCS_FRAME_HEADER_SIZE + (size_t)hdr.length;
     if (hs->in_len < frame_len)
@@ -1844,15 +1808,8 @@ static int peer_parse_frames(int epoll_fd, int node_idx)
     size_t off = 0;
     while (peer->in_len - off >= LCS_FRAME_HEADER_SIZE)
     {
-        lcs_frame_header_t wire;
-        memcpy(&wire, peer->inbuf + off, sizeof(wire));
         lcs_frame_header_t hdr;
-        hdr.magic = ntohl(wire.magic);
-        hdr.type = ntohs(wire.type);
-        hdr.flags = ntohs(wire.flags);
-        hdr.length = ntohl(wire.length);
-        hdr.seq = ntohl(wire.seq);
-        if (hdr.magic != LCS_PROTO_MAGIC || hdr.flags != 0 || hdr.length > LCS_MAX_FRAME)
+        if (lcs_decode_frame_header(peer->inbuf + off, &hdr, LCS_MAX_FRAME))
         {
             lcs_log_debug3("peer %s invalid frame header magic=0x%08x flags=0x%04x length=%u",
                            g_state.cfg.nodes[node_idx].name, hdr.magic, hdr.flags, hdr.length);
