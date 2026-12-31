@@ -262,7 +262,7 @@ void peer_dns_refresh_process(void)
                 memcpy(peer->resolved_addrs, entry->addrs, sizeof(peer->resolved_addrs));
                 memcpy(peer->resolved_addr_lens, entry->addr_lens, sizeof(peer->resolved_addr_lens));
                 peer->resolved_addr_count = entry->addr_count;
-                peer->connect_addr_index = 0;
+                peer->connect_addr_index = peer->failed_addr_count = 0;
                 lcs_log_info("DNS cache refreshed for peer %s address %s: installed %zu address%s for future connections",
                              g_state.cfg.nodes[i].name,
                              g_state.cfg.nodes[i].address,
@@ -934,13 +934,6 @@ static int peer_handle_connect_ready(int epoll_fd, int node_idx)
     return peer_queue_outbound_hello(epoll_fd, node_idx);
 }
 
-static void peer_advance_connect_address(int node_idx)
-{
-    peer_runtime_t *peer = &g_state.peers[node_idx];
-    if (peer->resolved_addr_count > 1)
-        peer->connect_addr_index = (peer->connect_addr_index + 1) % peer->resolved_addr_count;
-}
-
 static int handshake_update_epoll(int epoll_fd, int slot_idx)
 {
     inbound_handshake_t *hs = &g_state.handshakes[slot_idx];
@@ -1539,6 +1532,19 @@ static void peer_mark_sync_failed(int node_idx)
     peer->next_connect_attempt_ms = now + next_backoff;
 }
 
+/* An address works if the host behind it completed the handshake: something else
+ * may accept connections as well. Try the others before the next pause. */
+static void peer_address_failed(peer_runtime_t *peer)
+{
+    if (peer->resolved_addr_count < 2)
+        return;
+    peer->connect_addr_index = (peer->connect_addr_index + 1) % peer->resolved_addr_count;
+    if (++peer->failed_addr_count < peer->resolved_addr_count)
+        peer->next_connect_attempt_ms = 0;
+    else
+        peer->failed_addr_count = 0;
+}
+
 void peer_close_connection(int epoll_fd, int node_idx, bool mark_offline, const char *reason)
 {
     if (node_idx == g_state.self_index || node_idx < 0 || (size_t)node_idx >= g_state.cfg.node_count)
@@ -1558,6 +1564,8 @@ void peer_close_connection(int epoll_fd, int node_idx, bool mark_offline, const 
     }
     peer_free_buffers(peer);
     peer_fail_inflight_rpcs(peer);
+    bool address_failed = mark_offline && (peer->conn_state == LCS_PEER_CONNECTING || peer->conn_state == LCS_PEER_HELLO_SENT);
+    uint32_t backoff_ms = peer->backoff_ms;
     peer->outbound = false;
     peer->conn_state = LCS_PEER_DISCONNECTED;
     peer->start_failed_mask = 0;
@@ -1586,6 +1594,12 @@ void peer_close_connection(int epoll_fd, int node_idx, bool mark_offline, const 
 
     if (mark_offline)
         peer_mark_sync_failed(node_idx);
+    if (address_failed)
+    {
+        peer_address_failed(peer);
+        if (!peer->next_connect_attempt_ms)
+            peer->backoff_ms = backoff_ms;
+    }
 }
 
 static int peer_register_connection(int epoll_fd, int node_idx, int fd, bool outbound)
@@ -1679,6 +1693,7 @@ static int peer_complete_outbound_hello(int epoll_fd, int node_idx, const lcs_fr
     if (transition_only)
         return -1;
     peer->conn_state = LCS_PEER_ESTABLISHED;
+    peer->failed_addr_count = 0;
     peer->hello_seq = 0;
     peer->connect_deadline_ms = 0;
     peer_mark_seen(node_idx, instance_id);
@@ -1952,7 +1967,6 @@ void peer_pump_epoll_event(int epoll_fd, const struct epoll_event *ev)
         {
             if (peer_handle_connect_ready(epoll_fd, peer_idx) != 0)
             {
-                peer_advance_connect_address(peer_idx);
                 peer_close_connection(epoll_fd, peer_idx, true, "connect failed");
             }
             return;
@@ -1969,8 +1983,6 @@ void peer_pump_epoll_event(int epoll_fd, const struct epoll_event *ev)
                     return;
             }
             lcs_log_debug("peer %s epoll close event mask=0x%x", g_state.cfg.nodes[peer_idx].name, ev->events);
-            if (peer->conn_state == LCS_PEER_CONNECTING)
-                peer_advance_connect_address(peer_idx);
             peer_close_connection(epoll_fd, peer_idx, true, "connection closed");
         } else
         {
@@ -2302,8 +2314,6 @@ void peer_poll(int epoll_fd)
             if (g_state.peers[i].connect_deadline_ms && now >= g_state.peers[i].connect_deadline_ms)
             {
                 lcs_log_debug3("peer %s setup timed out state=%d", g_state.cfg.nodes[i].name, g_state.peers[i].conn_state);
-                if (g_state.peers[i].conn_state == LCS_PEER_CONNECTING)
-                    peer_advance_connect_address((int)i);
                 peer_close_connection(epoll_fd, (int)i, true, "connect/hello timeout");
             }
             continue;

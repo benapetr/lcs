@@ -258,6 +258,7 @@ typedef struct
     socklen_t resolved_addr_lens[LCS_PEER_ADDR_MAX];
     size_t resolved_addr_count;
     size_t connect_addr_index;
+    size_t failed_addr_count; /* Tried since the last pause between attempts. */
     uint32_t seen_request_seqs[LCS_SEQ_CACHE_SIZE];
     size_t seen_request_pos;
     unsigned char *inbuf;

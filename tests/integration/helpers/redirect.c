@@ -2,6 +2,7 @@
 /* Preloaded into lcsd. LCS_FAKE_SYSLOG is a socket used instead of /dev/log.
  * Names "*.test" resolve to 127.0.0.1, but not while LCS_DNS_DOWN exists. A
  * query while LCS_DNS_SLOW exists waits for its end, and gets 127.0.0.9.
+ * With LCS_TEST_ADDRESSES they have these addresses, separated by spaces.
  * The host name is the content of the file LCS_TEST_HOSTNAME, if set.
  * TCP buffers have LCS_TEST_BUFFERS bytes, if set.
  * A process group is killed LCS_TEST_SLOW_KILL milliseconds later, if set, like
@@ -114,6 +115,20 @@ int getaddrinfo(const char *name, const char *service, const struct addrinfo *hi
     {
         while (!access(slow, F_OK)) usleep(10000);
         return real("127.0.0.9", service, hints, result);
+    }
+    const char *addresses = getenv("LCS_TEST_ADDRESSES");
+    if (length > 5 && !strcmp(name + length - 5, ".test") && addresses)
+    {
+        char list[256]; char *rest = NULL;
+        struct addrinfo **end = result;
+        snprintf(list, sizeof(list), "%s", addresses);
+        for (char *one = strtok_r(list, " ", &rest); one; one = strtok_r(NULL, " ", &rest))
+        {
+            int failed = real(one, service, hints, end);
+            if (failed) return failed;
+            while (*end) end = &(*end)->ai_next;
+        }
+        return 0;
     }
     if (length > 5 && !strcmp(name + length - 5, ".test"))
         return down && !access(down, F_OK) ? EAI_AGAIN : real("127.0.0.1", service, hints, result);

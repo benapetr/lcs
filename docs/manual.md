@@ -43,7 +43,7 @@ A host with neither `[node]` sections nor saved cluster state is *waiting*: it d
 | Command | Effect |
 |---------|--------|
 | `lcs cluster init [address=ADDRESS]` | Create a cluster with this host as its only member. `address` is needed only when other hosts use `peers_only`. |
-| `lcs host add ADDRESS [port=PORT] [role=full-member\|quorum-only]` | Add the waiting host at `ADDRESS`, a name or IP which all other members can reach. Run it on a full member. |
+| `lcs host add ADDRESS [port=PORT] [role=full-member\|quorum-only]` | Add the waiting host at `ADDRESS`, a name or IP which all other members can reach. If a name has several addresses, the first one behind which the host answers is used. Run it on a full member. |
 | `lcs host list` | Show all hosts with their permanent number, role, state and address. |
 | `lcs host remove NAME` | Remove a host. Run it on another full member. |
 | `lcs cluster set KEY=VALUE...` | Change `lease_ms`, `renew_ms` or `peer_timeout_ms` of the running cluster, see [Lease timing](#lease-timing). |

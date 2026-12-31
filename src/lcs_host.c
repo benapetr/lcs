@@ -67,46 +67,70 @@ static json_t *join_data(const char *socket_path, char **text, uint32_t *length,
     }
 }
 
-static int connect_host(const char *address, const char *port, char *error, size_t error_len)
+/* Where the new host is. Something else may accept connections on some addresses
+ * of its name, so the one which gave a usable answer is kept. */
+typedef struct
 {
-    struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM}, *found = NULL;
-    int gai = getaddrinfo(address, port, &hints, &found), fd = -1;
-    if (gai) { snprintf(error, error_len, "%s", gai_strerror(gai)); return -1; }
-    snprintf(error, error_len, "no usable address");
-    for (const struct addrinfo *ai = found; ai && fd < 0; ai = ai->ai_next)
-    {
-        fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
-        struct timeval timeout = {.tv_sec = 10}; /* Also bounds connect. */
-        if (fd >= 0 && !setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) &&
-            !setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) &&
-            !connect(fd, ai->ai_addr, ai->ai_addrlen)) break;
-        snprintf(error, error_len, "%s", errno == EINPROGRESS || errno == EAGAIN ? "connection timed out" : strerror(errno));
-        if (fd >= 0) close(fd);
-        fd = -1;
-    }
-    freeaddrinfo(found);
-    return fd;
+    const char *address, *port;
+    struct sockaddr_storage found;
+    socklen_t length;
+} target_t;
+
+static int connect_address(const struct sockaddr *address, socklen_t length, char *error, size_t error_len)
+{
+    int fd = socket(address->sa_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    struct timeval timeout = {.tv_sec = 10}; /* Also bounds connect. */
+    if (fd >= 0 && !setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) &&
+        !setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) && !connect(fd, address, length)) return fd;
+    snprintf(error, error_len, "%s", errno == EINPROGRESS || errno == EAGAIN ? "connection timed out" : strerror(errno));
+    if (fd >= 0) close(fd);
+    return -1;
 }
 
-static json_t *pair(const char *address, const char *port, json_t *join, uint32_t removed_id, uint64_t revision, char *error, size_t error_len)
+static json_t *pair_address(const struct sockaddr *address, socklen_t length, const char *query, char *error, size_t error_len)
 {
-    int fd = connect_host(address, port, error, error_len);
+    int fd = connect_address(address, length, error, error_len);
     if (fd < 0) return NULL;
-    char *query = lcs_pairing_query(json_string_value(json_object_get(join, "cluster")),
-        json_string_value(json_object_get(join, "secret")), json_string_value(json_object_get(join, "uuid")), removed_id, revision);
     static unsigned char payload[LCS_MAX_FRAME]; lcs_frame_header_t header;
     uint32_t seq = lcs_next_seq(); json_t *answer = NULL; json_error_t parse;
-    if (query && !lcs_write_frame(fd, LCS_MSG_PAIR_QUERY, seq, query, (uint32_t)strlen(query)) &&
+    if (!lcs_write_frame(fd, LCS_MSG_PAIR_QUERY, seq, query, (uint32_t)strlen(query)) &&
         lcs_read_frame(fd, &header, payload, sizeof(payload)) > 0 && header.type == LCS_MSG_PAIR_INFO && header.seq == seq)
         answer = json_loadb((const char *)payload, header.length, 0, &parse);
     if (!answer) snprintf(error, error_len, "no answer; check that it runs LCS %s or newer and that its allow_from permits this host", LCS_VERSION);
-    free(query); close(fd);
+    close(fd);
     return answer;
 }
 
-static int send_join(const char *address, const char *port, const char *text, uint32_t length, char *error, size_t error_len)
+static json_t *pair(target_t *target, json_t *join, uint32_t removed_id, uint64_t revision, char *error, size_t error_len)
 {
-    int fd = connect_host(address, port, error, error_len);
+    char *query = lcs_pairing_query(json_string_value(json_object_get(join, "cluster")),
+        json_string_value(json_object_get(join, "secret")), json_string_value(json_object_get(join, "uuid")), removed_id, revision);
+    if (!query) { snprintf(error, error_len, "out of memory"); return NULL; }
+    json_t *answer = NULL;
+    if (target->length) answer = pair_address((const struct sockaddr *)&target->found, target->length, query, error, error_len);
+    else
+    {
+        struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM}, *found = NULL;
+        int gai = getaddrinfo(target->address, target->port, &hints, &found);
+        if (gai) snprintf(error, error_len, "%s", gai_strerror(gai));
+        for (const struct addrinfo *ai = gai ? NULL : found; ai && !target->length; ai = ai->ai_next)
+        {
+            json_t *next = pair_address(ai->ai_addr, ai->ai_addrlen, query, error, error_len);
+            /* A refusal counts if no other address has a better answer. */
+            if (!next || (answer && json_object_get(next, "error"))) { json_decref(next); continue; }
+            json_decref(answer); answer = next;
+            if (json_object_get(answer, "error")) continue;
+            memcpy(&target->found, ai->ai_addr, ai->ai_addrlen); target->length = ai->ai_addrlen;
+        }
+        if (found) freeaddrinfo(found);
+    }
+    free(query);
+    return answer;
+}
+
+static int send_join(const target_t *target, const char *text, uint32_t length, char *error, size_t error_len)
+{
+    int fd = connect_address((const struct sockaddr *)&target->found, target->length, error, error_len);
     if (fd < 0) return -1;
     static unsigned char payload[LCS_MAX_FRAME]; lcs_frame_header_t header; uint32_t seq = lcs_next_seq();
     int failed = 0;
@@ -153,7 +177,7 @@ static json_t *find_host(json_t *snapshot, const char **name, const char *pair_k
 
 /* A removed host which was down learns about it when it reaches another host, or
  * from this. It then restarts and waits, and only that lets it join again. */
-static json_t *pair_when_waiting(const char *address, const char *port, json_t *join, json_t *snapshot, json_int_t id, uint64_t deadline)
+static json_t *pair_when_waiting(target_t *target, json_t *join, json_t *snapshot, json_int_t id, uint64_t deadline)
 {
     char error[256];
     /* Numbers are never used again: a lower one which is not in the list was removed. */
@@ -165,7 +189,7 @@ static json_t *pair_when_waiting(const char *address, const char *port, json_t *
     while (lcs_now_ms() < deadline)
     {
         usleep(500000);
-        json_t *answer = pair(address, port, join, removed ? (uint32_t)id : 0, revision, error, sizeof(error));
+        json_t *answer = pair(target, join, removed ? (uint32_t)id : 0, revision, error, sizeof(error));
         if (answer && (*string_of(answer, "error") || !strcmp(string_of(answer, "state"), "waiting"))) return answer;
         json_decref(answer);
     }
@@ -188,7 +212,8 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
     lcs_config_mutation_result_t response;
     int result = 1;
     if (!join) { result = cli_failure(json_output, &diagnostic); goto out; }
-    answer = pair(address, port, join, 0, 0, error, sizeof(error));
+    target_t target = {.address = address, .port = port};
+    answer = pair(&target, join, 0, 0, error, sizeof(error));
     if (!answer) { result = cli_error(json_output, "cannot reach %s port %s: %s", address, port, error); goto out; }
     if (*string_of(answer, "error")) { result = refused(answer, address, json_output); goto out; }
     const char *name = string_of(answer, "name"), *key = string_of(answer, "pair_key"), *uuid = string_of(join, "uuid");
@@ -200,7 +225,7 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
     json_t *known = find_host(snapshot, &name, key);
     if (!known && !waiting)
     {
-        json_t *later = pair_when_waiting(address, port, join, snapshot, json_integer_value(json_object_get(answer, "id")), deadline);
+        json_t *later = pair_when_waiting(&target, join, snapshot, json_integer_value(json_object_get(answer, "id")), deadline);
         if (!later)
         {
             result = cli_error(json_output, "host %s was removed but has not noticed it yet; check that it can reach the other hosts, then run the same command again", name);
@@ -235,7 +260,7 @@ static int host_add(const char *socket_path, int argc, char **argv, bool json_ou
         join = join_data(socket_path, &text, &length, deadline, &diagnostic);
         if (!join) { result = cli_failure(json_output, &diagnostic); goto out; }
     }
-    if (waiting && send_join(address, port, text, length, error, sizeof(error)))
+    if (waiting && send_join(&target, text, length, error, sizeof(error)))
     { result = cli_error(json_output, "%s did not join: %s; run the same command again to retry", name, error); goto out; }
     const char *arguments[] = {"host", "ready", name};
     if (submit_patiently(socket_path, 3, arguments, deadline, &response))
