@@ -11,6 +11,8 @@
 #include <string.h>
 
 #define RECORD "activation.json"
+#define RECORD_VERSION 2
+#define FROZEN_VERSION 3
 
 static int fail(char *err, size_t len, const char *message)
 {
@@ -58,7 +60,7 @@ static int persist(lcs_config_activation_t *activation, lcs_config_activation_ph
                      const lcs_config_t *genesis, char *err, size_t err_len)
 {
     json_t *root = json_pack("{s:i,s:s,s:s,s:s,s:s,s:s}", "record_version",
-        phase == LCS_CONFIG_ACTIVATION_FROZEN ? 3 : activation->requests_required ? 2 : 1,
+        phase == LCS_CONFIG_ACTIVATION_FROZEN ? FROZEN_VERSION : RECORD_VERSION,
         "phase", phase == LCS_CONFIG_ACTIVATION_FROZEN ? "frozen" :
                  phase == LCS_CONFIG_ACTIVATION_PREPARED ? "prepared" : "initializing",
         "member", activation->member, "membership", activation->membership,
@@ -109,8 +111,8 @@ static int decode(lcs_config_activation_t *activation, const char *text, size_t 
     json_t *stored = json_object_get(root, "checksum");
     const char *hash = json_string_value(stored);
     char expected[65], actual[65];
-    bool valid = keys_match(root, keys) && json_is_integer(format) &&
-        json_integer_value(format) >= 1 && json_integer_value(format) <= 3 &&
+    json_int_t version = json_is_integer(format) ? json_integer_value(format) : 0;
+    bool valid = keys_match(root, keys) && (version == RECORD_VERSION || version == FROZEN_VERSION) &&
         string_matches(json_object_get(root, "member"), activation->member) &&
         string_matches(json_object_get(root, "membership"), activation->membership) &&
         hash && json_string_length(stored) == 64 && strlen(hash) == 64;
@@ -120,12 +122,11 @@ static int decode(lcs_config_activation_t *activation, const char *text, size_t 
         json_object_del(root, "checksum");
         valid = !checksum(root, actual) && !strcmp(expected, actual);
     }
-    if (valid) activation->requests_required = json_integer_value(format) >= 2;
-    if (valid && json_integer_value(format) == 3 && string_matches(json_object_get(root, "phase"), "frozen"))
+    if (valid && version == FROZEN_VERSION && string_matches(json_object_get(root, "phase"), "frozen"))
         activation->phase = LCS_CONFIG_ACTIVATION_FROZEN;
-    else if (valid && json_integer_value(format) != 3 && string_matches(json_object_get(root, "phase"), "initializing"))
+    else if (valid && version == RECORD_VERSION && string_matches(json_object_get(root, "phase"), "initializing"))
         activation->phase = LCS_CONFIG_ACTIVATION_INITIALIZING;
-    else if (valid && json_integer_value(format) != 3 && string_matches(json_object_get(root, "phase"), "prepared"))
+    else if (valid && version == RECORD_VERSION && string_matches(json_object_get(root, "phase"), "prepared"))
         activation->phase = LCS_CONFIG_ACTIVATION_PREPARED;
     else
         valid = false;
@@ -172,10 +173,10 @@ static int same_baseline(const lcs_config_activation_t *activation, const lcs_co
 
 static int activation_open(lcs_config_activation_t *activation,
                                 lcs_config_store_t *store, const lcs_config_t *cfg,
-                                lcs_config_t *frozen_base, bool allow_initialize, bool require_requests, bool freeze_only,
+                                lcs_config_t *frozen_base, bool allow_initialize, bool freeze_only,
                                 char *err, size_t err_len)
 {
-    lcs_config_activation_t next = { .store = store, .requests_required = require_requests };
+    lcs_config_activation_t next = { .store = store };
     if (freeze_only && cfg->resource_schema_version && cfg->resource_schema_version != LCS_RESOURCE_SCHEMA_VERSION)
         return fail(err, err_len, "reload freeze requires the legacy resource schema");
     int self = lcs_config_self_index(cfg);
@@ -188,8 +189,6 @@ static int activation_open(lcs_config_activation_t *activation,
     if (!result)
     {
         result = decode(&next, text, length, cfg, err, err_len);
-        if (!result && require_requests && !next.requests_required)
-            result = fail(err, err_len, "legacy initialization cannot authorize new request history; recover existing state instead of upgrading/resetting it");
         if (!result && freeze_only && next.phase != LCS_CONFIG_ACTIVATION_FROZEN)
             result = fail(err, err_len, "initialization has already advanced beyond reload freeze; recover existing state");
         if (!result && next.phase == LCS_CONFIG_ACTIVATION_FROZEN)
@@ -197,8 +196,6 @@ static int activation_open(lcs_config_activation_t *activation,
             result = no_history(store, err, err_len);
             if (!result && (freeze_only || allow_initialize))
                 result = same_baseline(&next, cfg, err, err_len);
-            if (!result && !freeze_only && allow_initialize && !require_requests)
-                result = fail(err, err_len, "reload freeze requires coordinated mandatory-history initialization");
         }
     }
     else if (result == 1)
@@ -261,22 +258,14 @@ int lcs_config_activation_open(lcs_config_activation_t *activation,
                                 lcs_config_t *frozen_base, bool allow_initialize,
                                 char *err, size_t err_len)
 {
-    return activation_open(activation, store, cfg, frozen_base, allow_initialize, false, false, err, err_len);
-}
-
-int lcs_config_activation_open_requests(lcs_config_activation_t *activation,
-                                         lcs_config_store_t *store, const lcs_config_t *cfg,
-                                         lcs_config_t *frozen_base, bool allow_initialize,
-                                         char *err, size_t err_len)
-{
-    return activation_open(activation, store, cfg, frozen_base, allow_initialize, true, false, err, err_len);
+    return activation_open(activation, store, cfg, frozen_base, allow_initialize, false, err, err_len);
 }
 
 int lcs_config_activation_freeze(lcs_config_activation_t *activation,
     lcs_config_store_t *store, const lcs_config_t *cfg, lcs_config_t *frozen_base,
     char *err, size_t err_len)
 {
-    return activation_open(activation, store, cfg, frozen_base, true, true, true, err, err_len);
+    return activation_open(activation, store, cfg, frozen_base, true, true, err, err_len);
 }
 
 static int validate_dynamic_value(const lcs_config_activation_t *activation,
@@ -352,20 +341,17 @@ int lcs_config_activation_resume(lcs_config_activation_t *activation,
         fail(err, err_len, "application catalog does not match frozen initialization");
         goto out;
     }
-    if (activation->requests_required)
-    {
-        lcs_config_requests_t *requests = calloc(1, sizeof(*requests));
-        if (!requests) { fail(err, err_len, "cannot allocate required request history"); goto out; }
-        /* INITIALIZING is the durable first-initialization authorization, not
-         * merely a pristine agreement. No configuration barrier/proposal can
-         * have been admitted before this intent becomes PREPARED. */
-        int recovered = lcs_config_requests_recover(requests, &next_agreement, initializing, err, err_len);
-        if (!recovered && initializing && requests->count)
-            recovered = fail(err, err_len, "request identities exist before initialization is prepared; recovery required");
-        if (!recovered) recovered = lcs_config_requests_check_application(requests, &next_application, err, err_len);
-        lcs_config_requests_close(requests); free(requests);
-        if (recovered) goto out;
-    }
+    lcs_config_requests_t *requests = calloc(1, sizeof(*requests));
+    if (!requests) { fail(err, err_len, "cannot allocate required request history"); goto out; }
+    /* INITIALIZING is the durable first-initialization authorization, not
+     * merely a pristine agreement. No configuration barrier/proposal can
+     * have been admitted before this intent becomes PREPARED. */
+    int recovered = lcs_config_requests_recover(requests, &next_agreement, initializing, err, err_len);
+    if (!recovered && initializing && requests->count)
+        recovered = fail(err, err_len, "request identities exist before initialization is prepared; recovery required");
+    if (!recovered) recovered = lcs_config_requests_check_application(requests, &next_application, err, err_len);
+    lcs_config_requests_close(requests); free(requests);
+    if (recovered) goto out;
     if (initializing && persist(activation, LCS_CONFIG_ACTIVATION_PREPARED, NULL, err, err_len))
         goto out;
     *agreement = next_agreement;

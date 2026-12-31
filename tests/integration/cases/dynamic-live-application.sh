@@ -11,8 +11,7 @@ read -r -a fixture_flags <<<"$(pkg-config --cflags --libs jansson libcrypto)"
     "$ROOT_DIR/src/"{config_requests,config_activation,cluster_record,config_barrier,config_agreement,config_application,config_store,config_candidate,resource_config,config,util,source_allowlist}.c \
     "${fixture_flags[@]}" -o "$TEST_TMP/fixture"
 for node in node1 node2 node3; do "$TEST_TMP/fixture" "$(node_config "$node")"; done
-# Track learned outcomes on node1 while preserving missing-history compatibility on node2.
-"$TEST_TMP/fixture" "$(node_config node1)" history
+for node in node1 node2 node3; do "$TEST_TMP/fixture" "$(node_config "$node")" history; done
 export LCS_EXTRA_ENV_node2="LCS_VIP_FAIL_DEL_FILE=$TEST_TMP/undeletable"
 start_node node1
 start_node node2
@@ -21,7 +20,7 @@ admitted_revision() {
     "$LCS" -s "$(node_socket "$1")" --json config status 2>/dev/null | python3 -c '
 import json, sys
 s = json.load(sys.stdin)
-assert s["authority"] == "json" and s["admitted"] and s["dynamic_commands"] is (sys.argv[2] == "node1")
+assert s["authority"] == "json" and s["admitted"] and s["dynamic_commands"] is (sys.argv[2] != "node3")
 assert s["committed_revision"] == s["applied_revision"] == int(sys.argv[1])
 assert s["pending_revision"] is None
 ' "$2" "$1" 2>/dev/null
@@ -102,12 +101,10 @@ p = json.loads(a['applied']['document'])
 assert p['revision'] == revision and a['pending'] is None
 assert len(p['resources']) == (0 if revision == 8 else 2 if revision in (5, 6) else 1)
 history_path = Path(root + '.state/requests.json')
-if history_path.exists():
-    history = json.loads(history_path.read_text())
-    record = next(r for r in history['requests'] if r['request_id'] == 'recovery-' + str(revision))
-    assert record['committed'] is True and record['applied'] is True and record['base_revision'] == revision - 1
-    assert len(record['value_digest']) == 64
-
+history = json.loads(history_path.read_text())
+record = next(r for r in history['requests'] if r['request_id'] == 'recovery-' + str(revision))
+assert record['committed'] is True and record['applied'] is True and record['base_revision'] == revision - 1
+assert len(record['value_digest']) == 64
 if revision < 8:
     assert p['resources']['vip1']['birth_revision'] == 4
 if revision == 6:

@@ -10,6 +10,7 @@
 #include <string.h>
 
 #define CATALOG "application.json"
+#define RECORD_VERSION 2
 
 static int fail(char *err, size_t len, const char *message)
 {
@@ -83,18 +84,12 @@ int lcs_config_application_export(const lcs_config_application_t *application,
 {
     if (application->poisoned || !application->applied.document)
         return fail(err, err_len, "application recovery required before export");
-    /* Preserve readable version-1 catalogs with unknown predecessor history
-     * until an actual FINISH establishes it; never invent missing ancestry. */
-    int version = application->applied.revision && !application->history[0].document ? 1 : 2;
-    if ((!application->history[0].document && application->history[1].document) ||
-        validate_pair(application, err, err_len))
+    if (validate_pair(application, err, err_len))
         return -1;
-    json_t *root = json_pack("{s:i,s:s,s:s,s:o,s:o}", "record_version", version,
+    json_t *root = json_pack("{s:i,s:s,s:s,s:o,s:o,s:[o,o]}", "record_version", RECORD_VERSION,
         "member", application->member, "membership", application->membership,
-        "applied", encode_value(&application->applied), "pending", encode_value(&application->pending));
-    if (root && version == 2 && json_object_set_new(root, "history", json_pack("[o,o]",
-        encode_value(&application->history[0]), encode_value(&application->history[1]))))
-    { json_decref(root); root = NULL; }
+        "applied", encode_value(&application->applied), "pending", encode_value(&application->pending),
+        "history", encode_value(&application->history[0]), encode_value(&application->history[1]));
     char hash[65], *text = NULL;
     if (root && !checksum(root, hash) &&
         !json_object_set_new(root, "checksum", json_string(hash)))
@@ -232,8 +227,8 @@ static int validate_pair(const lcs_config_application_t *application, char *err,
     {
         if (!application->history[i].document)
         {
-            if (i == 0 && application->history[1].document)
-                result = fail(err, err_len, "noncontiguous application history");
+            if (i == 0 && (application->applied.revision || application->history[1].document))
+                result = fail(err, err_len, "completed application history is missing");
             break;
         }
         lcs_config_application_plan_t plan;
@@ -258,8 +253,7 @@ static int decode_catalog(lcs_config_application_t *application,
     snprintf(next.member, sizeof(next.member), "%s", agreement->member);
     snprintf(next.membership, sizeof(next.membership), "%s", agreement->membership);
     int result;
-    static const char *const keys_v1[] = {"record_version", "member", "membership", "applied", "pending", "checksum", NULL};
-    static const char *const keys_v2[] = {"record_version", "member", "membership", "applied", "pending", "history", "checksum", NULL};
+    static const char *const keys[] = {"record_version", "member", "membership", "applied", "pending", "history", "checksum", NULL};
     json_error_t error;
     json_t *root = json_loadb(text, length, JSON_REJECT_DUPLICATES, &error);
     const char *stored = json_string_value(json_object_get(root, "checksum"));
@@ -267,8 +261,7 @@ static int decode_catalog(lcs_config_application_t *application,
     const char *member = json_string_value(json_object_get(root, "member"));
     const char *membership = json_string_value(json_object_get(root, "membership"));
     json_t *format = json_object_get(root, "record_version");
-    json_int_t version = json_is_integer(format) ? json_integer_value(format) : 0;
-    bool valid = (version == 1 || version == 2) && exact_keys(root, version == 1 ? keys_v1 : keys_v2) &&
+    bool valid = json_is_integer(format) && json_integer_value(format) == RECORD_VERSION && exact_keys(root, keys) &&
         stored && strlen(stored) == 64 && json_string_length(json_object_get(root, "checksum")) == 64 &&
         member && strlen(member) == json_string_length(json_object_get(root, "member")) && !strcmp(member, next.member) &&
         membership && json_string_length(json_object_get(root, "membership")) == 64 && !strcmp(membership, next.membership);
@@ -282,7 +275,7 @@ static int decode_catalog(lcs_config_application_t *application,
     json_t *pending = json_object_get(root, "pending");
     if (!result && !json_is_null(pending))
         result = decode_value(pending, next.base, &next.pending, err, err_len);
-    if (!result && version == 2)
+    if (!result)
     {
         json_t *history = json_object_get(root, "history");
         if (!json_is_array(history) || json_array_size(history) != LCS_CONFIG_APPLICATION_HISTORY)
@@ -290,8 +283,6 @@ static int decode_catalog(lcs_config_application_t *application,
         for (size_t i = 0; !result && i < LCS_CONFIG_APPLICATION_HISTORY; i++)
             if (!json_is_null(json_array_get(history, i)))
                 result = decode_value(json_array_get(history, i), next.base, &next.history[i], err, err_len);
-        if (!result && next.applied.revision && !next.history[0].document)
-            result = fail(err, err_len, "completed application history is missing");
     }
     if (!result)
         result = validate_pair(&next, err, err_len);

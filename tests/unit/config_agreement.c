@@ -987,19 +987,27 @@ static void test_daemon_configuration_recovery(void)
     initialize();
     lcs_config_runtime_t runtime;
     lcs_config_agreement_t *state = &voters[0].state;
+    lcs_config_activation_t activation = {0};
+    lcs_config_application_t application = {0};
+    lcs_config_agreement_close(state);
+    assert(!unlinkat(voters[0].store.directory_fd, "agreement.json", 0));
+    assert(!lcs_config_activation_open(&activation, &voters[0].store, &voters[0].cfg, &voters[0].cfg, true, error, sizeof(error)));
+    assert(!lcs_config_activation_resume(&activation, state, &application, error, sizeof(error)));
+    lcs_config_activation_close(&activation); lcs_config_application_close(&application);
+    assert(!unlinkat(voters[0].store.directory_fd, "application.json", 0));
     /* A journal without its application history cannot be bootstrapped anew. */
     assert(lcs_config_runtime_open(&runtime, &voters[0].store, &voters[0].cfg, error, sizeof(error)) == -1);
     assert(strstr(error, "catalog missing"));
-    lcs_config_application_t application = {0};
     assert(lcs_config_application_open(&application, state, true, error, sizeof(error)) == 0);
     assert(lcs_config_runtime_open(&runtime, &voters[0].store, &voters[0].cfg, error, sizeof(error)) == 0);
     assert(runtime.requires_recovery && runtime.base != &voters[0].cfg);
     assert(runtime.agreement.base == runtime.base && runtime.application.base == runtime.base);
     assert(runtime.application.applied.revision == 0);
     /* The handles do not borrow mutable daemon resource arrays. */
+    lcs_config_t *kept = malloc(sizeof(*kept)); assert(kept); *kept = voters[0].cfg;
     voters[0].cfg.resources[0].priority++;
     assert(runtime.base->resources[0].priority == baseline.resources[0].priority);
-    voters[0].cfg = baseline;
+    voters[0].cfg = *kept; free(kept);
     lcs_config_runtime_close(&runtime);
     static lcs_config_t active;
     assert(lcs_resource_config_assign_identities(&baseline, 0, &baseline, &active, error, sizeof(error)) == 0);
@@ -1020,7 +1028,7 @@ static void test_daemon_configuration_recovery(void)
                                  LCS_CONFIG_APPLICATION_MAX, error, sizeof(error)) == 0);
     assert(unlinkat(voters[0].store.directory_fd, "agreement.json", 0) == 0);
     assert(lcs_config_runtime_open(&runtime, &voters[0].store, &voters[0].cfg, error, sizeof(error)) == -1);
-    assert(strstr(error, "journal is missing"));
+    assert(strstr(error, "without agreement"));
     assert(faccessat(voters[0].store.directory_fd, "agreement.json", F_OK, 0) == -1);
     assert(lcs_config_store_write(&voters[0].store, "agreement.json", journal, journal_length, error, sizeof(error)) == 0);
     catalog[catalog_length / 2] ^= 1;
@@ -1032,7 +1040,9 @@ static void test_daemon_configuration_recovery(void)
     assert(lcs_config_store_write(&voters[0].store, "agreement.json", journal, journal_length, error, sizeof(error)) == 0);
     assert(lcs_config_runtime_open(&runtime, &voters[0].store, &voters[0].cfg, error, sizeof(error)) == -1);
     assert(unlinkat(voters[0].store.directory_fd, "agreement.json", 0) == 0);
-    /* Only genuinely absent records enter the legacy path; open performs no writes. */
+    assert(!unlinkat(voters[0].store.directory_fd, "activation.json", 0) && !unlinkat(voters[0].store.directory_fd, "requests.json", 0) &&
+           !unlinkat(voters[0].store.directory_fd, "cluster.json", 0));
+    /* A host which was not converted yet has no records; open performs no writes. */
     assert(lcs_config_runtime_open(&runtime, &voters[0].store, &voters[0].cfg, error, sizeof(error)) == 0);
     assert(!runtime.requires_recovery && !runtime.base);
     assert(faccessat(voters[0].store.directory_fd, "agreement.json", F_OK, 0) == -1);
@@ -1114,29 +1124,12 @@ static void test_completed_application_history(void)
         free(changed); json_decref(bad);
     }
     assert(!lcs_config_store_write(&voters[0].store, "application.json", record, length, error, sizeof(error)));
-    /* Read old format 1 conservatively. Worker import may not erase known history. */
+    /* Without the finished predecessor its resources could not be cleaned up. */
     json_object_del(root, "history"); assert(!json_object_set_new(root, "record_version", json_integer(1)));
-    char *legacy = catalog_with_checksum(root);
-    assert(lcs_config_application_import(&application, &voters[0].state, legacy, strlen(legacy), error, sizeof(error)) < 0);
+    char *old = catalog_with_checksum(root);
+    assert(lcs_config_application_import(&application, &voters[0].state, old, strlen(old), error, sizeof(error)) < 0);
     assert(application.history[0].revision == 3);
-    assert(!lcs_config_store_write(&voters[0].store, "application.json", legacy, strlen(legacy), error, sizeof(error)));
-    lcs_config_application_close(&application);
-    assert(!lcs_config_application_open(&application, &voters[0].state, false, error, sizeof(error)));
-    assert(application.applied.revision == 4 && !application.history[0].document);
-    free(record); record = NULL;
-    assert(!lcs_config_application_export(&application, &record, &length, error, sizeof(error)));
-    json_t *exported = json_loadb(record, length, 0, &parse_error); assert(exported);
-    assert(json_integer_value(json_object_get(exported, "record_version")) == 1 && !json_object_get(exported, "history"));
-    json_decref(exported); free(record);
-    assert(!lcs_resource_config_assign_identities(&active, 4, &active, &next, error, sizeof(error)));
-    lcs_config_value_t fifth = configuration_value(&next, 5, "history-5"); choose_identity_value(&fifth, 160);
-    assert(!lcs_config_application_begin(&application, &voters[0].state, error, sizeof(error)));
-    assert(!application.history[0].document);
-    assert(!lcs_config_application_finish(&application, fifth.digest, error, sizeof(error)));
-    lcs_config_application_close(&application);
-    assert(!lcs_config_application_open(&application, &voters[0].state, false, error, sizeof(error)));
-    assert(application.applied.revision == 5 && application.history[0].revision == 4 && !application.history[1].document);
-    lcs_config_value_clear(&fifth); free(legacy); json_decref(root);
+    free(record); free(old); json_decref(root);
     lcs_config_application_close(&application);
     assert(!unlinkat(voters[0].store.directory_fd, "application.json", 0)); cleanup();
 }

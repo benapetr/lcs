@@ -20,12 +20,8 @@ read -r -a fixture_flags <<<"$(pkg-config --cflags --libs jansson libcrypto)"
 for node in node1 node2 node3; do
     printf 'pre_stop = %s\npost_stop = %s\n' "$TEST_TMP/stop-hook" "$TEST_TMP/stop-hook" >>"$(node_config "$node")"
     "$TEST_TMP/fixture" "$(node_config "$node")"
-    # Recover existing history on two members; the older catalog on node2 has
-    # no request journal and must not acquire fabricated empty history.
-    if [[ "$node" != node2 ]]; then
-        "$TEST_TMP/fixture" "$(node_config "$node")" "$(if [[ "$node" == node1 ]]; then echo reserved; else echo history; fi)"
-        cp "$(node_config "$node").state/requests.json" "$TEST_TMP/$node-requests.json"
-    fi
+    "$TEST_TMP/fixture" "$(node_config "$node")" "$(if [[ "$node" == node1 ]]; then echo reserved; else echo history; fi)"
+    cp "$(node_config "$node").state/requests.json" "$TEST_TMP/$node-requests.json"
     # Activated resource definitions must come from the journal, never edited INI.
     sed -i 's|127.0.0.200/32|127.0.0.203/32|' "$(node_config "$node")"
 done
@@ -104,7 +100,7 @@ for node in node1 node2 node3; do
     python3 - "$TEST_TMP/$node-status.json" <<'PY'
 import json, sys
 status = json.load(open(sys.argv[1]))
-assert status['authority'] == 'json' and status['dynamic_commands'] is ('node1-status' in sys.argv[1])
+assert status['authority'] == 'json' and status['dynamic_commands'] is ('node3-status' not in sys.argv[1])
 assert status['admitted'] is True and status['application_state'] == 'active'
 assert status['committed_revision'] == status['applied_revision'] == 3
 assert status['committed_digest'] == status['applied_digest']
@@ -136,7 +132,7 @@ wait_until 35 'node2 admission after another restart' admitted node2
 wait_for_quorum node2
 node_status_has node2 'vip1 127.0.0.202/32 dev=lo' || die 'restart loaded stale INI definitions'
 
-for node in node1 node3; do
+for node in node1 node2 node3; do
     python3 - "$TEST_TMP/$node-requests.json" "$(node_config "$node").state/requests.json" <<'PYTEST'
 import json, sys
 old, new = (json.load(open(p)) for p in sys.argv[1:])
@@ -146,5 +142,4 @@ assert old['requests'] == new['requests']
 PYTEST
     "$LCS" -s "$(node_socket "$node")" --json config request-status recovery-3 | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"] == "applied"'
 done
-[[ ! -e "$(node_config node2).state/requests.json" ]] || die 'startup fabricated missing request history'
 log 'activated daemon recovery and restart regression passed'

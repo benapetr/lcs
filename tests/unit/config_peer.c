@@ -326,7 +326,7 @@ static void prepare_durable_runtime_mode(bool required)
     runtime->base = malloc(sizeof(*runtime->base));
     assert(runtime->base);
     if (required)
-        assert(!lcs_config_activation_open_requests(&runtime->activation, &readiness_store, &g_state.cfg,
+        assert(!lcs_config_activation_open(&runtime->activation, &readiness_store, &g_state.cfg,
                                         runtime->base, true, error, sizeof(error)));
     else
         assert(!lcs_config_activation_open(&runtime->activation, &readiness_store, &g_state.cfg,
@@ -1181,7 +1181,7 @@ static void test_automatic_readiness_and_restart(void)
     g_state.config_bootstrap.state = readiness_store;
     lcs_config_runtime_t *runtime = &g_state.config_runtime;
     runtime->base = malloc(sizeof(*runtime->base)); assert(runtime->base);
-    assert(!lcs_config_activation_open_requests(&runtime->activation, &g_state.config_bootstrap.state,
+    assert(!lcs_config_activation_open(&runtime->activation, &g_state.config_bootstrap.state,
         &g_state.cfg, runtime->base, true, error, sizeof(error)));
     assert(!lcs_config_activation_resume(&runtime->activation, &runtime->agreement, &runtime->application, error, sizeof(error)));
     lcs_config_runtime_close(runtime);

@@ -44,7 +44,7 @@ int main(int argc, char **argv)
         goto done;
     }
     if (required_history || prepared || initializing || activation_pending)
-        CHECK(lcs_config_activation_open_requests(&activation, &store, &cfg[0], &cfg[1], true, error, sizeof(error)));
+        CHECK(lcs_config_activation_open(&activation, &store, &cfg[0], &cfg[1], true, error, sizeof(error)));
     else
         CHECK(lcs_config_activation_open(&activation, &store, &cfg[0], &cfg[1], !history, error, sizeof(error)));
     if (initializing) goto done;

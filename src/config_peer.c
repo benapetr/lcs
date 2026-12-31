@@ -328,7 +328,7 @@ int config_peer_resume_frozen(char *err, size_t err_len)
     if (!pristine || !runtime->requires_recovery || !runtime->base || activation->base != runtime->base ||
         activation->store != &g_state.config_bootstrap.state || (!frozen && !lcs_config_runtime_initialization_prepared(runtime) &&
         !lcs_config_runtime_activation_pending(runtime)) ||
-        activation->poisoned || !activation->requests_required || !activation->baseline.document ||
+        activation->poisoned || !activation->baseline.document ||
         g_state.self_index != lcs_config_self_index(runtime->base))
     { if (err && err_len) snprintf(err, err_len, "frozen startup requires pristine pre-listener state and an exact recovered freeze"); return -1; }
     char *document = NULL; size_t length; lcs_config_value_t value = {0};

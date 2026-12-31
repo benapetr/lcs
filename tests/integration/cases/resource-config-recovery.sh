@@ -18,6 +18,18 @@ expect_recovery_failure()
     [[ ! -e "$(node_socket "$node")" ]] || die "failed recovery exposed a CLI socket"
 }
 
+# Prepared state only waits for the others, so the daemon keeps running.
+expect_fenced_start()
+{
+    local node="$1" code=0
+    timeout 4s env LCS_VIP_DRY_RUN=1 LCS_SYSTEMD_DRY_RUN=1 "$LCSD" \
+        -c "$(node_config "$node")" --no-syslog --no-timestamp \
+        >"$TEST_TMP/fenced-start.log" 2>&1 || code=$?
+    [[ "$code" == 124 ]] || die "expected a running daemon, got exit $code"
+    grep -Fq "resource voting and placement remain fenced" "$TEST_TMP/fenced-start.log" ||
+        die "prepared state did not resume fenced"
+}
+
 prepare_cluster
 state="$(node_config node1).state"
 mkdir -m 0700 "$state"
@@ -37,7 +49,7 @@ rm "$state/agreement.json"
 log "checking an orphan application catalog never recreates missing agreement"
 printf '{orphan' >"$state/application.json"
 expect_recovery_failure node1
-grep -Fq "journal is missing" "$TEST_TMP/recovery-failure.log" ||
+grep -Fq "without activation.json" "$TEST_TMP/recovery-failure.log" ||
     die "missing agreement diagnostic did not require recovery"
 [[ ! -e "$state/agreement.json" ]] ||
     die "startup silently recreated distributed state"
@@ -73,7 +85,7 @@ python3 - "$state/activation.json" "$TEST_TMP/prepared-status.json" "$snapshot" 
 import hashlib, json, sys
 from pathlib import Path
 status = json.loads(Path(sys.argv[2]).read_text())
-record = {"record_version": 1, "phase": "initializing", "member": "node2",
+record = {"record_version": 2, "phase": "initializing", "member": "node2",
           "membership": status["membership"], "baseline_digest": status["baseline_digest"],
           "baseline": Path(sys.argv[3]).read_text()}
 canonical = json.dumps(record, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
@@ -85,7 +97,7 @@ expect_recovery_failure node2
 [[ ! -e "$state/agreement.json" && ! -e "$state/application.json" ]] ||
     die "premature barrier authorized initialization"
 rm "$state/barrier.json"
-expect_recovery_failure node2 "persisted distributed resource configuration requires activation-aware recovery"
+expect_fenced_start node2
 python3 - "$state" <<'PYRECOVERY'
 import json, sys
 from pathlib import Path
@@ -124,7 +136,7 @@ if variant == "checksum": record["checksum"] = "0" * 64
 PYBARRIER
     if [[ "$variant" == valid ]]; then
         cp "$state/barrier.json" "$TEST_TMP/barrier-before.json"
-        expect_recovery_failure node2 "persisted distributed resource configuration requires activation-aware recovery"
+        expect_fenced_start node2
         cmp "$state/barrier.json" "$TEST_TMP/barrier-before.json" || die "recovery rewrote durable readiness"
     else
         expect_recovery_failure node2

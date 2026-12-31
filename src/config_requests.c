@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define RECORD_VERSION 3
+
 static int fail(char *err, size_t size, const char *message)
 { if (err && size) snprintf(err, size, "configuration request history: %s", message); return -1; }
 
@@ -86,7 +88,7 @@ int lcs_config_requests_export(const lcs_config_requests_t *history, char **docu
 {
     if (!history->store || !history->base || history->poisoned || history->count > LCS_CONFIG_REQUEST_HISTORY_MAX)
         return fail(err, err_len, "unavailable/poisoned history requires recovery");
-    json_t *root = json_pack("{s:i,s:s,s:s}", "record_version", 3, "member", history->member, "membership", history->membership);
+    json_t *root = json_pack("{s:i,s:s,s:s}", "record_version", RECORD_VERSION, "member", history->member, "membership", history->membership);
     json_t *records = json_array(); int result = -1; char *text = NULL, digest[LCS_CONFIG_DIGEST_SIZE];
     if (!root || !records) goto done;
     for (size_t i = 0; i < history->count; i++)
@@ -110,9 +112,7 @@ done:
 static int load(lcs_config_requests_t *history, const char *document, size_t length, char *err, size_t err_len)
 {
     const char *const keys[] = {"record_version", "member", "membership", "requests", "checksum", NULL};
-    const char *const old_keys[] = {"request_id", "base_revision", "base_digest", "value_digest", "committed", NULL};
-    const char *const entry_keys[] = {"request_id", "base_revision", "base_digest", "value_digest", "committed", "applied", NULL};
-    const char *const client_keys[] = {"request_id", "base_revision", "base_digest", "value_digest", "committed", "applied", "client_digest", NULL};
+    const char *const entry_keys[] = {"request_id", "base_revision", "base_digest", "value_digest", "committed", "applied", "client_digest", NULL};
     if (!length || length > LCS_CONFIG_REQUEST_RECORD_MAX) return fail(err, err_len, "invalid history size");
     json_error_t error; json_t *root = json_loadb(document, length, JSON_REJECT_DUPLICATES, &error);
     int result = -1; char expected[LCS_CONFIG_DIGEST_SIZE], actual[LCS_CONFIG_DIGEST_SIZE];
@@ -120,7 +120,7 @@ static int load(lcs_config_requests_t *history, const char *document, size_t len
     const char *hash = string_value(root, "checksum"), *member = string_value(root, "member"), *membership = string_value(root, "membership");
     json_t *version = json_object_get(root, "record_version"), *records = json_object_get(root, "requests");
     if (!hash || !digest_valid(hash) || !member || strcmp(member, history->member) || !membership ||
-        strcmp(membership, history->membership) || !json_is_integer(version) || (json_integer_value(version) < 1 || json_integer_value(version) > 3) ||
+        strcmp(membership, history->membership) || !json_is_integer(version) || json_integer_value(version) != RECORD_VERSION ||
         !json_is_array(records) || json_array_size(records) > LCS_CONFIG_REQUEST_HISTORY_MAX) goto done;
     strcpy(expected, hash); json_object_del(root, "checksum");
     if (checksum(root, actual) || strcmp(expected, actual)) goto done;
@@ -129,19 +129,17 @@ static int load(lcs_config_requests_t *history, const char *document, size_t len
         json_t *entry = json_array_get(records, i), *revision = json_object_get(entry, "base_revision"), *chosen = json_object_get(entry, "committed");
         const char *id = string_value(entry, "request_id"), *base = string_value(entry, "base_digest"), *value = string_value(entry, "value_digest");
         json_t *applied = json_object_get(entry, "applied");
-        bool legacy = json_integer_value(version) == 1;
-        bool client_format = json_integer_value(version) == 3;
-        const char *client = client_format ? string_value(entry, "client_digest") : "";
-        if (!keys_valid(entry, legacy ? old_keys : client_format ? client_keys : entry_keys) ||
+        const char *client = string_value(entry, "client_digest");
+        if (!keys_valid(entry, entry_keys) ||
             !client || (*client && !digest_valid(client)) ||
-            (!legacy && (!json_is_boolean(applied) || (json_is_true(applied) && !json_is_true(chosen)))) || !id || strlen(id) > LCS_CONFIG_REQUEST_MAX || !lcs_valid_name(id) ||
+            !json_is_boolean(applied) || (json_is_true(applied) && !json_is_true(chosen)) || !id || strlen(id) > LCS_CONFIG_REQUEST_MAX || !lcs_valid_name(id) ||
             !base || !digest_valid(base) || !value || !digest_valid(value) || !json_is_integer(revision) ||
             json_integer_value(revision) < 0 || json_integer_value(revision) >= LCS_RESOURCE_REVISION_MAX || !json_is_boolean(chosen)) goto done;
         if (lcs_config_requests_find(history, id)) goto done;
         lcs_config_request_record_t *r = &history->records[history->count++];
         strcpy(r->client_digest, client);
         strcpy(r->id, id); strcpy(r->base_digest, base); strcpy(r->value_digest, value);
-        r->base_revision = (uint64_t)json_integer_value(revision); r->committed = json_is_true(chosen); r->applied = !legacy && json_is_true(applied);
+        r->base_revision = (uint64_t)json_integer_value(revision); r->committed = json_is_true(chosen); r->applied = json_is_true(applied);
     }
     result = 0;
 done:

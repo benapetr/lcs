@@ -10,7 +10,7 @@
 bool lcs_config_runtime_initialization_prepared(const lcs_config_runtime_t *runtime)
 {
     return runtime && !runtime->barrier.store && runtime->requires_recovery && runtime->base &&
-        runtime->activation.base == runtime->base && runtime->activation.requests_required &&
+        runtime->activation.base == runtime->base &&
         lcs_config_barrier_local_ready(&runtime->activation, &runtime->agreement, &runtime->application) &&
         !runtime->barrier.poisoned && !runtime->agreement.committed_ballot &&
         !runtime->agreement.committed_voters && !*runtime->agreement.parent_digest &&
@@ -25,7 +25,7 @@ bool lcs_config_runtime_initialization_prepared(const lcs_config_runtime_t *runt
 bool lcs_config_runtime_activation_pending(const lcs_config_runtime_t *runtime)
 {
     if (!runtime || !runtime->requires_recovery || !runtime->base ||
-        runtime->activation.base != runtime->base || !runtime->activation.requests_required ||
+        runtime->activation.base != runtime->base ||
         !lcs_config_barrier_valid(&runtime->barrier, &runtime->activation, &runtime->agreement, &runtime->application) ||
         runtime->agreement.committed.revision || runtime->agreement.committed_ballot ||
         runtime->agreement.committed_voters || *runtime->agreement.parent_digest ||
@@ -55,7 +55,7 @@ bool lcs_config_runtime_activation_pending(const lcs_config_runtime_t *runtime)
 bool lcs_config_runtime_activation_chosen(const lcs_config_runtime_t *runtime)
 {
     return runtime && runtime->requires_recovery && runtime->base &&
-        runtime->activation.base == runtime->base && runtime->activation.requests_required &&
+        runtime->activation.base == runtime->base &&
         lcs_config_barrier_valid(&runtime->barrier, &runtime->activation, &runtime->agreement, &runtime->application) &&
         runtime->agreement.committed.revision && runtime->agreement.committed_ballot &&
         runtime->agreement.committed_voters &&
@@ -184,9 +184,8 @@ int lcs_config_runtime_open(lcs_config_runtime_t *runtime,
             result = lcs_config_barrier_open(&runtime->barrier, &runtime->activation,
                 &runtime->agreement, &runtime->application, NULL, err, err_len);
         if (!result)
-            result = requests && !runtime->activation.requests_required ? 0 :
-                lcs_config_requests_recover(&runtime->requests, &runtime->agreement, false, err, err_len);
-        if (!result && runtime->requests.store)
+            result = lcs_config_requests_recover(&runtime->requests, &runtime->agreement, false, err, err_len);
+        if (!result)
             result = lcs_config_requests_check_application(&runtime->requests, &runtime->application, err, err_len);
         if (result)
         {
@@ -197,51 +196,20 @@ int lcs_config_runtime_open(lcs_config_runtime_t *runtime,
         runtime->requires_recovery = true;
         return 0;
     }
-    if (!barrier)
+    /* A joining, new or not yet converted host has none of them. */
+    const char *others[] = {"agreement.json", "application.json"};
+    const size_t limits[] = {LCS_CONFIG_JOURNAL_MAX, LCS_CONFIG_APPLICATION_MAX};
+    bool orphans = !barrier || !requests;
+    for (size_t i = 0; i < 2 && !orphans; i++)
     {
-        if (err && err_len)
-            snprintf(err, err_len, "configuration recovery: activation barrier exists without its frozen initialization; recovery required");
-        return -1;
-    }
-    int journal = lcs_config_store_read(store, "agreement.json", &record, &length,
-                                        LCS_CONFIG_JOURNAL_MAX, err, err_len);
-    free(record);
-    if (journal < 0)
-        return -1;
-    record = NULL;
-    int catalog = lcs_config_store_read(store, "application.json", &record, &length,
-                                        LCS_CONFIG_APPLICATION_MAX, err, err_len);
-    free(record);
-    if (catalog < 0)
-        return -1;
-    if (journal == 1 && catalog == 1)
-    {
-        if (!requests)
-        {
-            if (err && err_len)
-                snprintf(err, err_len, "configuration recovery: orphan request history without agreement/application state; recovery required");
+        int found = lcs_config_store_read(store, others[i], &record, &length, limits[i], err, err_len);
+        free(record);
+        record = NULL;
+        if (found < 0)
             return -1;
-        }
-        return 0;
+        orphans = !found;
     }
-    runtime->base = malloc(sizeof(*runtime->base));
-    if (!runtime->base)
-    {
-        if (err && err_len)
-            snprintf(err, err_len, "configuration recovery: out of memory retaining static base");
-        return -1;
-    }
-    *runtime->base = *cfg;
-    if (lcs_config_agreement_open(&runtime->agreement, store, runtime->base,
-                                  false, err, err_len) ||
-        lcs_config_application_open(&runtime->application, &runtime->agreement,
-                                    false, err, err_len) ||
-        (!requests && (lcs_config_requests_recover(&runtime->requests, &runtime->agreement, false, err, err_len) ||
-         lcs_config_requests_check_application(&runtime->requests, &runtime->application, err, err_len))))
-    {
-        lcs_config_runtime_close(runtime);
-        return -1;
-    }
-    runtime->requires_recovery = true;
-    return 0;
+    if (orphans && err && err_len)
+        snprintf(err, err_len, "configuration recovery: other records exist without activation.json; recovery required");
+    return orphans ? -1 : 0;
 }

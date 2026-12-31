@@ -543,13 +543,8 @@ reconstruction does not restore a global certificate. A pending `C -> D` waits
 until fresh full-member confirmation retires `B -> C`, then uses a new stop round.
 No table remapping, lease admission or configuration vote is enabled by this step.
 
-Record format 1 is still readable but has no recoverable completed predecessor
-history. When its applied revision is nonzero, ordinary BEGIN/export preserves
-format 1 until a real FINISH establishes a known predecessor; that FINISH writes
-format 2 with one saved predecessor. Unknown older entries are never fabricated.
-Startup cleanup may verify the available current backends, but cannot acknowledge
-unknown completed scopes or bypass missing history to start another pending
-scope. Missing-history recovery remains gated. Released legacy INI configurations have no distributed catalog
+A catalog with a nonzero applied revision and no saved predecessor is refused;
+missing entries are never fabricated. Released legacy INI configurations have no distributed catalog
 and retain their existing upgrade path.
 
 The history is bounded: four possible full values (applied, pending and two
@@ -817,14 +812,13 @@ advanced. Descriptor and value fingerprints must both match when reserving an
 already-known client request. This check does not authorize another proposal.
 
 Descriptors are local origin evidence, not peer messages or consensus proofs.
-Peer reservations, learned-only records and journals from formats 1/2 have no
+Peer reservations and learned-only records have no
 client descriptor. Existing records cannot acquire one retroactively. A future
 mutation endpoint receiving a retry without matching origin evidence must retain
 an unknown result and direct the client to status/origin lookup; it cannot assume
 that the arguments match or resubmit them. Learning/admission updates preserve an
 origin descriptor, and worker imports cannot change, erase or attach one to an
-existing identity. Record format 3 adds this evidence without changing peer wire
-versions. Public mutation commands use this origin descriptor and never automatically
+existing identity. Public mutation commands use this origin descriptor and never automatically
 resubmit an existing ID.
 
 ## Client outcomes

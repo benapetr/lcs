@@ -158,13 +158,13 @@ static _Noreturn void execute_child(lcs_config_agreement_t *agreement,
             &request_record, &request_length, LCS_CONFIG_REQUEST_RECORD_MAX, result.error, sizeof(result.error));
         free(request_record);
         if (!recovered.base || missing_barrier != 1 || missing_requests < 0 ||
-            lcs_config_activation_open_requests(&recovered.activation, agreement->store,
+            lcs_config_activation_open(&recovered.activation, agreement->store,
                 initialization->base, recovered.base, allow_initialize,
                 result.error, sizeof(result.error)) ||
             !lcs_config_value_equal(&recovered.activation.baseline, &initialization->activation.baseline) ||
             lcs_config_activation_resume(&recovered.activation, &recovered.agreement,
                 &recovered.application, result.error, sizeof(result.error)) ||
-            recovered.activation.phase != LCS_CONFIG_ACTIVATION_PREPARED || !recovered.activation.requests_required ||
+            recovered.activation.phase != LCS_CONFIG_ACTIVATION_PREPARED ||
             lcs_config_requests_recover(&recovered.requests, &recovered.agreement, false, result.error, sizeof(result.error)) ||
             recovered.requests.count ||
             recovered.agreement.promised || recovered.agreement.accepted.document ||
@@ -385,7 +385,7 @@ static bool empty_runtime(const lcs_config_runtime_t *runtime)
 static bool frozen_runtime(const lcs_config_runtime_t *runtime, const lcs_config_value_t *baseline)
 {
     if (!runtime->requires_recovery || !runtime->base || runtime->activation.base != runtime->base ||
-        !runtime->activation.store || runtime->activation.poisoned || !runtime->activation.requests_required ||
+        !runtime->activation.store || runtime->activation.poisoned ||
         runtime->activation.phase != LCS_CONFIG_ACTIVATION_FROZEN ||
         !lcs_config_value_equal(&runtime->activation.baseline, baseline)) return false;
     lcs_config_runtime_t view = *runtime;
@@ -418,7 +418,6 @@ static lcs_config_runtime_t *initialization_candidate(lcs_config_bootstrap_t *bo
     candidate->activation.store = &bootstrap->state;
     candidate->activation.base = candidate->base;
     candidate->activation.phase = LCS_CONFIG_ACTIVATION_PREPARED;
-    candidate->activation.requests_required = true;
     snprintf(candidate->activation.member, sizeof(candidate->activation.member), "%s", candidate->base->nodes[self].name);
     candidate->requires_recovery = true;
     if (freeze_only)

@@ -145,7 +145,7 @@ int lcs_config_live_freeze_drain(int epoll_fd, char *err, size_t err_len)
     g_state.config_freeze_drained = false;
     if (!runtime->requires_recovery || !runtime->base ||
         runtime->activation.base != runtime->base || !runtime->activation.store || runtime->activation.poisoned ||
-        runtime->activation.phase != LCS_CONFIG_ACTIVATION_FROZEN || !runtime->activation.requests_required ||
+        runtime->activation.phase != LCS_CONFIG_ACTIVATION_FROZEN ||
         !g_state.config_bootstrap.initialization_locked || config_reload_in_progress() ||
         g_state.resource_generation_enabled || g_state.self_index != lcs_config_self_index(runtime->base) ||
         !definitions_equal(&g_state.cfg, runtime->base, 0) || !value_matches(&g_state.cfg, &runtime->activation.baseline))

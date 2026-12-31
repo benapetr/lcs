@@ -105,9 +105,9 @@ static int resume(const lcs_config_t *base, bool create)
 
 static void test_write_boundaries(void)
 {
-    /* Intent, agreement, application, prepared record: file and directory sync
+    /* Intent, agreement, application, requests, prepared record: file and directory sync
      * failures at each boundary. A restart must retain the exact old baseline. */
-    for (int boundary = 1; boundary <= 10; boundary++)
+    for (int boundary = 1; boundary <= 12; boundary++)
     {
         initialize();
         assert(resume(&config, false) == -1);
@@ -146,7 +146,7 @@ static void test_write_boundaries(void)
         lcs_config_runtime_t runtime;
         assert(lcs_config_runtime_open(&runtime, &store, &changed, error, sizeof(error)) == 0);
         assert(runtime.requires_recovery && runtime.activation.phase == LCS_CONFIG_ACTIVATION_PREPARED);
-        assert(!runtime.activation.requests_required && !runtime.requests.store);
+        assert(runtime.requests.store == &store && !runtime.requests.count);
         assert(runtime.agreement.base == runtime.base && runtime.application.base == runtime.base);
         assert(lcs_config_value_equal(&runtime.activation.baseline, &agreement.committed));
         lcs_config_runtime_close(&runtime);
@@ -342,7 +342,7 @@ static void test_initialization_worker_success(void)
     assert(await_initialization(&worker, &runtime) == 1);
     assert(!worker.pid && !worker.initialization_candidate && worker.pipe_fd == -1);
     assert(runtime.requires_recovery && runtime.activation.phase == LCS_CONFIG_ACTIVATION_PREPARED);
-    assert(runtime.activation.requests_required && runtime.requests.store == &bootstrap.state && runtime.requests.base == runtime.base && !runtime.requests.count);
+    assert(runtime.requests.store == &bootstrap.state && runtime.requests.base == runtime.base && !runtime.requests.count);
     assert(!strcmp(runtime.base->resources[0].address, "192.0.2.10/32"));
     assert(runtime.activation.base == runtime.base && runtime.agreement.base == runtime.base &&
            runtime.application.base == runtime.base);
@@ -395,7 +395,7 @@ static void test_initialization_worker_sync_failures(void)
         if (boundary > 3)
         {
             assert(!strcmp(runtime.base->resources[0].address, "192.0.2.10/32"));
-            assert(runtime.activation.requests_required && runtime.requests.store && !runtime.requests.count);
+            assert(runtime.requests.store && !runtime.requests.count);
         }
         lcs_config_runtime_close(&runtime);
         cleanup();
@@ -456,7 +456,7 @@ static void test_initialization_worker_cancel_and_stale(void)
 
 static void test_initialization_worker_refuses_existing_history(void)
 {
-    for (int mode = 0; mode < 5; mode++)
+    for (int mode = 0; mode < 4; mode++)
     {
         initialize();
         if (mode != 0)
@@ -473,8 +473,6 @@ static void test_initialization_worker_refuses_existing_history(void)
         lcs_config_runtime_t runtime = {0};
         lcs_config_agreement_worker_t worker;
         lcs_config_agreement_worker_init(&worker);
-        if (mode == 4)
-            fail_sync = 1; /* Legacy prepared state cannot authorize a new request journal. */
         forbid_parent_io = true;
         /* Missing intent without authorization, changed frozen baseline,
          * existing promises, and chosen successors all require disk recovery. */
@@ -490,8 +488,6 @@ static void test_initialization_worker_refuses_existing_history(void)
             assert(runtime.agreement.promised);
         if (mode == 3)
             assert(runtime.agreement.committed.revision == 1);
-        if (mode == 4)
-            assert(!runtime.activation.requests_required && !runtime.requests.store);
         lcs_config_runtime_close(&runtime);
         cleanup();
     }
@@ -531,7 +527,7 @@ static void test_required_requests_crash_recovery(void)
         if (!child)
         {
             crash_sync = boundary;
-            if (lcs_config_activation_open_requests(&activation, &store, &config, &frozen, true, error, sizeof(error)) ||
+            if (lcs_config_activation_open(&activation, &store, &config, &frozen, true, error, sizeof(error)) ||
                 lcs_config_activation_resume(&activation, &agreement, &application, error, sizeof(error))) _exit(79);
             _exit(80); /* Every expected persistence boundary must have been reached. */
         }
@@ -544,7 +540,7 @@ static void test_required_requests_crash_recovery(void)
         assert(runtime.requires_recovery == intent);
         if (intent)
         {
-            assert(runtime.activation.requests_required && runtime.activation.phase == LCS_CONFIG_ACTIVATION_PREPARED);
+            assert(runtime.activation.phase == LCS_CONFIG_ACTIVATION_PREPARED);
             assert(runtime.requests.store == &store && runtime.requests.base == runtime.base && !runtime.requests.count);
             assert(!strcmp(runtime.base->resources[0].address, "192.0.2.10/32"));
         }
@@ -555,7 +551,7 @@ static void test_required_requests_crash_recovery(void)
 static void test_required_requests_worker_reopen(void)
 {
     initialize();
-    assert(!lcs_config_activation_open_requests(&activation, &store, &config, &frozen, true, error, sizeof(error)));
+    assert(!lcs_config_activation_open(&activation, &store, &config, &frozen, true, error, sizeof(error)));
     assert(!lcs_config_activation_resume(&activation, &agreement, &application, error, sizeof(error)));
     close_handles();
     lcs_config_bootstrap_t bootstrap = bootstrap_for_test(); lcs_config_runtime_t runtime = {0};
@@ -563,7 +559,7 @@ static void test_required_requests_worker_reopen(void)
     fail_sync = 1; forbid_parent_io = true; /* Reopen must only read verified empty history. */
     assert(!lcs_config_agreement_worker_start_initialization(&worker, &runtime, &bootstrap, &config, false, error, sizeof(error)));
     assert(await_initialization(&worker, &runtime) == 1);
-    assert(runtime.activation.requests_required && runtime.requests.store == &bootstrap.state && !runtime.requests.count);
+    assert(runtime.requests.store == &bootstrap.state && !runtime.requests.count);
     forbid_parent_io = false; fail_sync = 0;
     lcs_config_runtime_close(&runtime); cleanup();
 }
@@ -573,9 +569,9 @@ static void test_prepared_requests_never_reinitialized(void)
     for (unsigned mode = 0; mode < 3; mode++)
     {
         initialize();
-        assert(!lcs_config_activation_open_requests(&activation, &store, &config, &frozen, true, error, sizeof(error)));
+        assert(!lcs_config_activation_open(&activation, &store, &config, &frozen, true, error, sizeof(error)));
         assert(!lcs_config_activation_resume(&activation, &agreement, &application, error, sizeof(error)));
-        assert(activation.requests_required); close_handles();
+        close_handles();
         lcs_config_runtime_t runtime = {0};
         assert(!lcs_config_runtime_open(&runtime, &store, &config, error, sizeof(error)) && runtime.requests.store);
         if (mode == 2)
@@ -728,7 +724,7 @@ static void test_barrier_limits_and_missing_history(void)
     assert(faccessat(store.directory_fd, "activation.json", F_OK, 0) == -1);
     lcs_config_runtime_t runtime;
     assert(lcs_config_runtime_open(&runtime, &store, &config, error, sizeof(error)) == -1);
-    assert(strstr(error, "without its frozen initialization"));
+    assert(strstr(error, "without activation.json"));
     cleanup();
 }
 
@@ -982,7 +978,7 @@ static void test_initialization_round_worker(void)
         &config, &round, instances, 7, 101, error, sizeof(error)));
     assert(round.consumed && bootstrap.initialization_locked);
     assert(await_initialization(&worker, &runtime) == 1);
-    assert(runtime.activation.requests_required && runtime.requests.store && !runtime.requests.count);
+    assert(runtime.requests.store && !runtime.requests.count);
     assert(lcs_config_initialization_authorize(&round, &config, instances, 7, 102, error, sizeof(error)) == -1);
     forbid_parent_io = false;
     lcs_config_runtime_close(&runtime);
@@ -1012,7 +1008,7 @@ static void test_durable_freeze_worker_and_promotion(void)
     assert(!runtime.activation.store); /* No acknowledgement while fsync/child is pending. */
     assert(!kill(worker.pid, SIGCONT)); stop_sync = 0;
     assert(await_initialization(&worker, &runtime) == 1);
-    assert(runtime.activation.phase == LCS_CONFIG_ACTIVATION_FROZEN && runtime.activation.requests_required);
+    assert(runtime.activation.phase == LCS_CONFIG_ACTIVATION_FROZEN);
     assert(!runtime.agreement.store && !runtime.application.store && !runtime.requests.store && !runtime.barrier.store);
     assert(!lcs_config_barrier_local_ready(&runtime.activation, &runtime.agreement, &runtime.application));
     forbid_parent_io = false;
@@ -1116,7 +1112,7 @@ static void test_freeze_conflicts(void)
         assert(fail_sync == 1); fail_sync = 0;
         lcs_config_activation_close(&activation);
         assert(lcs_config_activation_freeze(&activation, &store, &changed, &frozen, error, sizeof(error)) == -1);
-        assert(lcs_config_activation_open_requests(&activation, &store, &changed, &frozen, true, error, sizeof(error)) == -1);
+        assert(lcs_config_activation_open(&activation, &store, &changed, &frozen, true, error, sizeof(error)) == -1);
         assert_no_initialized_history();
         assert(!lcs_config_store_write(&store, names[i], "{}", 2, error, sizeof(error)));
         lcs_config_runtime_t runtime = {0};

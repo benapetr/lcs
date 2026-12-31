@@ -156,7 +156,7 @@ static int write_journals(lcs_config_store_t *store, const lcs_config_t *cfg, co
     lcs_config_activation_t activation = {0}; lcs_config_agreement_t agreement = {0}; lcs_config_application_t application = {0};
     lcs_config_barrier_t barrier = {0}; lcs_config_barrier_round_t round = {0};
     lcs_config_t *frozen = malloc(sizeof(*frozen));
-    int result = frozen ? lcs_config_activation_open_requests(&activation, store, cfg, frozen, true, err, err_len) :
+    int result = frozen ? lcs_config_activation_open(&activation, store, cfg, frozen, true, err, err_len) :
         fail(err, err_len, "out of memory");
     if (!result && strcmp(activation.baseline.digest, baseline_digest)) result = fail(err, err_len, "the definitions received are damaged");
     if (!result) result = lcs_config_activation_resume(&activation, &agreement, &application, err, err_len);

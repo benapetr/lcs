@@ -70,7 +70,12 @@ static void setup(void)
         "[vip public]\naddress = 192.0.2.10/32\ninterface = lo\n", file) >= 0);
     assert(!fclose(file)); assert(!lcs_config_load(path, &base, error, sizeof(error))); assert(!unlink(path));
     assert(!lcs_config_store_open(&store, directory, error, sizeof(error)));
-    assert(!lcs_config_agreement_open(&agreement, &store, &base, true, error, sizeof(error)));
+    /* The records of a host whose cluster was just converted. */
+    lcs_config_activation_t activation = {0}; lcs_config_application_t application = {0};
+    assert(!lcs_config_activation_open(&activation, &store, &base, &base, true, error, sizeof(error)));
+    assert(!lcs_config_activation_resume(&activation, &agreement, &application, error, sizeof(error)));
+    lcs_config_application_close(&application); lcs_config_activation_close(&activation);
+    assert(!unlinkat(store.directory_fd, "requests.json", 0));
     assert(lcs_config_requests_open(&history, &store, &base, false, error, sizeof(error)) < 0);
     assert(faccessat(store.directory_fd, "requests.json", F_OK, 0) < 0 && errno == ENOENT);
     assert(!lcs_config_requests_open(&history, &store, &base, true, error, sizeof(error)));
@@ -155,7 +160,7 @@ static void invalid_records(void)
     {
         json_error_t parser; json_t *root = json_loadb(original, length, 0, &parser); assert(root);
         json_t *records = json_object_get(root, "requests"), *entry = json_array_get(records, 0);
-        if (mode == 0) json_object_set_new(root, "record_version", json_integer(4));
+        if (mode == 0) json_object_set_new(root, "record_version", json_integer(2));
         if (mode == 1) json_object_set_new(root, "unknown", json_true());
         if (mode == 2) json_array_append(records, entry);
         if (mode == 3) json_object_set_new(entry, "request_id", json_string("bad/id"));
@@ -391,23 +396,27 @@ static void runtime_recovery(void)
     assert(!lcs_config_store_write(&store, "requests.json", original, length, error, sizeof(error))); free(original);
     assert(!renameat(store.directory_fd, "requests.json", store.directory_fd, "requests.saved"));
     forbid_sync = true;
-    assert(!lcs_config_runtime_open(&runtime, &store, &base, error, sizeof(error)));
-    assert(runtime.requires_recovery && !runtime.requests.store); lcs_config_runtime_close(&runtime);
+    assert(lcs_config_runtime_open(&runtime, &store, &base, error, sizeof(error)) < 0 && !runtime.base);
     assert(faccessat(store.directory_fd, "requests.json", F_OK, 0) < 0 && errno == ENOENT);
     forbid_sync = false;
     assert(!symlinkat("requests.saved", store.directory_fd, "requests.json"));
     assert(lcs_config_runtime_open(&runtime, &store, &base, error, sizeof(error)) < 0);
     assert(!unlinkat(store.directory_fd, "requests.json", 0));
     assert(!renameat(store.directory_fd, "requests.saved", store.directory_fd, "requests.json"));
-    assert(!renameat(store.directory_fd, "agreement.json", store.directory_fd, "agreement.saved"));
-    assert(!renameat(store.directory_fd, "application.json", store.directory_fd, "application.saved"));
-    forbid_sync = true;
-    assert(lcs_config_runtime_open(&runtime, &store, &base, error, sizeof(error)) < 0 && strstr(error, "orphan"));
-    forbid_sync = false;
-    assert(!renameat(store.directory_fd, "agreement.saved", store.directory_fd, "agreement.json"));
-    assert(!renameat(store.directory_fd, "application.saved", store.directory_fd, "application.json"));
+    /* Nothing else may exist without the record of the conversion. */
+    const char *names[] = {"activation.json", "requests.json", "agreement.json", "application.json"};
+    char saved[64];
+    for (size_t left = 1; left < 4; left++)
+    {
+        for (size_t k = 0; k < 4; k++)
+            if (k != left) { snprintf(saved, sizeof(saved), "saved-%s", names[k]); assert(!renameat(store.directory_fd, names[k], store.directory_fd, saved)); }
+        forbid_sync = true;
+        assert(lcs_config_runtime_open(&runtime, &store, &base, error, sizeof(error)) < 0 && strstr(error, "without activation.json"));
+        forbid_sync = false;
+        for (size_t k = 0; k < 4; k++)
+            if (k != left) { snprintf(saved, sizeof(saved), "saved-%s", names[k]); assert(!renameat(store.directory_fd, saved, store.directory_fd, names[k])); }
+    }
     lcs_config_value_clear(&value); lcs_config_application_close(&application);
-    assert(!unlinkat(store.directory_fd, "application.json", 0));
 }
 static void reopen_agreement(void)
 {
@@ -494,21 +503,7 @@ static void applied_outcomes(void)
     free(current_catalog); free(old_catalog);
     assert(!lcs_config_runtime_open(&recovered, &store, &base, error, sizeof(error)));
     assert(recovered.requests.records[0].applied); lcs_config_runtime_close(&recovered);
-    /* Format-1 history remains readable, but catalog state cannot invent an
-     * admission which that old history did not record. No read-time rewrite. */
-    char *document; size_t length;
-    assert(!lcs_config_requests_export(&history, &document, &length, error, sizeof(error)));
-    json_error_t parse; json_t *root = json_loadb(document, length, 0, &parse); assert(root); free(document);
-    json_object_set_new(root, "record_version", json_integer(1));
-    json_object_del(json_array_get(json_object_get(root, "requests"), 0), "applied");
-    json_object_del(json_array_get(json_object_get(root, "requests"), 0), "client_digest"); rewrite(root);
-    document = json_dumps(root, JSON_SORT_KEYS | JSON_COMPACT); assert(document); json_decref(root);
-    assert(!lcs_config_store_write(&store, "requests.json", document, strlen(document), error, sizeof(error)));
-    free(document); reopen();
-    assert(history.records[0].committed && !history.records[0].applied);
-    assert(!lcs_config_requests_check_application(&history, &application, error, sizeof(error)));
     lcs_config_value_clear(&value); lcs_config_application_close(&application);
-    assert(!unlinkat(store.directory_fd, "application.json", 0));
 }
 static void applied_sync_failure(unsigned boundary)
 {
@@ -524,7 +519,6 @@ static void applied_sync_failure(unsigned boundary)
     assert(history.poisoned && !history.records[0].applied);
     fail_sync = 0; reopen(); assert(history.records[0].applied == (boundary == 2));
     lcs_config_value_clear(&value); lcs_config_application_close(&application);
-    assert(!unlinkat(store.directory_fd, "application.json", 0));
 }
 static void client_descriptors(void)
 {
@@ -594,30 +588,11 @@ static void client_descriptors(void)
     }
     json_decref(root); lcs_config_value_clear(&value); lcs_config_value_clear(&peer);
 }
-static void legacy_client_unknown(void)
-{
-    lcs_config_value_t value = proposal("legacy-client"); assert(!reserve(&value));
-    for (unsigned version = 1; version <= 2; version++)
-    {
-        char *document; size_t length;
-        assert(!lcs_config_requests_export(&history, &document, &length, error, sizeof(error)));
-        json_error_t parse; json_t *root = json_loadb(document, length, 0, &parse); assert(root); free(document);
-        json_object_set_new(root, "record_version", json_integer(version));
-        json_t *entry = json_array_get(json_object_get(root, "requests"), 0);
-        json_object_del(entry, "client_digest"); if (version == 1) json_object_del(entry, "applied");
-        rewrite(root); document = json_dumps(root, JSON_SORT_KEYS | JSON_COMPACT); assert(document); json_decref(root);
-        assert(!lcs_config_store_write(&store, "requests.json", document, strlen(document), error, sizeof(error)));
-        forbid_sync = true; reopen(); assert(!history.records[0].client_digest[0]); forbid_sync = false;
-        char *after; size_t after_length;
-        assert(!lcs_config_store_read(&store, "requests.json", &after, &after_length, LCS_CONFIG_REQUEST_RECORD_MAX, error, sizeof(error)));
-        assert(after_length == strlen(document) && !memcmp(after, document, after_length)); free(after); free(document);
-    }
-    lcs_config_value_clear(&value);
-}
 static void cleanup(void)
 {
     lcs_config_requests_close(&history); lcs_config_agreement_close(&agreement);
-    assert(!unlinkat(store.directory_fd, "requests.json", 0)); assert(!unlinkat(store.directory_fd, "agreement.json", 0));
+    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "requests.json"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) assert(!unlinkat(store.directory_fd, names[i], 0));
     assert(!unlinkat(store.directory_fd, "lock", 0)); lcs_config_store_close(&store); assert(!rmdir(directory));
 }
 int main(void)
@@ -627,7 +602,6 @@ int main(void)
     setup(); runtime_recovery(); cleanup();
     setup(); query_facts(); cleanup();
     setup(); client_descriptors(); cleanup();
-    setup(); legacy_client_unknown(); cleanup();
     setup(); applied_outcomes(); cleanup();
     for (unsigned boundary = 1; boundary <= 2; boundary++) { setup(); applied_sync_failure(boundary); cleanup(); }
     setup(); request_open_refuses_promise(); cleanup();

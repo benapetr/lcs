@@ -230,22 +230,19 @@ transfer failure. This interface carries definitions, not commit/vote authority.
 ## Request-fact journal record format
 
 The explicit `config_requests` core writes a private
-`requests.json` with record formats 1/2/3: `record_version`, local `member`, canonical
+`requests.json` with record format 3: `record_version`, local `member`, canonical
 `membership`, a `requests` array and SHA-256 `checksum`. Entries contain
 `request_id`, integer `base_revision`, canonical `base_digest`/`value_digest`
-and boolean `committed`. Format 2 adds required boolean `applied`, which can only
-be true when committed is true. Format 3 adds required `client_digest`: either an
+and booleans `committed` and `applied`, which can only
+be true when committed is true, and `client_digest`: either an
 empty string (client descriptor unknown) or a lowercase SHA-256 fingerprint.
-Readers accept formats 1/2 without inventing client evidence, and format 1 with
-admission unknown (false), without rewriting on read. Subsequent legitimate writes
-use format 3. A descriptor, including its absence, is immutable once recorded.
+A descriptor, including its absence, is immutable once recorded.
 IDs/base/value identities are immutable; worker imports may only append identities
 or advance committed/applied bits. The record is bounded to
 128 identities and 128 KiB with no automatic eviction. Existing/corrupt history
 is never replaced by initialization. Startup reads an existing record against the
 frozen base and rejects orphaned, unsafe, corrupt, foreign or locally contradictory
-history. Older catalogs with no record remain readable with history unavailable;
-startup does not create empty history or infer missed outcomes. Reservation and
+history. Startup does not create empty history or infer missed outcomes. Reservation and
 decision observation have explicit jobs on the shared storage worker; initialization
 and transaction submission do not yet run automatically in the daemon. An explicit
 open/recovery worker rechecks disk agreement before publishing history; missing
@@ -293,7 +290,7 @@ JSON uses null revision/digest fields for unknown records and always marks the
 scope local. Exit 0 means a valid query response, including unknown; it does not
 mean a client mutation succeeded. Older daemons report unsupported requests.
 Ordinary local status protocol 1004, peer wire versions, resource JSON schema
-and release version are unchanged. Request record formats 1/2/3 are described above. There is no peer request-status endpoint.
+and release version are unchanged. The request record is described above. There is no peer request-status endpoint.
 
 ## Offline document validation
 
@@ -304,14 +301,10 @@ Jansson runtime directly, without adding a new package dependency family.
 
 ## Application catalog record format
 
-`application.json` now writes record format 2 with two complete predecessor
+`application.json` uses record format 2 with two complete predecessor
 values in `history`, in addition to `applied` and `pending`. FINISH rotates these
-values atomically. Recovery accepts record formats 1 and 2; format 1 has unknown
-predecessor history and cannot be used to infer completed cleanup scopes. When
-reading a nonzero format-1 applied value, export/BEGIN keep format 1 until a real
-FINISH establishes a predecessor and writes format 2. No synthetic history is
-created. Old binaries that cannot read format 2 must not replace it with legacy
-INI state. This is a private disk/worker-handoff format; resource JSON schema,
+values atomically. Recovery refuses an applied revision above zero without a
+predecessor. This is a private disk/worker-handoff format; resource JSON schema,
 peer wire versions, released HELLO and local CLI protocol do not change.
 
 
@@ -372,9 +365,9 @@ never downgraded because a later operation fails.
 
 ## Initialization intent record format 2
 
-`activation.json` format 2 retains the exact format-1 keys and checksum algorithm:
+`activation.json` format 2 has the keys
 `record_version`, `phase`, `member`, `membership`, `baseline_digest`, `baseline`
-and `checksum`. The version itself requires request history. Its durable order is
+and `checksum`. It requires request history. Its durable order is
 INITIALIZING intent, agreement, application, empty `requests.json`, then PREPARED
 intent, with file and directory sync for each replacement (ten sync boundaries).
 A required history file may be created on resume only while INITIALIZING, with
@@ -383,18 +376,16 @@ PREPARED requires an existing valid request journal, even at revision zero.
 
 The shared initialization worker creates format 2 and verifies empty history
 before publishing its preallocated handles through the same-host acknowledgement.
-It refuses legacy format-1 intents, missing/corrupt PREPARED history and nonempty
-reservations rather than synthesizing an empty journal. Normal runtime recovery
-still accepts format 1 without read-time rewrite or invented history; its legacy
-low-level creation primitive remains available for compatibility fixtures. Format
-2 recovery includes newly completed INITIALIZING history in its returned runtime,
-not just files which existed before recovery began. Older readers reject format 2.
+It refuses missing/corrupt PREPARED history and nonempty
+reservations rather than synthesizing an empty journal. Recovery includes newly
+completed INITIALIZING history in its returned runtime,
+not just files which existed before recovery began.
 This is a private intent-record change, not a peer/CLI wire, resource-schema or
 release-version change. Automatic all-member activation remains unfinished.
 
 ## Reload freeze intent record format 3
 
-`activation.json` format 3 uses the same exact keys and checksum as formats 1/2,
+`activation.json` format 3 uses the same exact keys and checksum as format 2,
 but permits only phase `frozen`. It records local durable reload exclusion and
 the complete legacy baseline before all-member initialization authorization.
 Agreement, application, requests and barrier files must all be absent. It does

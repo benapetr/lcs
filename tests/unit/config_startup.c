@@ -130,10 +130,7 @@ static void setup(bool pending, bool quorum_only)
     { strcpy(cfg->resources[i].pre_stop, hook); strcpy(cfg->resources[i].post_stop, hook); }
     assert(!lcs_config_finalize(cfg, error, sizeof(error)));
     assert(!lcs_config_store_open(&store, directory, error, sizeof(error)));
-    if (setup_activation)
-        assert(!lcs_config_activation_open_requests(&runtime.activation, &store, cfg, frozen, true, error, sizeof(error)));
-    else
-        assert(!lcs_config_activation_open(&runtime.activation, &store, cfg, frozen, true, error, sizeof(error)));
+    assert(!lcs_config_activation_open(&runtime.activation, &store, cfg, frozen, true, error, sizeof(error)));
     runtime.base = frozen;
     assert(!lcs_config_activation_resume(&runtime.activation, &runtime.agreement, &runtime.application, error, sizeof(error)));
     lcs_config_barrier_round_t round;
@@ -418,7 +415,7 @@ static void test_workers_die_with_parent(void)
 }
 
 
-static void test_completed_history_cleanup_and_legacy(void)
+static void test_completed_history_cleanup(void)
 {
     setup(false, false); lcs_config_startup_t startup = {0};
     assert(!lcs_config_startup_begin(&startup, &runtime, 900, error, sizeof(error)));
@@ -447,22 +444,6 @@ static void test_completed_history_cleanup_and_legacy(void)
     assert(!startup.config->resource_count && startup.phase != LCS_CONFIG_STARTUP_DONE);
     finish(&startup, LCS_CONFIG_STARTUP_DONE);
     assert(startup.other_completed[0] == 3 && startup.other_completed[1] == 3);
-    cleanup(&startup);
-
-    /* The record format without history remains readable. */
-    setup(true, false); memset(&startup, 0, sizeof(startup));
-    lcs_config_application_t legacy = runtime.application;
-    memset(legacy.history, 0, sizeof(legacy.history));
-    char *record; size_t length;
-    assert(!lcs_config_application_export(&legacy, &record, &length, error, sizeof(error)));
-    lcs_config_t *cfg = malloc(sizeof(*cfg)); assert(cfg); *cfg = *runtime.base;
-    forbid_io = false;
-    assert(!lcs_config_store_write(&store, "application.json", record, length, error, sizeof(error)));
-    lcs_config_runtime_close(&runtime);
-    assert(!lcs_config_runtime_open(&runtime, &store, cfg, error, sizeof(error)));
-    forbid_io = true; free(cfg); free(record);
-    assert(!runtime.application.history[0].document && runtime.application.applied.revision == 2);
-    assert(!lcs_config_startup_begin(&startup, &runtime, 900, error, sizeof(error))); finish(&startup, LCS_CONFIG_STARTUP_DONE);
     cleanup(&startup);
 }
 
@@ -616,7 +597,7 @@ static void test_recovery_manager_skew_and_repairs(void)
         stop_manager(&managers[i]);
     }
     lcs_config_runtime_close(&peer); forbid_io = false;
-    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "barrier.json", "lock"};
+    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "requests.json", "barrier.json", "lock"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) assert(!unlinkat(peer_store.directory_fd, names[i], 0));
     lcs_config_store_close(&peer_store); assert(!rmdir(path));
     lcs_config_startup_t empty = {0}; cleanup(&empty);
@@ -937,7 +918,7 @@ static void test_concrete_recovery_tables(void)
     live_cancel_bump = false;
     close_admitted_manager(&managers[0]); stop_manager(&managers[1]);
     lcs_config_runtime_close(&peer); forbid_io = false;
-    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "barrier.json", "lock"};
+    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "requests.json", "barrier.json", "lock"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) assert(!unlinkat(peer_store.directory_fd, names[i], 0));
     lcs_config_store_close(&peer_store); assert(!rmdir(path));
     runtime = g_state.config_runtime; memset(&g_state, 0, sizeof(g_state));
@@ -1174,7 +1155,7 @@ int main(void)
     parent = getpid();
     test_applied_and_history_cleanup(); test_failures_and_retry(); test_timeout_cancellation_and_binding();
     test_pending_cleanup(); test_quorum_only_and_completed_history(); test_workers_die_with_parent();
-    test_completed_history_cleanup_and_legacy();
+    test_completed_history_cleanup();
     test_recovery_manager_skew_and_repairs(); test_quorum_recovery_manager_and_cancellation();
     test_recovery_manager_storage_failure_and_worker_stop(); test_recovery_manager_absent_peer();
     test_concrete_recovery_tables(); test_concrete_quorum_recovery_tables();

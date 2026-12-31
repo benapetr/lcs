@@ -237,7 +237,7 @@ static void cleanup(void)
     assert(lcs_config_coordinator_can_close(&coordinator));
     assert(!lcs_config_reconcile_close(&reconcile));
     lcs_config_runtime_close(&runtime);
-    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "barrier.json", "lock", ".application.json.tmp"};
+    const char *names[] = {"cluster.json", "activation.json", "agreement.json", "application.json", "requests.json", "barrier.json", "lock", ".application.json.tmp"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
         assert(!unlinkat(store.directory_fd, names[i], 0) || errno == ENOENT);
     lcs_config_store_close(&store); assert(!rmdir(directory));
@@ -874,7 +874,6 @@ static void test_frozen_ini_drain(void)
         g_state.config_runtime.requires_recovery = true;
         g_state.config_runtime.activation = runtime.activation;
         g_state.config_runtime.activation.phase = LCS_CONFIG_ACTIVATION_FROZEN;
-        g_state.config_runtime.activation.requests_required = true;
         g_state.config_bootstrap.initialization_locked = true;
         g_state.voting_ready = true; g_state.votes_seen = 3;
         freeze_mode = true; freeze_cancellations = released_count = 0; generation_reload = false;

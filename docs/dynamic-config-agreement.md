@@ -141,9 +141,8 @@ the daemon activation/recovery manager must decide when that is permitted.
 `config_activation.c` provides a resumable local initialization primitive. Before
 creating either durable journal or application catalog, it syncs `activation.json`
 with the node/membership identity, complete canonical revision-zero baseline and
-its digest, phase, and checksum. Record formats 1/2 use `initializing` and `prepared`
-phases. Format 1 is retained for compatibility; the coordinated initialization
-worker now uses format 2, requiring request history before preparation. These
+its digest, phase, and checksum. Record format 2 uses the `initializing` and
+`prepared` phases and requires request history before preparation. These
 describe local storage preparation, not a chosen activation decision.
 Format 3 adds a prior `frozen` state: it preserves the exact effective definitions
 and excludes legacy reloads, without authorizing agreement/application/request
@@ -155,9 +154,8 @@ after all-member capability and matching-definition checks.
 Recovery uses the frozen baseline even if INI resource definitions changed after
 the intent was written. While `initializing`, it may create missing journal and
 catalog records in that order, provided no promise, accepted value, committed
-successor or pending application exists. Format 2 additionally creates/validates
-empty request history before syncing `prepared`; format 1 retains its original
-ordering. A catalog without a journal is rejected, preserving the requirement
+successor or pending application exists. It also creates/validates
+empty request history before syncing `prepared`. A catalog without a journal is rejected, preserving the requirement
 to recover promises. Once `prepared`, missing required records are never
 regenerated, even at
 revision zero with no promise. A reservation may already exist before PREPARE.
@@ -175,10 +173,10 @@ worker; it must not be called directly from the live event loop.
 `lcs_config_agreement_worker_start_initialization()` uses the same worker as
 agreement and application jobs. Before forking it copies and validates an immutable
 revision-zero candidate entirely in memory. The child creates or resumes storage
-and verifies that the format-2 intent, journal and applied catalog all describe
+and verifies that the intent, journal and applied catalog all describe
 that exact pristine value, with no promise, accepted successor or pending
 application, and that the required request journal is healthy and empty. The
-worker cannot silently upgrade a format-1 intent or replace pre-PREPARE
+worker cannot replace pre-PREPARE
 reservations with an empty in-memory journal. Only an exact, complete local
 acknowledgement and successful child exit publish the preallocated handles,
 including the required request history. The parent never reopens files or syncs
@@ -970,9 +968,8 @@ majority decision. FINISH, timers, higher revisions and already-current shortcut
 cannot authorize a receipt. Missing history remains missing. Interrupted writes
 retain ordinary poisoning/reaping rules and never rewrite a known decision.
 
-Request record format 2 adds a monotonic `applied` boolean (which requires
-`committed`). Format 1 remains readable with unknown admission, without read-time
-rewriting or inference from the catalog. Imports cannot regress either bit.
+Request records have a monotonic `applied` boolean (which requires
+`committed`). Imports cannot regress either bit.
 Recovery rejects receipts ahead of or conflicting with the durable applied
 catalog. Historical local admission is distinct from current resource health,
 all-peer acknowledgement and the unfinished full client wait/response lifecycle.
