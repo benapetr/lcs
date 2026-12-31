@@ -114,8 +114,7 @@ int lcs_config_coordinator_start_checkpoint(lcs_config_coordinator_t *coordinato
 int lcs_config_coordinator_start_application(lcs_config_coordinator_t *coordinator,
                                              const void *owner, const lcs_config_agreement_job_t *job,
                                              char *err, size_t err_len);
-/* Request metadata through the SAME writer. OPEN recovers existing history only;
- * initialization authorization is deliberately not inferred here. RESERVE for a
+/* Request metadata through the SAME writer. RESERVE for a
  * new ID requires voting eligibility and a valid dynamic successor. Known IDs
  * can return EXISTS/CONFLICT while application lags; that never resubmits them.
  * OBSERVE records the current learned decision even during application recovery.

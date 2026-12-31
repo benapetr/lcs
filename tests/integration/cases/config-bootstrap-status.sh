@@ -11,7 +11,7 @@ config_status_matches()
 import json, sys
 value = json.load(sys.stdin)
 assert value["authority"] == "ini"
-assert value["dynamic_commands"] is False and value["activation_ready"] is False
+assert value["dynamic_commands"] is False
 assert value["configured_members"] == 3 and value["matching_members"] == int(sys.argv[1])
 assert sum(n["connected"] for n in value["nodes"]) == int(sys.argv[2])
 assert len(value["baseline_digest"]) == 64 and len(value["membership"]) == 64

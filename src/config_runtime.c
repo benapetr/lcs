@@ -7,9 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-static bool preparation_pristine(const lcs_config_runtime_t *runtime)
+bool lcs_config_runtime_initialization_prepared(const lcs_config_runtime_t *runtime)
 {
-    return runtime && runtime->requires_recovery && runtime->base &&
+    return runtime && !runtime->barrier.store && runtime->requires_recovery && runtime->base &&
         runtime->activation.base == runtime->base && runtime->activation.requests_required &&
         lcs_config_barrier_local_ready(&runtime->activation, &runtime->agreement, &runtime->application) &&
         !runtime->barrier.poisoned && !runtime->agreement.committed_ballot &&
@@ -18,17 +18,6 @@ static bool preparation_pristine(const lcs_config_runtime_t *runtime)
         !runtime->requests.poisoned && !runtime->requests.count &&
         !strcmp(runtime->requests.member, runtime->activation.member) &&
         !strcmp(runtime->requests.membership, runtime->activation.membership);
-}
-
-bool lcs_config_runtime_initialization_prepared(const lcs_config_runtime_t *runtime)
-{
-    return preparation_pristine(runtime) && !runtime->barrier.store;
-}
-
-bool lcs_config_runtime_readiness_prepared(const lcs_config_runtime_t *runtime)
-{
-    return preparation_pristine(runtime) &&
-        lcs_config_barrier_valid(&runtime->barrier, &runtime->activation, &runtime->agreement, &runtime->application);
 }
 
 /* runtime_open has already validated the journals and dynamic accepted value.

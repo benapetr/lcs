@@ -345,22 +345,11 @@ static void await_request_ready(void)
 static void test_request_metadata_gates_and_completions(void)
 {
     initialize();
-    lcs_config_agreement_job_t job = {.action = LCS_CONFIG_REQUEST_OPEN};
+    lcs_config_agreement_job_t job = {.action = LCS_CONFIG_REQUEST_OBSERVE};
     assert(lcs_config_coordinator_start_requests(&coordinator, &job, error, sizeof(error)) < 0);
     ready_with_requests();
-    lcs_config_requests_close(&runtime.requests);
-    job.initialize_requests = true;
-    assert(lcs_config_coordinator_start_requests(&coordinator, &job, error, sizeof(error)) < 0);
-    job.initialize_requests = false;
     forbid_io = true;
-    assert(!lcs_config_coordinator_start_requests(&coordinator, &job, error, sizeof(error)));
-    assert(coordinator.phase == LCS_CONFIG_COORD_REQUESTING && !runtime.requests.store);
-    assert(!lcs_config_coordinator_can_vote(&coordinator));
-    await_request_ready();
-    assert(runtime.requests.store && coordinator.completed_requests == 1 && !coordinator.last_request_result);
-    assert(!coordinator.completed_votes && !coordinator.completed_applications);
     coordinator.completed_requests = UINT64_MAX;
-    job.action = LCS_CONFIG_REQUEST_OBSERVE;
     assert(lcs_config_coordinator_start_requests(&coordinator, &job, error, sizeof(error)) < 0);
     coordinator.completed_requests = 1;
     lcs_config_value_t value = request_value("request-one");
@@ -434,7 +423,7 @@ static void test_request_capacity_and_invalid_successor(void)
     {
         char id[32]; snprintf(id, sizeof(id), "full-%u", i); value = request_value(id);
         assert(!lcs_config_requests_reserve(&runtime.requests, &runtime.agreement, 0,
-            runtime.agreement.committed.digest, &value, error, sizeof(error)));
+            runtime.agreement.committed.digest, &value, "", error, sizeof(error)));
         lcs_config_value_clear(&value);
     }
     value = request_value("overflow"); forbid_io = true;
@@ -443,26 +432,6 @@ static void test_request_capacity_and_invalid_successor(void)
     assert(coordinator.completed_requests == 1 && coordinator.last_request_result == LCS_CONFIG_REQUEST_RECORDED);
     assert(runtime.requests.count == LCS_CONFIG_REQUEST_HISTORY_MAX && !runtime.requests.poisoned && !coordinator.failed);
     lcs_config_value_clear(&value); cleanup();
-}
-static void test_request_open_never_initializes(void)
-{
-    initialize();
-    confirm(1); confirm(2);
-    assert(!lcs_config_coordinator_process(&coordinator, 1003));
-    assert(await_completion() == 1);
-    lcs_config_requests_close(&runtime.requests);
-    assert(!unlinkat(store.directory_fd, "requests.json", 0));
-    lcs_config_agreement_job_t job = {.action = LCS_CONFIG_REQUEST_OPEN, .initialize_requests = true};
-    forbid_io = true;
-    assert(lcs_config_coordinator_start_requests(&coordinator, &job, error, sizeof(error)) < 0);
-    assert(!coordinator.storage.pid && !runtime.requests.poisoned);
-    job.initialize_requests = false;
-    assert(!lcs_config_coordinator_start_requests(&coordinator, &job, error, sizeof(error)));
-    assert(await_completion() < 0 && coordinator.failed && lcs_config_coordinator_can_close(&coordinator));
-    assert(runtime.requests.poisoned && runtime.agreement.poisoned && !coordinator.completed_requests);
-    forbid_io = false;
-    assert(faccessat(store.directory_fd, "requests.json", F_OK, 0) < 0 && errno == ENOENT);
-    cleanup();
 }
 static void test_request_failure_and_shutdown(void)
 {
@@ -505,7 +474,6 @@ int main(void)
     test_vote_cancellation_and_recovered_barrier();
     test_request_metadata_gates_and_completions();
     test_request_capacity_and_invalid_successor();
-    test_request_open_never_initializes();
     test_request_failure_and_shutdown();
     puts("readiness-to-durable-barrier coordinator and gated vote unit tests passed");
     return 0;

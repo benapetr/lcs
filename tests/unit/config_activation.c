@@ -587,7 +587,7 @@ static void test_prepared_requests_never_reinitialized(void)
             lcs_config_value_t value = {0};
             assert(!lcs_config_value_init(&value, runtime.base, "reserved-before-prepare", document, length, error, sizeof(error)));
             assert(!lcs_config_requests_reserve(&runtime.requests, &runtime.agreement, 0, runtime.agreement.committed.digest,
-                &value, error, sizeof(error)));
+                &value, "", error, sizeof(error)));
             free(document); lcs_config_value_clear(&value);
         }
         lcs_config_runtime_close(&runtime);

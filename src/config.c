@@ -735,18 +735,6 @@ int lcs_config_node_index(const lcs_config_t *cfg, const char *name)
     return -1;
 }
 
-bool lcs_config_source_is_peer(const lcs_config_t *cfg, const struct sockaddr *source)
-{
-    for (size_t i = 0; i < cfg->node_count; i++)
-    {
-        const lcs_node_config_t *node = &cfg->nodes[i];
-        if (*node->name && strcmp(node->name, cfg->self_name) != 0 &&
-            lcs_source_same_ip(source, (const struct sockaddr *)&node->numeric_address))
-            return true;
-    }
-    return false;
-}
-
 int lcs_config_group_index(const lcs_config_t *cfg, const char *name)
 {
     for (size_t i = 0; i < cfg->group_count; i++)
@@ -942,9 +930,6 @@ static int validate_groups_and_assign_resources(lcs_config_t *cfg, char *err, si
         return -1;
     return 0;
 }
-
-int lcs_config_validate(lcs_config_t *cfg, char *err, size_t err_len)
-{ return lcs_config_validate_diagnostic(cfg, err, err_len, NULL); }
 
 int lcs_config_validate_diagnostic(lcs_config_t *cfg, char *err, size_t err_len, lcs_diagnostic_t *diagnostic)
 {

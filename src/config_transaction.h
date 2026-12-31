@@ -141,17 +141,12 @@ int lcs_config_transactions_receive(lcs_config_transactions_t *transactions, siz
  * with a new transport ID. Missing history is not initialized here. Completion means
  * the chosen value was learned locally; it can be a recovered earlier request.
  * UNKNOWN requires a new ballot/recovery, never assumes the request was aborted.
- * No application, CLI mutation or reconnect catch-up here. */
-int lcs_config_transactions_propose(lcs_config_transactions_t *transactions,
-                                     const uint64_t instances[LCS_MAX_NODES],
-                                     uint64_t id, const lcs_config_value_t *requested, uint64_t now_ms);
-/* Origin submission variant: reserve a canonical client descriptor digest in
- * the SAME durable write as original intent, before PREPARE. Empty retains the
- * internal/peer behavior. This evidence stays local; it is not sent to peers.
+ * No application, CLI mutation or reconnect catch-up here.
+ * The digest of the client's request is reserved in the SAME durable write, before
+ * PREPARE, and not sent to peers; it is empty for changes of the daemon itself.
  * An undecided attempt is repeated with a higher ballot, also asking hosts which
- * connected meanwhile, for LCS_CONFIG_PROPOSAL_RETRY_MS: within a client's wait.
- * Known IDs still require status lookup, never another proposal. */
-int lcs_config_transactions_propose_client(lcs_config_transactions_t *transactions,
+ * connected meanwhile, for LCS_CONFIG_PROPOSAL_RETRY_MS: within a client's wait. */
+int lcs_config_transactions_propose(lcs_config_transactions_t *transactions,
                                             const uint64_t instances[LCS_MAX_NODES],
                                             uint64_t id, const lcs_config_value_t *requested,
                                             const char *client_digest, uint64_t now_ms);

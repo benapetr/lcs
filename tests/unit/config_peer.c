@@ -1166,6 +1166,13 @@ static void test_activating_status_codec(void)
     assert(lcs_config_status_view_encode(&view, payload, sizeof(payload), &length) < 0);
 }
 
+/* Prepared, with the barrier of all members, and nothing agreed or asked for yet. */
+static bool readiness_prepared(const lcs_config_runtime_t *runtime)
+{
+    return lcs_config_runtime_activation_pending(runtime) && !runtime->agreement.promised &&
+        !runtime->agreement.accepted.document && !runtime->requests.count;
+}
+
 static void test_automatic_readiness_and_restart(void)
 {
     initialize(); g_state.self_index = 0; g_state.instance_id = 100;
@@ -1215,7 +1222,7 @@ static void test_automatic_readiness_and_restart(void)
     { result = waitpid(child, &status, WNOHANG | WUNTRACED); if (!result) usleep(1000); }
     assert(result == child && WIFSTOPPED(status)); assert(!kill(child, SIGCONT)); stop_freeze_sync = false;
     for (unsigned i = 0; i < 5000 && g_state.config_coordinator.storage.pid; i++) { config_peer_process(-1); usleep(1000); }
-    assert(lcs_config_runtime_readiness_prepared(runtime) && !lcs_config_runtime_initialization_prepared(runtime));
+    assert(readiness_prepared(runtime) && !lcs_config_runtime_initialization_prepared(runtime));
     assert(config_peer_configuration_vote_ready() && g_state.config_coordinator.phase == LCS_CONFIG_COORD_READY);
     assert(g_state.config_application_remapping && g_state.config_application_fenced && !g_state.resource_generation_enabled && !g_state.voting_ready);
     lcs_config_status_view_t view; assert(!config_peer_view(&view) && view.phase == LCS_CONFIG_DIAG_FROZEN && !view.admitted && strstr(view.error, "readiness persisted"));
@@ -1228,7 +1235,7 @@ static void test_automatic_readiness_and_restart(void)
     for (size_t i = 0; i < 3; i++) g_state.peers[i].fd = -1;
     strcpy(g_state.cfg.resources[0].address, "192.0.2.99/32");
     assert(!lcs_config_runtime_open(runtime, &g_state.config_bootstrap.state, &g_state.cfg, error, sizeof(error)));
-    assert(lcs_config_runtime_readiness_prepared(runtime)); assert(!config_peer_resume_frozen(error, sizeof(error)));
+    assert(readiness_prepared(runtime)); assert(!config_peer_resume_frozen(error, sizeof(error)));
     config_peer_process(-1);
     assert(config_peer_configuration_vote_ready() && !g_state.config_readiness.active && !g_state.config_coordinator.storage.pid);
     assert(!strcmp(g_state.cfg.resources[0].address, "192.0.2.10/32") && resource_config_is_fenced(0));
@@ -1247,12 +1254,12 @@ static void test_automatic_readiness_and_restart(void)
     for (unsigned stage = 0; stage < 3; stage++)
     {
         if (!stage) assert(!lcs_config_requests_reserve(&runtime->requests, &runtime->agreement, 0,
-            runtime->agreement.committed.digest, &accepted, error, sizeof(error)));
+            runtime->agreement.committed.digest, &accepted, "", error, sizeof(error)));
         if (stage == 1) assert(!lcs_config_agreement_prepare(&runtime->agreement, 1,
             runtime->agreement.committed.digest, 64, error, sizeof(error)));
         if (stage == 2) assert(!lcs_config_agreement_accept(&runtime->agreement,
             runtime->agreement.committed.digest, 64, &accepted, error, sizeof(error)));
-        assert(!lcs_config_runtime_readiness_prepared(runtime) && lcs_config_runtime_activation_pending(runtime));
+        assert(!readiness_prepared(runtime) && lcs_config_runtime_activation_pending(runtime));
         runtime->requests.poisoned = true; assert(!lcs_config_runtime_activation_pending(runtime)); runtime->requests.poisoned = false;
         runtime->requests.records[0].applied = true; assert(!lcs_config_runtime_activation_pending(runtime)); runtime->requests.records[0].applied = false;
         runtime->barrier.ready = 1; assert(!lcs_config_runtime_activation_pending(runtime)); runtime->barrier.ready = 7;
@@ -1267,7 +1274,7 @@ static void test_automatic_readiness_and_restart(void)
         g_state.config_status.serial = 0; g_state.config_status_generation = 0; g_state.instance_id++;
         for (size_t i = 0; i < 3; i++) g_state.peers[i].fd = -1;
         assert(!lcs_config_runtime_open(runtime, &g_state.config_bootstrap.state, &g_state.cfg, error, sizeof(error)));
-        assert(lcs_config_runtime_activation_pending(runtime) && !lcs_config_runtime_readiness_prepared(runtime));
+        assert(lcs_config_runtime_activation_pending(runtime) && !readiness_prepared(runtime));
         assert(!config_peer_resume_frozen(error, sizeof(error))); config_peer_process(-1);
         assert(config_peer_configuration_vote_ready() && !g_state.config_readiness.active && !g_state.config_coordinator.storage.pid);
         assert(runtime->requests.count == 1 && runtime->agreement.promised == (stage ? 64 : 0));

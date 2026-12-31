@@ -15,7 +15,7 @@ check_members()
 import json,sys
 s=json.load(sys.stdin)
 assert s["matching_members"] == int(sys.argv[1])
-assert s["dynamic_commands"] is False and s["activation_ready"] is False
+assert s["dynamic_commands"] is False
 assert s["authority"] == "ini" and s["configured_members"] == 3 and s["cluster_uuid"] is None
 ' "$expected" 2>/dev/null || return 1
     "$LCS" -s "$(node_socket node1)" --json status | python3 -c '

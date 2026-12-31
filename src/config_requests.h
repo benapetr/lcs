@@ -6,7 +6,7 @@
 #define LCS_CONFIG_REQUEST_HISTORY_MAX 128u
 #define LCS_CONFIG_REQUEST_RECORD_MAX (128u * 1024u)
 enum { LCS_CONFIG_REQUEST_RECORDED = 0, LCS_CONFIG_REQUEST_EXISTS = 1,
-       LCS_CONFIG_REQUEST_CONFLICT = 2, LCS_CONFIG_REQUEST_CAPACITY = 3 };
+       LCS_CONFIG_REQUEST_CONFLICT = 2 };
 typedef struct
 {
     char id[LCS_CONFIG_REQUEST_MAX + 1];
@@ -61,21 +61,17 @@ void lcs_config_requests_close(lcs_config_requests_t *history);
 /* Healthy handle only. Borrowed until the next mutation/close. Absence is
  * unknown, never rejection/abort or permission to reuse a forgotten identifier. */
 const lcs_config_request_record_t *lcs_config_requests_find(const lcs_config_requests_t *history, const char *id);
-/* Reserve an immutable request ID/expected-base/complete-value fingerprint before future
+/* Reserve an immutable request ID/expected-base/complete-value fingerprint before
  * proposal submission. Exact retries return EXISTS even after learning advances;
- * they do not authorize another proposal or validate successor eligibility.
- * No eviction: capacity blocks new IDs. */
+ * they do not authorize another proposal or validate successor eligibility. A full
+ * history forgets its oldest finished request.
+ * The originating host also stores the client descriptor digest, atomically with
+ * NEW intent; it is empty otherwise. Digests are immutable, including their absence
+ * on existing records: never attach invented client evidence later. */
 int lcs_config_requests_reserve(lcs_config_requests_t *history, const lcs_config_agreement_t *agreement,
                                   uint64_t expected_revision, const char *expected_digest,
-                                  const lcs_config_value_t *requested, char *err, size_t err_len);
-/* Origin-only variant: persist the canonical client descriptor digest atomically
- * with NEW intent. Nonempty digests are immutable, including their absence on
- * existing peer/legacy records: never attach invented client evidence later.
- * Exact matching retries return EXISTS, not permission to propose again. */
-int lcs_config_requests_reserve_client(lcs_config_requests_t *history, const lcs_config_agreement_t *agreement,
-                                         uint64_t expected_revision, const char *expected_digest,
-                                         const lcs_config_value_t *requested, const char *client_digest,
-                                         char *err, size_t err_len);
+                                  const lcs_config_value_t *requested, const char *client_digest,
+                                  char *err, size_t err_len);
 /* Record a value which this host is about to accept. IDs are checked where a
  * change is submitted; here a different record with the same ID is replaced,
  * because local history must not refuse what the cluster agrees on. */

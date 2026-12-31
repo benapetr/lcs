@@ -65,7 +65,7 @@ int main(int argc, char **argv)
             lcs_config_value_t pending = {0};
             CHECK(lcs_config_value_init(&pending, &cfg[1], "pending-request", document, length, error, sizeof(error)));
             CHECK(lcs_config_requests_reserve(&requests, &agreement, previous, agreement.committed.digest,
-                &pending, error, sizeof(error)));
+                &pending, "", error, sizeof(error)));
             lcs_config_value_clear(&pending); free(document);
         }
         lcs_config_requests_close(&requests);
@@ -95,7 +95,7 @@ int main(int argc, char **argv)
         char *document; size_t length; lcs_config_value_t value = {0};
         CHECK(lcs_resource_config_encode(&cfg[2], 1, &document, &length, error, sizeof(error)));
         CHECK(lcs_config_value_init(&value, &cfg[1], "interrupted-activation", document, length, error, sizeof(error)));
-        CHECK(lcs_config_requests_reserve(&requests, &agreement, 0, agreement.committed.digest, &value, error, sizeof(error)));
+        CHECK(lcs_config_requests_reserve(&requests, &agreement, 0, agreement.committed.digest, &value, "", error, sizeof(error)));
         if (activation_promised || activation_accepted)
             CHECK(lcs_config_agreement_prepare(&agreement, 1, agreement.committed.digest, 64, error, sizeof(error)));
         if (activation_accepted)

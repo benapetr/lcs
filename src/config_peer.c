@@ -55,7 +55,7 @@ int config_peer_propose_client(uint64_t id, const lcs_config_value_t *requested,
             peer->protocol_version >= LCS_PROTO_FEATURE_CONFIG_TRANSACTIONS)
             instances[i] = peer->instance_id;
     }
-    return lcs_config_transactions_propose_client(&g_state.config_transactions, instances, id, requested, client_digest, lcs_now_ms());
+    return lcs_config_transactions_propose(&g_state.config_transactions, instances, id, requested, client_digest, lcs_now_ms());
 }
 
 int config_peer_force(const lcs_config_t *next, const lcs_config_value_t *value)

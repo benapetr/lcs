@@ -558,7 +558,7 @@ static void test_busy_and_reconnected_voter(void)
         forbid_io = true;
         int busy;
         if (mode != 1) nodes[1].coordinator.application_owner = &busy;
-        assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 5, &value, now));
+        assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 5, &value, "", now));
         for (unsigned i = 0; i < 200; i++) network_tick(now += 5);
         if (mode != 1) assert(nodes[0].transactions.proposer.phase == LCS_CONFIG_PROPOSER_PROMISES);
         if (mode == 1)
@@ -601,11 +601,11 @@ static void test_network_proposer(void)
     forbid_io = true;
     duplicate_controls = true;
     uint64_t unavailable[LCS_MAX_NODES] = {100};
-    assert(lcs_config_transactions_propose(&nodes[0].transactions, unavailable, 99, &value, 1000) < 0);
-    assert(lcs_config_transactions_propose(&nodes[2].transactions, instances, 99, &value, 1000) < 0);
-    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 100, &value, 1000));
+    assert(lcs_config_transactions_propose(&nodes[0].transactions, unavailable, 99, &value, "", 1000) < 0);
+    assert(lcs_config_transactions_propose(&nodes[2].transactions, instances, 99, &value, "", 1000) < 0);
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 100, &value, "", 1000));
     assert(!frames); /* No wire request before local durable prepare. */
-    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 101, &value, 1000) < 0);
+    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 101, &value, "", 1000) < 0);
     network_finish(1000);
     assert(!network_errors);
     assert(lcs_config_proposal_chosen(&nodes[0].transactions.proposer.proposal, &nodes[0].runtime.agreement));
@@ -615,7 +615,7 @@ static void test_network_proposer(void)
             assert(lcs_config_value_equal(&nodes[i].runtime.agreement.committed, &value));
         assert(nodes[i].runtime.application.applied.revision == 0);
     }
-    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 100, &value, 1000) < 0);
+    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 100, &value, "", 1000) < 0);
     lcs_config_value_clear(&value);
     cleanup();
     duplicate_controls = false;
@@ -634,7 +634,7 @@ static void test_network_proposer(void)
     /* Force recovery from node1's complete snapshot, with no local accepted value. */
     instances[2] = 0;
     forbid_io = true;
-    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 200, &newer, 1000));
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 200, &newer, "", 1000));
     network_finish(1000);
     assert(!network_errors);
     assert(!strcmp(lcs_config_transactions_selected(&nodes[0].transactions)->request_id, "earlier-request"));
@@ -652,7 +652,7 @@ static void test_network_proposer(void)
     forbid_io = true;
     wrong_reply_id = true;
     instances[2] = 102;
-    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 300, &value, 1000));
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 300, &value, "", 1000));
     for (unsigned i = 0; i < 5000; i++)
     {
         network_tick(1000);
@@ -680,12 +680,12 @@ static void test_network_proposer(void)
         nodes[0].transactions.proposer.proposal.promises == 1 && nodes[0].runtime.agreement.promised == first_ballot);
     network_tick(11000);
     assert(nodes[0].transactions.proposer.phase == LCS_CONFIG_PROPOSER_UNKNOWN);
-    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 300, &value, 12000) < 0);
+    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 300, &value, "", 12000) < 0);
     wrong_reply_id = false;
     network_blocked = false;
-    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 301, &value, 12000) < 0);
+    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 301, &value, "", 12000) < 0);
     lcs_config_value_clear(&value); value = candidate("timeout-new-request");
-    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 301, &value, 12000));
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 301, &value, "", 12000));
     assert(nodes[0].transactions.proposer.proposal.ballot > rejection.promised);
     network_finish(12000);
     assert(!network_errors);
@@ -696,7 +696,7 @@ static void test_network_proposer(void)
     setup();
     value = candidate("known-decision");
     forbid_io = true;
-    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 400, &value, 1000));
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 400, &value, "", 1000));
     for (unsigned i = 0; i < 5000 &&
          nodes[0].transactions.proposer.phase != LCS_CONFIG_PROPOSER_DISTRIBUTING; i++)
         network_tick(1000);
@@ -714,7 +714,7 @@ static void test_network_proposer(void)
     value = candidate("uncertain-proposer");
     forbid_io = true;
     fail_sync = 2;
-    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 500, &value, 1000));
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 500, &value, "", 1000));
     fail_sync = 0;
     for (unsigned i = 0; i < 5000 &&
          nodes[0].transactions.proposer.phase != LCS_CONFIG_PROPOSER_UNKNOWN; i++)
@@ -743,7 +743,7 @@ static void test_late_voter_accepts(void)
     int busy;
     forbid_io = true;
     nodes[2].coordinator.application_owner = &busy;
-    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 5, &value, now));
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 5, &value, "", now));
     assert(until_proposer(LCS_CONFIG_PROPOSER_ACCEPTING, &now, 2000));
     assert(nodes[0].transactions.proposer.proposal.promises == 3);
     nodes[1].coordinator.application_owner = &busy; nodes[2].coordinator.application_owner = NULL;
@@ -767,7 +767,7 @@ static void test_proposal_retry(unsigned mode)
     forbid_io = true;
     lcs_config_transactions_observe(&nodes[0].transactions, 1, 101);
     if (mode) instances[1] = 999; /* Asked, but not there any more. */
-    assert(!lcs_config_transactions_propose_client(&nodes[0].transactions, instances, 5, &value, descriptor, now));
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 5, &value, descriptor, now));
     if (mode) nodes[0].transactions.proposer.peers[1].instance = 0;
     if (mode == 2) lcs_config_transactions_observe(&nodes[0].transactions, 1, 0);
     assert(until_proposer(LCS_CONFIG_PROPOSER_UNKNOWN, &now, 3000));
@@ -796,8 +796,8 @@ static void test_simultaneous_proposals(void)
     uint64_t instances[LCS_MAX_NODES] = {100, 101, 0}, now = 1000;
     lcs_config_value_t lower = candidate("lower-member"), higher = candidate("higher-member");
     forbid_io = true;
-    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 5, &lower, now));
-    assert(!lcs_config_transactions_propose(&nodes[1].transactions, instances, 5, &higher, now));
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 5, &lower, "", now));
+    assert(!lcs_config_transactions_propose(&nodes[1].transactions, instances, 5, &higher, "", now));
     unsigned idle = 0;
     for (unsigned i = 0; i < 5000 && idle < 20; i++)
     {
@@ -822,7 +822,7 @@ static void test_proposal_reservation_order_and_timeout(void)
         lcs_config_value_t value = candidate("reservation-order");
         forbid_io = true; stop_sync = 2;
         const char descriptor[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        assert(!lcs_config_transactions_propose_client(&nodes[0].transactions, instances, 600, &value, descriptor, 1000));
+        assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 600, &value, descriptor, 1000));
         await_stopped(&nodes[0]); stop_sync = 0;
         assert(nodes[0].transactions.proposer.phase == LCS_CONFIG_PROPOSER_RESERVING);
         assert(!nodes[0].runtime.requests.count && !nodes[0].runtime.agreement.promised && !frames);
@@ -846,7 +846,7 @@ static void test_proposal_reservation_order_and_timeout(void)
             assert(!lcs_config_coordinator_recover(&nodes[0].coordinator));
             lcs_config_transactions_init(&nodes[0].transactions, &nodes[0].coordinator, 100);
             forbid_io = true;
-            assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 601, &value, 12000) < 0);
+            assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 601, &value, "", 12000) < 0);
             assert(!nodes[0].runtime.agreement.promised && !frames);
         }
         else
@@ -863,7 +863,7 @@ static void test_proposal_reservation_order_and_timeout(void)
                 for (unsigned i = 0; i < 5000 && nodes[0].coordinator.storage.pid; i++) network_tick(11000);
                 assert(!nodes[0].coordinator.storage.pid && !nodes[0].runtime.agreement.promised && !frames);
                 assert(nodes[0].transactions.proposer.phase == LCS_CONFIG_PROPOSER_UNKNOWN);
-                assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 601, &value, 12000) < 0);
+                assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 601, &value, "", 12000) < 0);
             }
             const lcs_config_request_record_t *record = lcs_config_requests_find(&nodes[0].runtime.requests, value.request_id);
             assert(record && !strcmp(record->value_digest, value.digest) && record->committed == !mode);
@@ -882,18 +882,18 @@ static void test_proposal_history_admission(void)
     lcs_config_requests_t saved = nodes[0].runtime.requests;
     lcs_config_requests_close(&nodes[0].runtime.requests);
     forbid_io = true;
-    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, 1000) < 0);
+    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, "", 1000) < 0);
     assert(!nodes[0].coordinator.storage.pid && !frames);
     nodes[0].runtime.requests = saved; nodes[0].runtime.requests.poisoned = true;
-    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, 1000) < 0);
+    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, "", 1000) < 0);
     nodes[0].runtime.requests.poisoned = false;
     lcs_config_value_clear(&value); value = candidate("bootstrap");
-    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, 1000) < 0);
+    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, "", 1000) < 0);
     forbid_io = false; lcs_config_value_clear(&value); value = candidate("already-accepted");
     assert(!lcs_config_agreement_accept(&nodes[0].runtime.agreement,
         nodes[0].runtime.agreement.committed.digest, 32, &value, error, sizeof(error)));
     forbid_io = true;
-    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, 1000) < 0);
+    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, "", 1000) < 0);
     assert(!nodes[0].coordinator.storage.pid && !frames);
     lcs_config_value_clear(&value); cleanup();
 
@@ -902,13 +902,13 @@ static void test_proposal_history_admission(void)
     {
         char id[32]; snprintf(id, sizeof(id), "full-%u", i); value = candidate(id);
         assert(!lcs_config_requests_reserve(&nodes[0].runtime.requests, &nodes[0].runtime.agreement, 0,
-            nodes[0].runtime.agreement.committed.digest, &value, error, sizeof(error)));
+            nodes[0].runtime.agreement.committed.digest, &value, "", error, sizeof(error)));
         lcs_config_value_clear(&value);
     }
     value = candidate("full-0"); forbid_io = true;
-    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, 1000) < 0);
+    assert(lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, "", 1000) < 0);
     lcs_config_value_clear(&value); value = candidate("over-capacity");
-    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, 1000));
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 700, &value, "", 1000));
     for (unsigned i = 0; i < 5000 && nodes[0].transactions.proposer.phase != LCS_CONFIG_PROPOSER_COMPLETE; i++) network_tick(1000);
     assert(nodes[0].transactions.proposer.phase == LCS_CONFIG_PROPOSER_COMPLETE && !nodes[0].coordinator.failed);
     until_history_finished(&nodes[0]);
@@ -995,14 +995,14 @@ static void test_accept_despite_history(void)
             lcs_config_value_t conflict = {0};
             assert(!lcs_config_value_init(&conflict, &config, value.request_id, document, length, error, sizeof(error))); free(document);
             assert(!lcs_config_requests_reserve(&nodes[1].runtime.requests, &nodes[1].runtime.agreement, 0,
-                nodes[1].runtime.agreement.committed.digest, &conflict, error, sizeof(error)));
+                nodes[1].runtime.agreement.committed.digest, &conflict, "", error, sizeof(error)));
             lcs_config_value_clear(&conflict);
         }
         if (mode == 1) for (unsigned i = 0; i < LCS_CONFIG_REQUEST_HISTORY_MAX; i++)
         {
             char id[32]; snprintf(id, sizeof(id), "full-%u", i); lcs_config_value_t full = candidate(id);
             assert(!lcs_config_requests_reserve(&nodes[1].runtime.requests, &nodes[1].runtime.agreement, 0,
-                nodes[1].runtime.agreement.committed.digest, &full, error, sizeof(error)));
+                nodes[1].runtime.agreement.committed.digest, &full, "", error, sizeof(error)));
             lcs_config_value_clear(&full);
         }
         forbid_io = true;
@@ -1156,14 +1156,14 @@ static void test_learned_observation_replaces_history(void)
             lcs_config_value_t conflict = {0};
             assert(!lcs_config_value_init(&conflict, &config, value.request_id, document, length, error, sizeof(error))); free(document);
             assert(!lcs_config_requests_reserve(&nodes[1].runtime.requests, &nodes[1].runtime.agreement, 0,
-                nodes[1].runtime.agreement.committed.digest, &conflict, error, sizeof(error)));
+                nodes[1].runtime.agreement.committed.digest, &conflict, "", error, sizeof(error)));
             lcs_config_value_clear(&conflict);
         }
         else for (unsigned i = 0; i < LCS_CONFIG_REQUEST_HISTORY_MAX; i++)
         {
             char id[32]; snprintf(id, sizeof(id), "full-%u", i); lcs_config_value_t full = candidate(id);
             assert(!lcs_config_requests_reserve(&nodes[1].runtime.requests, &nodes[1].runtime.agreement, 0,
-                nodes[1].runtime.agreement.committed.digest, &full, error, sizeof(error)));
+                nodes[1].runtime.agreement.committed.digest, &full, "", error, sizeof(error)));
             lcs_config_value_clear(&full);
         }
         forbid_io = true;
@@ -1180,7 +1180,7 @@ static void test_proposer_observation_failure_retains_decision(void)
 {
     setup(); network_errors = 0; uint64_t instances[LCS_MAX_NODES] = {100,101,102};
     lcs_config_value_t value = candidate("known-despite-observation-failure"); forbid_io = true;
-    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 950, &value, 1000));
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 950, &value, "", 1000));
     for (unsigned i = 0; i < 5000 && nodes[0].transactions.proposer.phase != LCS_CONFIG_PROPOSER_LEARNING; i++) network_tick(1000);
     assert(nodes[0].transactions.proposer.phase == LCS_CONFIG_PROPOSER_LEARNING);
     fail_sync = 2;
@@ -1277,7 +1277,7 @@ static void test_unfinished_document_blocks_nothing(void)
     leave_unfinished(1, 0, &accepted);
     forbid_io = true;
     nodes[0].transactions.proposer.observed_ballot = 5u << 5;
-    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 5, &value, now));
+    assert(!lcs_config_transactions_propose(&nodes[0].transactions, instances, 5, &value, "", now));
     assert(until_proposer(LCS_CONFIG_PROPOSER_COMPLETE, &now, 1500)); network_finish(now);
     assert(!network_errors && lcs_config_value_equal(&nodes[1].runtime.agreement.committed, &accepted));
     lcs_config_value_clear(&value); lcs_config_value_clear(&accepted); cleanup();
@@ -1365,7 +1365,7 @@ static void test_checkpoint_sync(void)
     forbid_io = true;
     assert(!lcs_config_transactions_sync(&nodes[0].transactions, 1, 101, 1, 1000));
     assert(lcs_config_transactions_propose(&nodes[0].transactions, (uint64_t[LCS_MAX_NODES]){100,101,102},
-        900, &removed, 1000) < 0);
+        900, &removed, "", 1000) < 0);
     await_sync(0, 1000);
     assert(!network_errors);
     assert(lcs_config_value_equal(&nodes[0].runtime.agreement.committed, &recreated));

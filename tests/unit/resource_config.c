@@ -10,6 +10,14 @@
 #include <string.h>
 #include <unistd.h>
 
+static int try_edit(const lcs_config_t *base, uint64_t current, uint64_t expected, int argc, const char *const *argv,
+                lcs_config_t *candidate, char *err, size_t err_len)
+{ return lcs_resource_config_edit_diagnostic(base, current, expected, argc, argv, candidate, err, err_len, NULL); }
+
+static int import(const lcs_config_t *base, uint64_t current, uint64_t expected, const char *document, size_t length,
+                  lcs_config_t *candidate, char *err, size_t err_len)
+{ return lcs_resource_config_import_diagnostic(base, current, expected, document, length, candidate, err, err_len, NULL); }
+
 static lcs_config_t base;
 static void edit(bool success, int argc, const char *const *argv)
 {
@@ -19,7 +27,7 @@ static void edit(bool success, int argc, const char *const *argv)
     memset(next, 0x3b, sizeof(*next));
     *before = *next;
     char err[256] = "";
-    int result = lcs_resource_config_edit(&base, 42, 42, argc, argv, next, err, sizeof(err));
+    int result = try_edit(&base, 42, 42, argc, argv, next, err, sizeof(err));
     if (success)
     {
         assert(result == 0);
@@ -131,7 +139,7 @@ static void test_incarnations(void)
 
 #define DYNAMIC_EDIT(rev, ...) do { \
     const char *args[] = {__VA_ARGS__}; \
-    assert(lcs_resource_config_edit(&active, rev, rev, (int)(sizeof(args) / sizeof(*args)), \
+    assert(try_edit(&active, rev, rev, (int)(sizeof(args) / sizeof(*args)), \
                                     args, &next, err, sizeof(err)) == 0); \
     assert(lcs_resource_config_validate_successor(&active, rev, &next, (rev) + 1, err, sizeof(err)) == 0); \
     active = next; \
@@ -204,7 +212,7 @@ static void test_cluster_uuid(void)
     assert(!lcs_resource_config_decode(document, length, &base, &next, &revision, err, sizeof(err)));
     assert(!strcmp(next.cluster_uuid, active.cluster_uuid)); free(document);
     const char *edit[] = {"resource", "update", "public", "priority=77"};
-    assert(!lcs_resource_config_edit(&active, 1, 1, 4, edit, &next, err, sizeof(err)) && !strcmp(next.cluster_uuid, active.cluster_uuid));
+    assert(!try_edit(&active, 1, 1, 4, edit, &next, err, sizeof(err)) && !strcmp(next.cluster_uuid, active.cluster_uuid));
     assert(!lcs_resource_config_validate_successor(&active, 1, &next, 2, err, sizeof(err)));
     strcpy(next.cluster_uuid, other.cluster_uuid);
     assert(lcs_resource_config_validate_successor(&active, 1, &next, 2, err, sizeof(err)) < 0 && strstr(err, "UUID"));
@@ -212,7 +220,7 @@ static void test_cluster_uuid(void)
     assert(lcs_resource_config_validate_successor(&active, 1, &next, 2, err, sizeof(err)) < 0);
     assert(lcs_resource_config_encode(&next, 2, &document, &length, err, sizeof(err)) < 0);
     assert(!lcs_resource_config_encode(&other, 1, &document, &length, err, sizeof(err)));
-    assert(!lcs_resource_config_import(&active, 1, 1, document, length, &next, err, sizeof(err)));
+    assert(!import(&active, 1, 1, document, length, &next, err, sizeof(err)));
     assert(!strcmp(next.cluster_uuid, active.cluster_uuid)); free(document);
 
     /* Required in dynamic documents, forbidden in bootstrap ones. */
@@ -240,20 +248,20 @@ static void test_import(void)
     strcpy(proposed.resources[proposed.resource_count++].systemd_unit, "extra.service");
     for (size_t i = 0; i < proposed.resource_count; i++) proposed.resources[i].birth_revision = 100;
     assert(!lcs_resource_config_encode(&proposed, 400, &document, &length, err, sizeof(err)));
-    assert(!lcs_resource_config_import(&active, 7, 7, document, length, &imported, err, sizeof(err)));
+    assert(!import(&active, 7, 7, document, length, &imported, err, sizeof(err)));
     assert(imported.resources[lcs_config_resource_index(&imported, "public")].birth_revision == 8);
     assert(imported.resources[lcs_config_resource_index(&imported, "extra")].birth_revision == 8);
     assert(imported.resources[lcs_config_resource_index(&imported, "app")].birth_revision == 3);
     assert(imported.resources[lcs_config_resource_index(&imported, "app")].priority == 42);
     assert(imported.node_count == active.node_count && imported.port == active.port);
     memset(&unchanged, 0x5b, sizeof(unchanged)); imported = unchanged;
-    assert(lcs_resource_config_import(&active, 7, 6, document, length, &imported, err, sizeof(err)) < 0);
+    assert(import(&active, 7, 6, document, length, &imported, err, sizeof(err)) < 0);
     assert(!memcmp(&imported, &unchanged, sizeof(imported)));
-    assert(lcs_resource_config_import(&base, 0, 0, document, length, &imported, err, sizeof(err)) < 0);
+    assert(import(&base, 0, 0, document, length, &imported, err, sizeof(err)) < 0);
     assert(!memcmp(&imported, &unchanged, sizeof(imported))); free(document);
     /* Schema-1 source metadata is accepted as definition input, not authority. */
     assert(!lcs_resource_config_encode(&base, 0, &document, &length, err, sizeof(err)));
-    assert(!lcs_resource_config_import(&active, 7, 7, document, length, &imported, err, sizeof(err)));
+    assert(!import(&active, 7, 7, document, length, &imported, err, sizeof(err)));
     for (size_t i = 0; i < imported.resource_count; i++) assert(imported.resources[i].birth_revision == 3);
     free(document);
     /* A host which the cluster does not have cannot be a home. */
@@ -264,11 +272,11 @@ static void test_import(void)
     assert(diagnostic.code == LCS_DIAG_UNKNOWN_NODE && !strcmp(diagnostic.subject, "a") && !strcmp(diagnostic.value, "typo"));
     const char invalid[] = "{\"schema_version\":1,\"schema_version\":2}";
     imported = unchanged;
-    assert(lcs_resource_config_import(&active, 7, 7, invalid, strlen(invalid), &imported, err, sizeof(err)) < 0);
+    assert(import(&active, 7, 7, invalid, strlen(invalid), &imported, err, sizeof(err)) < 0);
     assert(!memcmp(&imported, &unchanged, sizeof(imported)));
     proposed = base; proposed.resource_count = proposed.group_count = 0;
     assert(!lcs_resource_config_encode(&proposed, 0, &document, &length, err, sizeof(err)));
-    assert(!lcs_resource_config_import(&active, 7, 7, document, length, &imported, err, sizeof(err)));
+    assert(!import(&active, 7, 7, document, length, &imported, err, sizeof(err)));
     assert(!imported.resource_count && !imported.group_count && imported.resource_schema_version == 2);
     free(document);
 }
@@ -284,7 +292,7 @@ static void test_cluster_timing(void)
     assert(!lcs_resource_config_assign_identities(&base, 0, &base, &c[0], err, sizeof(err)));
     assert(c[0].lease_ms == lease && c[0].peer_timeout_ms == timeout);
     const char *set[] = {"cluster", "set", "lease_ms=8000", "renew_ms=2000", "peer_timeout_ms=9000"};
-    assert(!lcs_resource_config_edit(&c[0], 1, 1, 5, set, &c[1], err, sizeof(err)));
+    assert(!try_edit(&c[0], 1, 1, 5, set, &c[1], err, sizeof(err)));
     assert(c[1].lease_ms == 8000 && c[1].renew_ms == 2000 && c[1].peer_timeout_ms == 9000);
     assert(!lcs_resource_config_validate_successor(&c[0], 1, &c[1], 2, err, sizeof(err)));
     assert(c[1].resources[0].birth_revision == c[0].resources[0].birth_revision); /* Nothing restarts. */
@@ -297,8 +305,8 @@ static void test_cluster_timing(void)
     lcs_resource_config_longest_timing(NULL, 0, &longest[0], &longest[1]); assert(longest[0] == 8000);
     /* An import, perhaps of an old backup, does not change it. */
     const char *back[] = {"cluster", "set", "lease_ms=700", "renew_ms=100"};
-    assert(!lcs_resource_config_edit(&c[1], 2, 2, 4, back, &c[2], err, sizeof(err)) && c[2].lease_ms == 700 && c[2].peer_timeout_ms == 9000);
-    assert(!lcs_resource_config_import(&c[2], 3, 3, document, length, &c[3], err, sizeof(err)) && c[3].lease_ms == 700);
+    assert(!try_edit(&c[1], 2, 2, 4, back, &c[2], err, sizeof(err)) && c[2].lease_ms == 700 && c[2].peer_timeout_ms == 9000);
+    assert(!import(&c[2], 3, 3, document, length, &c[3], err, sizeof(err)) && c[3].lease_ms == 700);
     free(document);
     const struct { const char *option; uint16_t code; } bad[] = {{"lease_ms=499", LCS_DIAG_INVALID_TIMING}, {"lease_ms=300001", LCS_DIAG_INVALID_TIMING},
         {"lease_ms=", LCS_DIAG_INVALID_TIMING}, {"lease_ms=1000x", LCS_DIAG_INVALID_TIMING}, {"lease_ms=-1", LCS_DIAG_INVALID_TIMING},
@@ -354,9 +362,9 @@ static void test_enable_policy(void)
 {
     load_base(); char error[256]; lcs_config_t active, disabled, enabled, restarted;
     const char *off[] = {"resource","disable","public"}, *on[] = {"resource","enable","public"};
-    assert(lcs_resource_config_edit(&base, 0, 0, 3, off, &disabled, error, sizeof(error)) < 0);
+    assert(try_edit(&base, 0, 0, 3, off, &disabled, error, sizeof(error)) < 0);
     assert(!lcs_resource_config_assign_identities(&base, 0, &base, &active, error, sizeof(error)));
-    assert(!lcs_resource_config_edit(&active, 1, 1, 3, off, &disabled, error, sizeof(error)));
+    assert(!try_edit(&active, 1, 1, 3, off, &disabled, error, sizeof(error)));
     int index = lcs_config_resource_index(&disabled, "public");
     assert(disabled.resources[index].configured_disabled && disabled.resources[index].policy_revision == 2);
     assert(disabled.resources[index].birth_revision == active.resources[index].birth_revision);
@@ -365,10 +373,10 @@ static void test_enable_policy(void)
     assert(strstr(document, "\"enabled\": false"));
     assert(!lcs_resource_config_decode(document, length, &base, &restarted, &revision, error, sizeof(error)));
     assert(revision == 2 && restarted.resources[index].configured_disabled); free(document);
-    assert(!lcs_resource_config_edit(&disabled, 2, 2, 3, on, &enabled, error, sizeof(error)));
+    assert(!try_edit(&disabled, 2, 2, 3, on, &enabled, error, sizeof(error)));
     assert(!enabled.resources[index].configured_disabled && enabled.resources[index].policy_revision == 3);
     assert(enabled.resources[index].birth_revision == active.resources[index].birth_revision);
-    assert(!lcs_resource_config_edit(&enabled, 3, 3, 3, on, &restarted, error, sizeof(error)));
+    assert(!try_edit(&enabled, 3, 3, 3, on, &restarted, error, sizeof(error)));
     assert(restarted.resources[index].policy_revision == 3); /* Repeating policy preserves its identity. */
     assert(!lcs_resource_config_encode(&enabled, 3, &document, &length, error, sizeof(error)));
     assert(!lcs_resource_config_import_diagnostic(&enabled, 3, 3, document, length, &restarted, error, sizeof(error), NULL));
@@ -633,9 +641,9 @@ int main(void)
     EDIT(true, "resource", "remove", "app");
     assert(lcs_config_resource_index(&base, "app") == -1);
     const char *const remove_extra[] = {"resource", "delete", "extra"};
-    assert(lcs_resource_config_edit(&base, 42, 41, 3, remove_extra, &candidate, err, sizeof(err)) == -1);
+    assert(try_edit(&base, 42, 41, 3, remove_extra, &candidate, err, sizeof(err)) == -1);
     assert(strstr(err, "revision conflict"));
-    assert(lcs_resource_config_edit(&base, LCS_RESOURCE_REVISION_MAX,
+    assert(try_edit(&base, LCS_RESOURCE_REVISION_MAX,
         LCS_RESOURCE_REVISION_MAX, 3, remove_extra, &candidate, err, sizeof(err)) == -1);
     assert(strstr(err, "exhausted"));
     test_path_bytes();

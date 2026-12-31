@@ -173,7 +173,6 @@ const char *diagnostic_message(uint16_t code)
         case LCS_DIAG_DESCRIPTOR_UNKNOWN: return "this change was submitted on another host; repeat it there, or look it up with lcs config request-status";
         case LCS_DIAG_REQUEST_CONFLICT: return "this request ID was already used for another change; choose a new one";
         case LCS_DIAG_RESERVATION_PENDING: return "it is not known yet whether the change is made; look it up with lcs config request-status. Repeating it with the same request ID does not make it twice";
-        case LCS_DIAG_HISTORY_FULL: return "request history is full"; /* No longer sent. */
         case LCS_DIAG_FULL_MEMBER_REQUIRED: return "this host is quorum-only; run the command on a full member";
         case LCS_DIAG_RECOVERY_REQUIRED: return "the stored configuration of this host needs a repair before it can take part in changes; see the daemon log, and Recovery in the manual";
         case LCS_DIAG_APPLICATION_BLOCKED: return "an earlier change cannot be completed on this host; repair the cause shown by lcs config status and the daemon log first";
@@ -1076,7 +1075,7 @@ static int cmd_config_status(const char *socket_path, bool json_output)
     const lcs_config_status_t *local = &view.nodes[view.self].status;
     if (json_output)
     {
-        printf("{\"authority\":\"%s\",\"dynamic_commands\":%s,\"activation_ready\":false,\"prepared\":%s,",
+        printf("{\"authority\":\"%s\",\"dynamic_commands\":%s,\"prepared\":%s,",
                view.authority == LCS_CONFIG_AUTHORITY_JSON ? "json" : "ini", view.dynamic_commands ? "true" : "false", local->prepared ? "true" : "false");
         if (view.phase == LCS_CONFIG_DIAG_FROZEN)
         {

@@ -562,7 +562,7 @@ static int proposer_job(lcs_config_transactions_t *transactions, lcs_config_agre
     return result;
 }
 
-int lcs_config_transactions_propose_client(lcs_config_transactions_t *transactions,
+int lcs_config_transactions_propose(lcs_config_transactions_t *transactions,
                                             const uint64_t instances[LCS_MAX_NODES],
                                             uint64_t id, const lcs_config_value_t *requested,
                                             const char *client_digest, uint64_t now_ms)
@@ -619,13 +619,6 @@ int lcs_config_transactions_propose_client(lcs_config_transactions_t *transactio
     }
     proposer->completion = transactions->coordinator->completed_requests + 1;
     return 0;
-}
-
-int lcs_config_transactions_propose(lcs_config_transactions_t *transactions,
-                                     const uint64_t instances[LCS_MAX_NODES],
-                                     uint64_t id, const lcs_config_value_t *requested, uint64_t now_ms)
-{
-    return lcs_config_transactions_propose_client(transactions, instances, id, requested, "", now_ms);
 }
 
 static bool matches(const lcs_config_transactions_t *transactions, size_t node, const lcs_config_tx_control_t *control)

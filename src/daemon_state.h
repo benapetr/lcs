@@ -219,9 +219,6 @@ typedef void (*peer_rpc_callback_t)(void *ctx, int status, const unsigned char *
 typedef struct
 {
     bool active;
-    bool done;
-    int status;
-    int peer_idx;
     uint32_t seq;
     uint16_t req_type;
     uint16_t expected_type;

@@ -124,7 +124,7 @@ again by itself, because its ID is used up.
 
 Before the conversion, `prepared_members`, `matching_members` and `nodes` show which nodes
 run version 1.2 or newer and have the same definitions. All must match before the cluster
-converts. `activation_ready` is always false.
+converts.
 
 ## Export
 

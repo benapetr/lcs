@@ -132,7 +132,6 @@ bool      lcs_config_same_backend(const lcs_resource_config_t *a, const lcs_reso
 /* Stricter than what a configuration may contain, because 1.1 accepted more: a
  * VIP address which a host can have, and a unit which can be started. */
 bool      lcs_config_backend_usable(const lcs_resource_config_t *resource);
-int       lcs_config_validate(lcs_config_t *cfg, char *err, size_t err_len);
 /* Canonical ordering followed by the common INI/JSON candidate validation. */
 int lcs_config_finalize_diagnostic(lcs_config_t *cfg, char *err, size_t err_len, lcs_diagnostic_t *diagnostic);
 int lcs_config_validate_diagnostic(lcs_config_t *cfg, char *err, size_t err_len, lcs_diagnostic_t *diagnostic);
@@ -150,6 +149,5 @@ static inline lcs_node_role_t lcs_config_member_role(const lcs_node_config_t *no
 int       lcs_config_host_by_id(const lcs_config_t *cfg, uint32_t id);
 uint64_t  lcs_config_voting_fingerprint(const lcs_config_t *cfg);
 uint64_t  lcs_config_full_fingerprint(const lcs_config_t *cfg);
-bool      lcs_config_source_is_peer(const lcs_config_t *cfg, const struct sockaddr *source);
 
 #endif

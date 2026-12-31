@@ -189,29 +189,8 @@ static void test_peers_only_validation(void)
     unlink(path);
 }
 
-static void test_peer_source_matching(void)
+static void test_same_source(void)
 {
-    lcs_config_t cfg;
-    lcs_config_init_defaults(&cfg);
-    assert(!cfg.peers_only);
-    strcpy(cfg.self_name, "node1");
-    cfg.node_count = 3;
-    const char *ips[] = { "127.0.0.1", "192.0.2.2", "2001:db8::3" };
-    for (size_t i = 0; i < cfg.node_count; i++)
-    {
-        snprintf(cfg.nodes[i].name, sizeof(cfg.nodes[i].name), "node%zu", i + 1);
-        assert(lcs_source_parse_ip(ips[i], &cfg.nodes[i].numeric_address) == 0);
-    }
-    const char *sources[] = {
-        "127.0.0.1", "192.0.2.2", "2001:db8::3", "192.0.2.4", "::ffff:192.0.2.2",
-    };
-    const bool expected[] = { false, true, true, false, true };
-    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++)
-    {
-        struct sockaddr_storage source;
-        assert(lcs_source_parse_ip(sources[i], &source) == 0);
-        assert(lcs_config_source_is_peer(&cfg, (const struct sockaddr *)&source) == expected[i]);
-    }
     struct sockaddr_storage a, b;
     assert(lcs_source_parse_ip("2001:db8::3", &a) == 0);
     assert(lcs_source_parse_ip("2001:0db8:0:0:0:0:0:3", &b) == 0);
@@ -219,7 +198,8 @@ static void test_peer_source_matching(void)
     assert(lcs_source_parse_ip("2001:db8::4", &b) == 0);
     assert(!lcs_source_same_ip((const struct sockaddr *)&a, (const struct sockaddr *)&b));
     assert(lcs_source_parse_ip("localhost", &a) != 0);
-    assert(!lcs_config_source_is_peer(&cfg, (const struct sockaddr *)&a));
+    assert(lcs_source_parse_ip("192.0.2.2", &a) == 0 && lcs_source_parse_ip("::ffff:192.0.2.2", &b) == 0);
+    assert(lcs_source_same_ip((const struct sockaddr *)&a, (const struct sockaddr *)&b));
 }
 
 int main(void)
@@ -229,6 +209,6 @@ int main(void)
     test_invalid_policies_are_atomic();
     test_config_validation();
     test_peers_only_validation();
-    test_peer_source_matching();
+    test_same_source();
     return 0;
 }

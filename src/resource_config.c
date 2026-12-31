@@ -1324,13 +1324,4 @@ int lcs_resource_config_decode(const char *document, size_t length,
                                uint64_t *revision, char *err, size_t err_len)
 { return lcs_resource_config_decode_diagnostic(document, length, base, candidate, revision, err, err_len, NULL); }
 
-int lcs_resource_config_edit(const lcs_config_t *base, uint64_t current_revision,
-                             uint64_t expected_revision, int argc,
-                             const char *const *argv, lcs_config_t *candidate,
-                             char *err, size_t err_len)
-{ return lcs_resource_config_edit_diagnostic(base, current_revision, expected_revision, argc, argv, candidate, err, err_len, NULL); }
 
-int lcs_resource_config_import(const lcs_config_t *base, uint64_t current_revision,
-                                 uint64_t expected_revision, const char *document, size_t length,
-                                 lcs_config_t *candidate, char *err, size_t err_len)
-{ return lcs_resource_config_import_diagnostic(base, current_revision, expected_revision, document, length, candidate, err, err_len, NULL); }

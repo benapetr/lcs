@@ -250,21 +250,6 @@ static void test_resource_generation_admission(void)
     assert(!peer->out_len && peer->state_sync_pending);
 }
 
-static void test_generation_cancels_only_resource_rpcs(void)
-{
-    memset(&g_state, 0, sizeof(g_state)); g_state.cfg.node_count = 2;
-    peer_runtime_t *peer = &g_state.peers[1];
-    peer->fd = 77; peer->conn_state = LCS_PEER_ESTABLISHED;
-    peer->in_flight[0] = (peer_rpc_runtime_t){.active = true, .req_type = LCS_MSG_LEASE_REQ};
-    peer->in_flight[1] = (peer_rpc_runtime_t){.active = true, .req_type = LCS_MSG_CONFIG_TX_CONTROL};
-    peer->out_len = 55; peer->out_off = 7; peer->in_len = 9;
-    peer_invalidate_resource_rpcs();
-    assert(peer->in_flight[0].done && peer->in_flight[0].status < 0);
-    assert(peer->in_flight[1].active && !peer->in_flight[1].done);
-    assert(peer->fd == 77 && peer->conn_state == LCS_PEER_ESTABLISHED);
-    assert(peer->out_len == 55 && peer->out_off == 7 && peer->in_len == 9);
-}
-
 static int answers;
 static void count_answer(void *ctx, int status, const unsigned char *payload, uint32_t len)
 {
@@ -273,11 +258,27 @@ static void count_answer(void *ctx, int status, const unsigned char *payload, ui
     answers++;
 }
 
+static void test_generation_cancels_only_resource_rpcs(void)
+{
+    memset(&g_state, 0, sizeof(g_state)); g_state.cfg.node_count = 2;
+    peer_runtime_t *peer = &g_state.peers[1];
+    peer->fd = 77; peer->conn_state = LCS_PEER_ESTABLISHED;
+    uint32_t length = 0; answers = 0;
+    peer->in_flight[0] = (peer_rpc_runtime_t){.active = true, .req_type = LCS_MSG_LEASE_REQ, .callback = count_answer, .resp_len = &length};
+    peer->in_flight[1] = (peer_rpc_runtime_t){.active = true, .req_type = LCS_MSG_CONFIG_TX_CONTROL, .callback = count_answer, .resp_len = &length};
+    peer->out_len = 55; peer->out_off = 7; peer->in_len = 9;
+    peer_invalidate_resource_rpcs();
+    assert(answers == 1 && !peer->in_flight[0].active && peer->in_flight[1].active);
+    assert(peer->fd == 77 && peer->conn_state == LCS_PEER_ESTABLISHED);
+    assert(peer->out_len == 55 && peer->out_off == 7 && peer->in_len == 9);
+}
+
+
 /* Operations count the requests which they wait for. One which cannot be sent
  * is reported by the result alone; earlier ones fail through the callback. */
 static void test_failed_request_is_reported_once(void)
 {
-    memset(&g_state, 0, sizeof(g_state));
+    memset(&g_state, 0, sizeof(g_state)); answers = 0;
     g_state.cfg.node_count = 2;
     peer_runtime_t *peer = &g_state.peers[1];
     unsigned char answer[16]; uint32_t length; int pair[2], epoll_fd = epoll_create1(0);

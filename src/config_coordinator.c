@@ -317,8 +317,7 @@ int lcs_config_coordinator_start_requests(lcs_config_coordinator_t *coordinator,
     if (!coordinator->initialized || coordinator->closing || coordinator->failed ||
         coordinator->phase != LCS_CONFIG_COORD_READY || !job ||
         coordinator->completed_requests == UINT64_MAX ||
-        (job->action != LCS_CONFIG_REQUEST_OPEN && job->action != LCS_CONFIG_REQUEST_RESERVE &&
-         job->action != LCS_CONFIG_REQUEST_OBSERVE && job->action != LCS_CONFIG_REQUEST_APPLY) || job->initialize_requests)
+        (job->action != LCS_CONFIG_REQUEST_RESERVE && job->action != LCS_CONFIG_REQUEST_OBSERVE && job->action != LCS_CONFIG_REQUEST_APPLY))
         return -1;
     lcs_config_runtime_t *runtime = coordinator->runtime;
     if (!lcs_config_barrier_valid(&runtime->barrier, &runtime->activation,
@@ -344,11 +343,8 @@ int lcs_config_coordinator_start_requests(lcs_config_coordinator_t *coordinator,
             dynamic_successor(runtime, job->value, true, err, err_len)))
             return -1;
     }
-    int result = job->action == LCS_CONFIG_REQUEST_OPEN ?
-        lcs_config_agreement_worker_open_requests(&coordinator->storage, &runtime->agreement,
-                                                    &runtime->requests, false, err, err_len) :
-        lcs_config_agreement_worker_start_requests(&coordinator->storage, &runtime->agreement,
-                                                     &runtime->requests, job, err, err_len);
+    int result = lcs_config_agreement_worker_start_requests(&coordinator->storage, &runtime->agreement,
+                                                              &runtime->requests, job, err, err_len);
     if (!result)
         coordinator->phase = LCS_CONFIG_COORD_REQUESTING;
     return result;

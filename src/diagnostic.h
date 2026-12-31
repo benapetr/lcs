@@ -40,7 +40,6 @@ enum {
     LCS_DIAG_DESCRIPTOR_UNKNOWN = 30,
     LCS_DIAG_REQUEST_CONFLICT = 31,
     LCS_DIAG_RESERVATION_PENDING = 32,
-    LCS_DIAG_HISTORY_FULL = 33,
     LCS_DIAG_FULL_MEMBER_REQUIRED = 34,
     LCS_DIAG_RECOVERY_REQUIRED = 35,
     LCS_DIAG_APPLICATION_BLOCKED = 36,
@@ -147,7 +146,6 @@ static inline const char *lcs_diagnostic_name(uint16_t code)
         case LCS_DIAG_DESCRIPTOR_UNKNOWN: return "descriptor-unknown";
         case LCS_DIAG_REQUEST_CONFLICT: return "request-conflict";
         case LCS_DIAG_RESERVATION_PENDING: return "reservation-pending";
-        case LCS_DIAG_HISTORY_FULL: return "history-full";
         case LCS_DIAG_FULL_MEMBER_REQUIRED: return "full-member-required";
         case LCS_DIAG_RECOVERY_REQUIRED: return "recovery-required";
         case LCS_DIAG_APPLICATION_BLOCKED: return "application-blocked";

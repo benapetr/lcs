@@ -309,7 +309,7 @@ static int record(lcs_config_requests_t *history, const lcs_config_agreement_t *
     else history->poisoned = true;
     free(next); return result;
 }
-int lcs_config_requests_reserve_client(lcs_config_requests_t *history, const lcs_config_agreement_t *agreement,
+int lcs_config_requests_reserve(lcs_config_requests_t *history, const lcs_config_agreement_t *agreement,
                                          uint64_t expected_revision, const char *expected_digest,
                                          const lcs_config_value_t *requested, const char *client_digest,
                                          char *err, size_t err_len)
@@ -335,13 +335,6 @@ int lcs_config_requests_reserve_client(lcs_config_requests_t *history, const lcs
     strcpy(request.client_digest, client_digest);
     strcpy(request.id, requested->request_id); strcpy(request.base_digest, agreement->committed.digest); strcpy(request.value_digest, requested->digest);
     return record(history, agreement, &request, err, err_len);
-}
-int lcs_config_requests_reserve(lcs_config_requests_t *history, const lcs_config_agreement_t *agreement,
-                                  uint64_t expected_revision, const char *expected_digest,
-                                  const lcs_config_value_t *requested, char *err, size_t err_len)
-{
-    return lcs_config_requests_reserve_client(history, agreement, expected_revision, expected_digest,
-                                                requested, "", err, err_len);
 }
 int lcs_config_requests_accept(lcs_config_requests_t *history, const lcs_config_agreement_t *agreement,
                                const lcs_config_value_t *value, char *err, size_t err_len)

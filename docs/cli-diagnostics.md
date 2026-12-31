@@ -142,7 +142,6 @@ presentation independently. The mnemonic is stable machine-facing output.
 | 30 | `descriptor-unknown` |
 | 31 | `request-conflict` |
 | 32 | `reservation-pending` |
-| 33 | `history-full` |
 | 34 | `full-member-required` |
 | 35 | `recovery-required` |
 | 36 | `application-blocked` |

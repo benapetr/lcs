@@ -1269,14 +1269,10 @@ void peer_detach_rpcs_by_context(void *callback_ctx)
 
 static void peer_complete_rpc(peer_rpc_runtime_t *rpc, int status)
 {
-    rpc->status = status;
-    rpc->done = true;
-    if (rpc->callback)
-    {
-        uint32_t len = rpc->resp_len ? *rpc->resp_len : 0;
-        rpc->callback(rpc->callback_ctx, status, rpc->resp_payload, len);
-        peer_clear_rpc(rpc);
-    }
+    /* The callback may close the connection, which fails all requests, or send another one. */
+    peer_rpc_runtime_t ended = *rpc;
+    peer_clear_rpc(rpc);
+    ended.callback(ended.callback_ctx, status, ended.resp_payload, *ended.resp_len);
 }
 
 static peer_rpc_runtime_t *peer_find_rpc_by_seq(peer_runtime_t *peer, uint32_t seq)
@@ -1297,7 +1293,7 @@ static peer_rpc_runtime_t *peer_find_rpc(peer_runtime_t *peer, uint32_t seq, uin
     return rpc;
 }
 
-static peer_rpc_runtime_t *peer_register_rpc(peer_runtime_t *peer, int peer_idx,
+static peer_rpc_runtime_t *peer_register_rpc(peer_runtime_t *peer,
                                              uint16_t req_type,
                                              uint16_t expected_type,
                                              uint64_t deadline_ms,
@@ -1314,7 +1310,6 @@ static peer_rpc_runtime_t *peer_register_rpc(peer_runtime_t *peer, int peer_idx,
             continue;
         peer_clear_rpc(rpc);
         rpc->active = true;
-        rpc->peer_idx = peer_idx;
         rpc->seq = lcs_next_seq();
         rpc->req_type = req_type;
         rpc->expected_type = expected_type;
@@ -1324,8 +1319,7 @@ static peer_rpc_runtime_t *peer_register_rpc(peer_runtime_t *peer, int peer_idx,
         rpc->resp_len = resp_len;
         rpc->callback = callback;
         rpc->callback_ctx = callback_ctx;
-        if (resp_len)
-            *resp_len = 0;
+        *resp_len = 0;
         return rpc;
     }
     return NULL;
@@ -1336,7 +1330,7 @@ static void peer_fail_inflight_rpcs(peer_runtime_t *peer)
     for (size_t i = 0; i < LCS_MAX_PEER_RPC_INFLIGHT; i++)
     {
         peer_rpc_runtime_t *rpc = &peer->in_flight[i];
-        if (rpc->active && !rpc->done)
+        if (rpc->active)
             peer_complete_rpc(rpc, -1);
     }
 }
@@ -1349,7 +1343,7 @@ void peer_invalidate_resource_rpcs(void)
         for (size_t j = 0; j < LCS_MAX_PEER_RPC_INFLIGHT; j++)
         {
             peer_rpc_runtime_t *rpc = &g_state.peers[i].in_flight[j];
-            if (rpc->active && !rpc->done && lcs_resource_frame_type(rpc->req_type))
+            if (rpc->active && lcs_resource_frame_type(rpc->req_type))
                 peer_complete_rpc(rpc, -1);
         }
 }
@@ -1729,7 +1723,7 @@ int peer_rpc_async(int epoll_fd, int node_idx, uint16_t req_type,
          peer->protocol_version < LCS_PROTO_FEATURE_RESOURCE_GENERATION))
         return -1;
     uint64_t deadline_ms = lcs_now_ms() + timeout_ms;
-    peer_rpc_runtime_t *rpc = peer_register_rpc(peer, node_idx, req_type, expected_type,
+    peer_rpc_runtime_t *rpc = peer_register_rpc(peer, req_type, expected_type,
                                                 deadline_ms, resp_payload, resp_cap,
                                                 resp_len, callback, callback_ctx);
     if (!rpc)
@@ -1809,8 +1803,7 @@ static int peer_process_frame(int epoll_fd, int node_idx, const lcs_frame_header
         }
         if (hdr->length)
             memcpy(rpc->resp_payload, payload, hdr->length);
-        if (rpc->resp_len)
-            *rpc->resp_len = hdr->length;
+        *rpc->resp_len = hdr->length;
         peer_complete_rpc(rpc, 0);
         lcs_log_debug3("peer %s completed RPC seq=%u type=%u", g_state.cfg.nodes[node_idx].name, seq, type);
         return 0;
@@ -2323,7 +2316,7 @@ void peer_poll(int epoll_fd)
         {
             // Enforce timeout on enqued RPC calls
             peer_rpc_runtime_t *rpc = &g_state.peers[i].in_flight[j];
-            if (rpc->active && !rpc->done && rpc->deadline_ms && now >= rpc->deadline_ms)
+            if (rpc->active && rpc->deadline_ms && now >= rpc->deadline_ms)
             {
                 lcs_log_debug3("peer %s RPC seq=%u type=%u timed out waiting for type=%u",
                                g_state.cfg.nodes[i].name, rpc->seq, rpc->req_type,

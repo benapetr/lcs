@@ -16,6 +16,10 @@
 #include <string.h>
 #include <unistd.h>
 
+static int edit(const lcs_config_t *base, uint64_t current, uint64_t expected, int argc, const char *const *argv,
+                lcs_config_t *candidate, char *err, size_t err_len)
+{ return lcs_resource_config_edit_diagnostic(base, current, expected, argc, argv, candidate, err, err_len, NULL); }
+
 static int fail_sync;
 int __real_fsync(int fd);
 int __wrap_fsync(int fd)
@@ -714,13 +718,13 @@ static void test_incarnation_agreement(void)
     assert(lcs_config_proposal_init(&proposal, &voters[0].state, 64, &invalid) == -1);
     lcs_config_value_clear(&invalid);
     const char *remove[] = {"resource", "delete", "vip"};
-    assert(lcs_resource_config_edit(&active, 1, 1, 3, remove, &next, error, sizeof(error)) == 0);
+    assert(edit(&active, 1, 1, 3, remove, &next, error, sizeof(error)) == 0);
     lcs_config_value_t deletion = configuration_value(&next, 2, "delete-vip");
     choose_identity_value(&deletion, 64);
     lcs_config_value_clear(&deletion);
     active = next;
     const char *create[] = {"resource", "create", "vip", "vip", "address=192.0.2.1/24", "interface=eth0"};
-    assert(lcs_resource_config_edit(&active, 2, 2, 6, create, &next, error, sizeof(error)) == 0);
+    assert(edit(&active, 2, 2, 6, create, &next, error, sizeof(error)) == 0);
     assert(next.resources[0].birth_revision == 3);
     forged = next;
     forged.resources[0].birth_revision = 0; /* Attempt to revive old grants. */
@@ -789,7 +793,7 @@ static void test_application_catalog(void)
     assert(!plan.cleanup && plan.drain == 3); /* app plus transitive frontend. */
     lcs_config_value_clear(&policy);
     const char *replace[] = {"resource", "update", "vip", "address=192.0.2.9/24"};
-    assert(lcs_resource_config_edit(&active, 2, 2, 4, replace, &next, error, sizeof(error)) == 0);
+    assert(edit(&active, 2, 2, 4, replace, &next, error, sizeof(error)) == 0);
     active = next;
     selected = configuration_value(&active, 3, "replace-vip");
     choose_identity_value(&selected, 96);
@@ -831,13 +835,13 @@ static void test_application_catalog(void)
     assert(plan.cleanup == 3 && plan.new_to_old[0] == 2);
     assert(lcs_config_application_finish(&application, application.pending.digest, error, sizeof(error)) == 0);
     const char *remove_vip[] = {"resource", "delete", "vip"};
-    assert(lcs_resource_config_edit(&active, 4, 4, 3, remove_vip, &next, error, sizeof(error)) == 0);
+    assert(edit(&active, 4, 4, 3, remove_vip, &next, error, sizeof(error)) == 0);
     active = next;
     selected = configuration_value(&active, 5, "delete-vip");
     choose_identity_value(&selected, 160);
     lcs_config_value_clear(&selected);
     const char *create_vip[] = {"resource", "create", "vip", "vip", "address=192.0.2.9/24", "interface=eth0"};
-    assert(lcs_resource_config_edit(&active, 5, 5, 6, create_vip, &next, error, sizeof(error)) == 0);
+    assert(edit(&active, 5, 5, 6, create_vip, &next, error, sizeof(error)) == 0);
     active = next;
     selected = configuration_value(&active, 6, "recreate-vip");
     choose_identity_value(&selected, 192);
