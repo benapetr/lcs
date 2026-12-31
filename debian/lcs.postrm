@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+# The state holds what this host promised to its cluster. After a purge it is a
+# new host: remove it from the cluster and add it again.
+if [ "$1" = purge ]; then
+	rm -f "${DPKG_ROOT:-}/etc/lcs/lcs.conf"
+	rm -rf "${DPKG_ROOT:-}/var/lib/lcs"
+	if [ -d "${DPKG_ROOT:-}/etc/lcs" ]; then
+		rmdir --ignore-fail-on-non-empty "${DPKG_ROOT:-}/etc/lcs"
+	fi
+fi
+
+#DEBHELPER#

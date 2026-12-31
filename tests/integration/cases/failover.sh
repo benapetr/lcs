@@ -13,6 +13,8 @@ wait_for_socket node3
 wait_for_quorum node1
 wait_for_quorum node2
 wait_for_quorum node3
+# Conversion to dynamic definitions needs every member; let it finish first.
+for node in node1 node2 node3; do wait_for_admission "$node"; done
 wait_for_owner node2 node1
 
 stop_node node1

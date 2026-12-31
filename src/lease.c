@@ -63,20 +63,34 @@ uint64_t lease_next_epoch(int resource_idx)
     return epoch == UINT64_MAX ? 0 : epoch + 1;
 }
 
+static void lease_clear_grant(lease_grant_t *grant)
+{
+    grant->active = false;
+    grant->owner_node = -1;
+    grant->owner_instance_id = 0;
+    grant->lease_id = 0;
+    grant->deadline_ms = 0;
+}
+
+static void lease_release_grant(lease_grant_t *grant, uint64_t epoch)
+{
+    lease_clear_grant(grant);
+    if (epoch != UINT64_MAX && epoch + 1 > grant->promised_epoch)
+        grant->promised_epoch = epoch + 1;
+}
+
 static void lease_expire_grant(lease_grant_t *grant, uint64_t now)
 {
     if (grant->active && grant->deadline_ms && now >= grant->deadline_ms)
     {
-        grant->active = false;
-        grant->owner_node = -1;
-        grant->owner_instance_id = 0;
-        grant->lease_id = 0;
-        grant->deadline_ms = 0;
+        lease_clear_grant(grant);
     }
 }
 
 static int lease_grant_acquire(int resource_idx, int owner_idx, uint64_t owner_instance_id, uint64_t epoch, uint64_t lease_id, uint64_t deadline_ms)
 {
+    if (resource_config_is_fenced(resource_idx) || resource_grant_held(resource_idx))
+        return -1;
     resource_runtime_t *res = &g_state.resources[resource_idx];
     lease_grant_t *grant = &g_state.lease_grants[resource_idx];
     uint64_t now = lcs_now_ms();
@@ -106,6 +120,12 @@ int lease_grant_local_acquire(int resource_idx, int owner_idx, uint64_t epoch, u
 {
     if (resource_idx < 0 || (size_t)resource_idx >= g_state.cfg.resource_count || owner_idx != g_state.self_index || !cluster_local_voting_ready())
         return -1;
+    /* Moves also call this helper directly. A durable lock must not permit
+     * them to create a new grant outside the ordinary acquisition path. */
+    const lease_grant_t *grant = &g_state.lease_grants[resource_idx];
+    if (g_state.config_runtime.activation.store && !g_state.resource_generation_enabled &&
+        (!lease_identity_matches(grant, owner_idx, g_state.instance_id, epoch, lease_id) ||
+         grant->deadline_ms <= lcs_now_ms())) return -1;
     return lease_grant_acquire(resource_idx, owner_idx, g_state.instance_id, epoch, lease_id, deadline_ms);
 }
 
@@ -117,13 +137,7 @@ void lease_grant_local_release(int resource_idx, int owner_idx, uint64_t epoch, 
     lease_grant_t *grant = &g_state.lease_grants[resource_idx];
     if (lease_identity_matches(grant, owner_idx, g_state.instance_id, epoch, lease_id))
     {
-        grant->active = false;
-        grant->owner_node = -1;
-        grant->owner_instance_id = 0;
-        grant->lease_id = 0;
-        grant->deadline_ms = 0;
-        if (epoch != UINT64_MAX && epoch + 1 > grant->promised_epoch)
-            grant->promised_epoch = epoch + 1;
+        lease_release_grant(grant, epoch);
     }
 }
 
@@ -143,20 +157,19 @@ int lease_accept_message(uint16_t type, const void *payload, size_t len, int sou
     uint64_t now = lcs_now_ms();
     lease_expire_grant(grant, now);
 
-    if (res->state == LCS_RES_CONFLICT || res->state == LCS_RES_STOP_FAILED)
+    bool repaired = type == LCS_MSG_LEASE_RELEASE && res->state == LCS_RES_STOP_FAILED && res->owner_node == (int)owner_node &&
+        res->owner_instance_id == sender_instance_id && res->epoch == epoch && res->lease_id == lease_id;
+    if (res->state == LCS_RES_CONFLICT || (res->state == LCS_RES_STOP_FAILED && !repaired))
         return -1;
+    if (g_state.config_runtime.activation.store && !g_state.resource_generation_enabled &&
+        (type == LCS_MSG_LEASE_REQ || (type == LCS_MSG_LEASE_RENEW &&
+         !lease_identity_matches(grant, owner_node, sender_instance_id, epoch, lease_id)))) return -1;
 
     if (type == LCS_MSG_LEASE_RELEASE)
     {
         if (lease_identity_matches(grant, owner_node, sender_instance_id, epoch, lease_id))
         {
-            grant->active = false;
-            grant->owner_node = -1;
-            grant->owner_instance_id = 0;
-            grant->lease_id = 0;
-            grant->deadline_ms = 0;
-            if (epoch != UINT64_MAX && epoch + 1 > grant->promised_epoch)
-                grant->promised_epoch = epoch + 1;
+            lease_release_grant(grant, epoch);
         }
         if (res->owner_node == (int)owner_node &&
             res->owner_instance_id == sender_instance_id &&
@@ -172,6 +185,8 @@ int lease_accept_message(uint16_t type, const void *payload, size_t len, int sou
         return 0;
     }
 
+    if (resource_config_is_fenced((int)resource_id))
+        return -1;
     if (lease_ms != g_state.cfg.lease_ms)
         return -1;
 
@@ -254,7 +269,9 @@ int lease_apply_commit(const void *payload, size_t len, int source_node_idx, int
     res->lease_id = lease_id;
     res->owner_node = owner_node;
     res->owner_instance_id = sender_instance_id;
-    res->state = LCS_RES_ACTIVE;
+    /* A renewal says nothing about the state; the owner sends that itself. */
+    if (!same_lease || (res->state != LCS_RES_STARTING && res->state != LCS_RES_STOPPING))
+        res->state = LCS_RES_ACTIVE;
     res->lease_deadline_ms = lcs_now_ms() + remaining_ms;
     res->renew_after_ms = 0;
     res->conflict_reason[0] = '\0';
@@ -374,6 +391,13 @@ static uint16_t lease_op_message_type(lease_op_type_t type)
 
 static int lease_op_send_to_peer(int epoll_fd, lease_runtime_t *op, int node_idx)
 {
+    /* A joining host has no vote. */
+    if (!lcs_config_host_votes(&g_state.cfg, (size_t)node_idx)) return -1;
+    /* Dynamic recovery heartbeats keep transport alive before resource voting
+     * is admitted. Such a peer drops lease requests, so waiting for its timeout
+     * would consume the healthy majority's renewal window. Releases still flow. */
+    if (g_state.resource_generation_enabled && op->type != LCS_LEASE_OP_RELEASE &&
+        !g_state.peers[node_idx].voting_ready) return -1;
     unsigned char req[LCS_MAX_FRAME];
     size_t req_len = 0;
     if (lease_encode_msg(req, sizeof(req), &req_len, (uint16_t)op->resource_idx, (uint16_t)op->owner_idx, op->epoch, op->lease_id, g_state.cfg.lease_ms, g_state.instance_id) != 0)
@@ -384,25 +408,31 @@ static int lease_op_send_to_peer(int epoll_fd, lease_runtime_t *op, int node_idx
     op->rpc_ctx[node_idx].op = op;
     op->rpc_ctx[node_idx].op_id = op->id;
     op->rpc_ctx[node_idx].node_idx = node_idx;
+    op->pending_rpcs++;
     if (peer_rpc_async(epoll_fd, node_idx, lease_op_message_type(op->type),
                        req, (uint32_t)req_len, LCS_MSG_LEASE_ACK,
                        op->rpc_resp[node_idx], sizeof(op->rpc_resp[node_idx]),
                        &op->rpc_resp_len[node_idx], g_state.cfg.peer_timeout_ms,
                        lease_rpc_callback, &op->rpc_ctx[node_idx]) != 0)
+    {
+        op->pending_rpcs--;
         return -1;
-    op->pending_rpcs++;
+    }
     return 0;
 }
 
-static void lease_op_send_release_to_acked(int epoll_fd, lease_runtime_t *op)
+/* Also to hosts which have not answered yet: they may grant it later. */
+static void lease_op_release_grants(int epoll_fd, lease_runtime_t *op)
 {
     lease_grant_local_release(op->resource_idx, op->owner_idx, op->epoch, op->lease_id);
     op->type = LCS_LEASE_OP_RELEASE;
     op->pending_rpcs = 0;
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        if ((int)i == g_state.self_index || !op->acked[i])
+        bool waiting = op->rpc_ctx[i].op == op && !op->rpc_done[i];
+        if ((int)i == g_state.self_index || (!op->acked[i] && !waiting))
             continue;
+        peer_detach_rpcs_by_context(&op->rpc_ctx[i]);
         op->rpc_done[i] = false;
         op->rpc_status[i] = -1;
         op->rpc_resp_len[i] = 0;
@@ -410,9 +440,48 @@ static void lease_op_send_release_to_acked(int epoll_fd, lease_runtime_t *op)
     }
 }
 
+/* Leases granted before a change of the timing may be much shorter than the new
+ * renew_ms. Until they are gone, renew them as often as before. */
+void lease_timing_changed(uint32_t lease_ms, uint32_t renew_ms)
+{
+    uint64_t now = lcs_now_ms(), until = now + lease_ms;
+    if (now < g_state.old_timing_until_ms)
+    {
+        if (lease_ms > g_state.old_lease_ms) lease_ms = g_state.old_lease_ms;
+        if (renew_ms > g_state.old_renew_ms) renew_ms = g_state.old_renew_ms;
+    }
+    if (g_state.old_timing_until_ms < until) g_state.old_timing_until_ms = until;
+    g_state.old_lease_ms = lease_ms;
+    g_state.old_renew_ms = renew_ms;
+}
+
+static uint32_t shorter_ms(uint32_t current, uint32_t old)
+{
+    return old < current && lcs_now_ms() < g_state.old_timing_until_ms ? old : current;
+}
+
+uint32_t lease_renew_ms(void)
+{
+    return shorter_ms(g_state.cfg.renew_ms, g_state.old_renew_ms);
+}
+
+/* An unanswered renewal is repeated while the lease is still valid. */
+static uint64_t lease_op_timeout_ms(lease_op_type_t type)
+{
+    uint64_t timeout = shorter_ms(g_state.cfg.lease_ms, g_state.old_lease_ms) / 3u;
+    if (timeout < lease_renew_ms())
+        timeout = lease_renew_ms();
+    return type == LCS_LEASE_OP_RENEW && timeout < g_state.cfg.peer_timeout_ms ? timeout : g_state.cfg.peer_timeout_ms;
+}
+
 static int lease_start_operation(int epoll_fd, lease_op_type_t type, int resource_idx, int owner_idx, uint64_t epoch, uint64_t lease_id)
 {
-    if (type != LCS_LEASE_OP_RELEASE && !cluster_local_voting_ready())
+    if (g_state.config_runtime.activation.store && !g_state.resource_generation_enabled &&
+        (type == LCS_LEASE_OP_ACQUIRE || (type == LCS_LEASE_OP_RENEW &&
+         (!lease_identity_matches(&g_state.lease_grants[resource_idx], (uint16_t)owner_idx, g_state.instance_id, epoch, lease_id) ||
+          g_state.lease_grants[resource_idx].deadline_ms <= lcs_now_ms())))) return -1;
+    if (type != LCS_LEASE_OP_RELEASE &&
+        (!cluster_local_voting_ready() || resource_config_is_fenced(resource_idx) || resource_grant_held(resource_idx)))
         return -1;
 
     lease_runtime_t *op = lease_op_alloc(resource_idx, type);
@@ -426,7 +495,7 @@ static int lease_start_operation(int epoll_fd, lease_op_type_t type, int resourc
     op->votes = 1;
     uint64_t now = lcs_now_ms();
     op->grant_deadline_ms = type == LCS_LEASE_OP_RELEASE ? 0 : now + g_state.cfg.lease_ms;
-    op->deadline_ms = now + g_state.cfg.peer_timeout_ms;
+    op->deadline_ms = now + lease_op_timeout_ms(type);
     if (type == LCS_LEASE_OP_RELEASE)
     {
         lease_grant_local_release(resource_idx, owner_idx, epoch, lease_id);
@@ -460,7 +529,13 @@ int lease_start_acquire(int resource_idx, int owner_idx, uint64_t epoch, uint64_
 int lease_start_renew(int resource_idx, int epoll_fd)
 {
     resource_runtime_t *res = &g_state.resources[resource_idx];
-    return lease_start_operation(epoll_fd, LCS_LEASE_OP_RENEW, resource_idx, g_state.self_index, res->epoch, res->lease_id);
+    if (lease_start_operation(epoll_fd, LCS_LEASE_OP_RENEW, resource_idx, g_state.self_index, res->epoch, res->lease_id) != 0)
+        return -1;
+    /* After lease_ms was reduced, this request shortens the grants of others. */
+    uint64_t deadline = lcs_now_ms() + g_state.cfg.lease_ms;
+    if (res->lease_deadline_ms > deadline)
+        res->lease_deadline_ms = deadline;
+    return 0;
 }
 
 static void lease_process_result(lease_runtime_t *op)
@@ -479,13 +554,24 @@ static void lease_process_result(lease_runtime_t *op)
     }
 }
 
+static uint64_t lease_op_next_renewal(const lease_runtime_t *op)
+{
+    return op->grant_deadline_ms - g_state.cfg.lease_ms + g_state.cfg.renew_ms;
+}
+
+/* One silent host must not use up the lease of a resource which a majority agreed on. */
+static bool lease_op_agreed(const lease_runtime_t *op)
+{
+    return op->type != LCS_LEASE_OP_RELEASE && (uint32_t)op->votes >= g_state.quorum_needed;
+}
+
 static void lease_finish_acquire(int epoll_fd, lease_runtime_t *op)
 {
     resource_runtime_t *res = &g_state.resources[op->resource_idx];
     if (!cluster_has_quorum())
     {
         lcs_log_warn("discarding lease acquire for resource %s epoch=%llu because quorum is lost", g_state.cfg.resources[op->resource_idx].name, (unsigned long long)op->epoch);
-        lease_op_send_release_to_acked(epoll_fd, op);
+        lease_op_release_grants(epoll_fd, op);
         res->next_activation_attempt_ms = lcs_now_ms() + lcs_jittered_delay_ms(g_state.cfg.renew_ms);
         if (op->pending_rpcs > 0)
             return;
@@ -506,7 +592,7 @@ static void lease_finish_acquire(int epoll_fd, lease_runtime_t *op)
                      (unsigned long long)op->epoch, (unsigned)res->state,
                      cluster_node_name_or_none(res->owner_node),
                      (unsigned long long)res->epoch);
-        lease_op_send_release_to_acked(epoll_fd, op);
+        lease_op_release_grants(epoll_fd, op);
         if (op->pending_rpcs > 0)
             return;
         lease_op_clear(op);
@@ -518,7 +604,7 @@ static void lease_finish_acquire(int epoll_fd, lease_runtime_t *op)
         if (!op->grant_deadline_ms || now >= op->grant_deadline_ms)
         {
             lcs_log_warn("discarding expired lease acquire result for resource %s epoch=%llu", g_state.cfg.resources[op->resource_idx].name, (unsigned long long)op->epoch);
-            lease_op_send_release_to_acked(epoll_fd, op);
+            lease_op_release_grants(epoll_fd, op);
             res->next_activation_attempt_ms = now + lcs_jittered_delay_ms(g_state.cfg.renew_ms);
             if (op->pending_rpcs > 0)
                 return;
@@ -531,7 +617,7 @@ static void lease_finish_acquire(int epoll_fd, lease_runtime_t *op)
         res->owner_instance_id = g_state.instance_id;
         res->state = LCS_RES_ACTIVE;
         res->lease_deadline_ms = op->grant_deadline_ms;
-        res->renew_after_ms = now + g_state.cfg.renew_ms;
+        res->renew_after_ms = lease_op_next_renewal(op);
         res->conflict_reason[0] = '\0';
         lcs_log_debug("lease acquired for resource %s epoch=%llu votes=%d need=%u", g_state.cfg.resources[op->resource_idx].name, (unsigned long long)op->epoch, op->votes, g_state.quorum_needed);
         lease_broadcast_commit(epoll_fd, op->resource_idx, op->owner_idx, op->epoch, op->lease_id, op->grant_deadline_ms);
@@ -548,7 +634,7 @@ static void lease_finish_acquire(int epoll_fd, lease_runtime_t *op)
         /* Keep the attempted epoch in the private voter promise, not in the
          * resource snapshot. A current owner may still hold an older lease
          * with a different majority and must remain observable. */
-        lease_op_send_release_to_acked(epoll_fd, op);
+        lease_op_release_grants(epoll_fd, op);
         res->next_activation_attempt_ms = lcs_now_ms() + lcs_jittered_delay_ms(g_state.cfg.renew_ms);
         if (op->pending_rpcs > 0)
             return;
@@ -569,6 +655,15 @@ static void lease_finish_renew(int epoll_fd, lease_runtime_t *op)
         lease_op_clear(op);
         return;
     }
+    /* Peers may switch to new definitions slightly earlier and take the
+     * majority with them. The granted lease stays valid until its deadline. */
+    if (now < res->lease_deadline_ms && (cluster_quorum_returns() || (g_state.config_application_fenced &&
+        (!cluster_has_quorum() || op->votes < (int)g_state.quorum_needed))))
+    {
+        res->renew_after_ms = now + lease_renew_ms();
+        lease_op_clear(op);
+        return;
+    }
     if (!cluster_has_quorum())
     {
         lcs_log_warn("dropping resource %s because quorum is lost", g_state.cfg.resources[op->resource_idx].name);
@@ -581,7 +676,7 @@ static void lease_finish_renew(int epoll_fd, lease_runtime_t *op)
         if (op->grant_deadline_ms && now < op->grant_deadline_ms)
         {
             res->lease_deadline_ms = op->grant_deadline_ms;
-            res->renew_after_ms = now + g_state.cfg.renew_ms;
+            res->renew_after_ms = lease_op_next_renewal(op);
             lcs_log_debug("renewed resource %s lease epoch=%llu votes=%d", g_state.cfg.resources[op->resource_idx].name, (unsigned long long)op->epoch, op->votes);
             lease_broadcast_commit(epoll_fd, op->resource_idx, op->owner_idx, op->epoch, op->lease_id, op->grant_deadline_ms);
         } else
@@ -589,13 +684,13 @@ static void lease_finish_renew(int epoll_fd, lease_runtime_t *op)
             lcs_log_warn("dropping resource %s because renewed grants expired before completion", g_state.cfg.resources[op->resource_idx].name);
             resources_drop_local(op->resource_idx, epoll_fd);
         }
-    } else if (now + g_state.cfg.renew_ms >= res->lease_deadline_ms)
+    } else if (now + lease_renew_ms() >= res->lease_deadline_ms)
     {
         lcs_log_warn("dropping resource %s because lease renewal failed", g_state.cfg.resources[op->resource_idx].name);
         resources_drop_local(op->resource_idx, epoll_fd);
     } else
     {
-        res->renew_after_ms = now + g_state.cfg.renew_ms;
+        res->renew_after_ms = op->grant_deadline_ms - g_state.cfg.lease_ms + lease_renew_ms();
     }
     lease_op_clear(op);
 }
@@ -651,11 +746,10 @@ void lease_process_operations(int epoll_fd)
             (uint32_t)op->votes >= g_state.quorum_needed)
             lease_finish_release(epoll_fd, op, false);
 
-        // if there are still waiting for RPC results from other cluster members and we haven't reached the deadline, wait longer
-        if (op->pending_rpcs > 0 && op->deadline_ms && now < op->deadline_ms)
+        // wait for other cluster members until a majority agreed or the deadline is reached
+        if (!lease_op_agreed(op) && op->pending_rpcs > 0 && op->deadline_ms && now < op->deadline_ms)
             continue;
-        
-        // if we have reached the deadline or got all RPC results, process the result
+
         if (op->type == LCS_LEASE_OP_ACQUIRE)
             lease_finish_acquire(epoll_fd, op);
         else if (op->type == LCS_LEASE_OP_RENEW)
@@ -770,6 +864,28 @@ int lease_complete_owner_release(int resource_idx, int owner_idx, uint64_t epoch
     return 1;
 }
 
+static void clear_remote_owner(resource_runtime_t *res)
+{
+    res->owner_node = -1;
+    res->owner_instance_id = 0;
+    res->state = LCS_RES_STOPPED;
+    res->lease_id = 0;
+    res->lease_deadline_ms = 0;
+    res->renew_after_ms = 0;
+    res->failover_pending = true;
+    res->conflict_reason[0] = '\0';
+}
+
+void lease_forget_host(int node_idx)
+{
+    for (size_t i = 0; i < g_state.cfg.resource_count; i++)
+        if (g_state.resources[i].owner_node == node_idx)
+        {
+            lcs_log_info("resource %s was last owned by a removed host", g_state.cfg.resources[i].name);
+            clear_remote_owner(&g_state.resources[i]);
+        }
+}
+
 void lease_expire_remote(void)
 {
     uint64_t now = lcs_now_ms();
@@ -793,13 +909,6 @@ void lease_expire_remote(void)
                      (unsigned long long)res->epoch,
                      res->lease_deadline_ms && now > res->lease_deadline_ms ?
                      (unsigned long long)(now - res->lease_deadline_ms) : 0ull);
-        res->owner_node = -1;
-        res->owner_instance_id = 0;
-        res->state = LCS_RES_STOPPED;
-        res->lease_id = 0;
-        res->lease_deadline_ms = 0;
-        res->renew_after_ms = 0;
-        res->failover_pending = true;
-        res->conflict_reason[0] = '\0';
+        clear_remote_owner(res);
     }
 }

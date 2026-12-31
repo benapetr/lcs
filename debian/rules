@@ -14,7 +14,7 @@ override_dh_auto_install:
 	install -m 0644 packaging/lcsd.service $(CURDIR)/debian/lcs/lib/systemd/system/lcsd.service
 
 override_dh_installsystemd:
-	dh_installsystemd --no-enable --no-start
+	dh_installsystemd --no-enable --no-start --restart-after-upgrade
 
 override_dh_auto_clean:
 	$(MAKE) clean

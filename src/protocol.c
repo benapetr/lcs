@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 static uint32_t g_seq = 1;
@@ -43,6 +44,8 @@ const char *lcs_peer_protocol_release(uint16_t version)
     {
         case 5:
             return "1.1.0";
+        case 6:
+            return "1.2.0";
         default:
             return NULL;
     }
@@ -86,31 +89,34 @@ static ssize_t write_full(int fd, const void *buf, size_t len)
     size_t done = 0;
     while (done < len)
     {
-        ssize_t n = write(fd, p + done, len - done);
+        /* A closed connection is an error, not a signal which ends the program. */
+        ssize_t n = send(fd, p + done, len - done, MSG_NOSIGNAL);
         if (n < 0)
+        {
+            set_protocol_error("cannot send: %s", strerror(errno));
             return -1;
+        }
 
         done += (size_t)n;
     }
     return (ssize_t)done;
 }
 
-int lcs_read_frame(int fd, lcs_frame_header_t *hdr, void *payload, size_t payload_cap)
+void lcs_encode_frame_header(void *encoded, uint16_t type, uint32_t seq, uint32_t length)
 {
-    set_protocol_error("no protocol error");
     lcs_frame_header_t wire;
-    ssize_t n = read_full(fd, &wire, sizeof(wire));
-    if (n <= 0)
-    {
-        if (n == 0)
-        {
-            set_protocol_error("connection closed while reading frame header");
-        } else
-        {
-            set_protocol_error("failed to read frame header: %s", strerror(errno));
-        }
-        return (int)n;
-    }
+    wire.magic = htonl(LCS_PROTO_MAGIC);
+    wire.type = htons(type);
+    wire.flags = 0;
+    wire.length = htonl(length);
+    wire.seq = htonl(seq);
+    memcpy(encoded, &wire, sizeof(wire));
+}
+
+int lcs_decode_frame_header(const void *encoded, lcs_frame_header_t *hdr, size_t payload_cap)
+{
+    lcs_frame_header_t wire;
+    memcpy(&wire, encoded, sizeof(wire));
     hdr->magic = ntohl(wire.magic);
     hdr->type = ntohs(wire.type);
     hdr->flags = ntohs(wire.flags);
@@ -136,6 +142,27 @@ int lcs_read_frame(int fd, lcs_frame_header_t *hdr, void *payload, size_t payloa
         set_protocol_error("frame payload exceeds receive buffer: %u bytes, buffer %zu", hdr->length, payload_cap);
         return -1;
     }
+    return 0;
+}
+
+int lcs_read_frame(int fd, lcs_frame_header_t *hdr, void *payload, size_t payload_cap)
+{
+    set_protocol_error("no protocol error");
+    lcs_frame_header_t wire;
+    ssize_t n = read_full(fd, &wire, sizeof(wire));
+    if (n <= 0)
+    {
+        if (n == 0)
+        {
+            set_protocol_error("connection closed while reading frame header");
+        } else
+        {
+            set_protocol_error("failed to read frame header: %s", strerror(errno));
+        }
+        return (int)n;
+    }
+    if (lcs_decode_frame_header(&wire, hdr, payload_cap) != 0)
+        return -1;
     if (hdr->length == 0)
         return 1;
 
@@ -158,13 +185,9 @@ int lcs_write_frame(int fd, uint16_t type, uint32_t seq, const void *payload, ui
 {
     if (length > LCS_MAX_FRAME)
         return -1;
-    lcs_frame_header_t wire;
-    wire.magic = htonl(LCS_PROTO_MAGIC);
-    wire.type = htons(type);
-    wire.flags = 0;
-    wire.length = htonl(length);
-    wire.seq = htonl(seq);
-    if (write_full(fd, &wire, sizeof(wire)) != (ssize_t)sizeof(wire))
+    unsigned char wire[sizeof(lcs_frame_header_t)];
+    lcs_encode_frame_header(wire, type, seq, length);
+    if (write_full(fd, wire, sizeof(wire)) != (ssize_t)sizeof(wire))
         return -1;
 
     if (length && write_full(fd, payload, length) != (ssize_t)length)
@@ -175,6 +198,7 @@ int lcs_write_frame(int fd, uint16_t type, uint32_t seq, const void *payload, ui
 
 uint32_t lcs_next_seq(void)
 {
+    if (!g_seq) g_seq = 1; /* Receivers refuse 0. */
     return g_seq++;
 }
 
@@ -278,7 +302,7 @@ int lcs_decode_status_header(lcs_buf_reader_t *r, uint16_t *node_count,
 {
     uint16_t local_version = 0;
     if (lcs_buf_get_u16(r, &local_version) != 0 ||
-        local_version != LCS_LOCAL_PROTO_VERSION)
+        (local_version != LCS_LOCAL_PROTO_VERSION && local_version != 1004))
         return -1;
     return lcs_buf_get_u16(r, node_count) ||
            lcs_buf_get_u16(r, resource_count) ||
@@ -485,6 +509,21 @@ int lcs_buf_get_fixed_string(lcs_buf_reader_t *r, char *dst, size_t dst_len, siz
     size_t n = width < dst_len - 1 ? width : dst_len - 1;
     memcpy(dst, r->data + r->off, n);
     dst[n] = '\0';
+    r->off += width;
+    return 0;
+}
+
+int lcs_buf_get_padded_string(lcs_buf_reader_t *r, char *dst, size_t width)
+{
+    if (r->off > r->len || width > r->len - r->off)
+        return -1;
+    const unsigned char *start = r->data + r->off, *end = memchr(start, 0, width);
+    if (!end)
+        return -1;
+    for (const unsigned char *p = end; p < start + width; p++)
+        if (*p)
+            return -1;
+    memcpy(dst, start, width);
     r->off += width;
     return 0;
 }

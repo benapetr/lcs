@@ -38,6 +38,9 @@ uint64_t lcs_jittered_delay_ms(uint32_t base_ms)
     return base_ms;
 }
 
+static bool quorum_returns;
+bool cluster_quorum_returns(void) { return quorum_returns; }
+
 int cluster_has_quorum(void)
 {
     return quorum_available;
@@ -292,6 +295,63 @@ static void test_acquire_commits_after_majority(void)
     assert(commit_count == 1);
 }
 
+static void test_majority_does_not_wait_for_silent_host(void)
+{
+    initialize_state();
+    assert(lease_start_acquire(0, 0, 1, 11, -1) == 0);
+    fake_now_ms += 20;
+    finish_rpc(1, 0);
+    lease_process_operations(-1);
+    assert(!lease_operation_active(0) && activation_count == 1 && commit_count == 1);
+    assert(!pending[2].active);
+    assert(g_state.resources[0].lease_deadline_ms == 6000);
+    assert(g_state.resources[0].renew_after_ms == 2000);
+
+    fake_now_ms = 2000;
+    assert(lease_start_renew(0, -1) == 0);
+    fake_now_ms += 20;
+    lease_process_operations(-1);
+    assert(lease_operation_active(0) && commit_count == 1);
+    finish_rpc(1, 0);
+    lease_process_operations(-1);
+    assert(!lease_operation_active(0) && commit_count == 2 && drop_count == 0);
+    assert(g_state.resources[0].lease_deadline_ms == 7000);
+    assert(g_state.resources[0].renew_after_ms == 3000);
+}
+
+static void test_unanswered_renewal_is_repeated_in_time(void)
+{
+    initialize_state();
+    g_state.cfg.peer_timeout_ms = g_state.cfg.lease_ms;
+    establish_local_ownership(5000);
+    assert(lease_start_renew(0, -1) == 0);
+    finish_rpc(1, -1);
+    lease_process_operations(-1);
+    assert(lease_operation_active(0));
+    fake_now_ms += 1700;
+    lease_process_operations(-1);
+    assert(!lease_operation_active(0) && drop_count == 0);
+    assert(g_state.resources[0].lease_deadline_ms == 5000);
+    assert(g_state.resources[0].renew_after_ms <= fake_now_ms);
+    assert(lease_start_renew(0, -1) == 0);
+    finish_rpc(1, 0);
+    lease_process_operations(-1);
+    assert(!lease_operation_active(0) && drop_count == 0);
+    assert(g_state.resources[0].lease_deadline_ms == fake_now_ms + g_state.cfg.lease_ms);
+}
+
+static void test_discarded_acquire_is_released_on_silent_host(void)
+{
+    initialize_state();
+    assert(lease_start_acquire(0, 0, 1, 11, -1) == 0);
+    finish_rpc(1, 0);
+    quorum_available = false;
+    lease_process_operations(-1);
+    assert(activation_count == 0);
+    assert(pending[1].active && pending[1].type == LCS_MSG_LEASE_RELEASE);
+    assert(pending[2].active && pending[2].type == LCS_MSG_LEASE_RELEASE);
+}
+
 static void test_failed_renew_does_not_extend_owner_deadline(void)
 {
     initialize_state();
@@ -313,6 +373,30 @@ static void test_failed_renew_does_not_extend_owner_deadline(void)
     lease_process_operations(-1);
     assert(drop_count == 1);
     assert(g_state.resources[0].state == LCS_RES_STOPPED);
+}
+
+/* Without quorum a renewal drops the resource, unless the others are about to
+ * follow a change of the configuration, and the lease still lasts. */
+static void test_renewal_without_quorum(void)
+{
+    for (int returns = 0; returns < 2; returns++)
+    {
+        initialize_state();
+        establish_local_ownership(4000);
+        assert(lease_start_renew(0, -1) == 0);
+        quorum_available = 0; quorum_returns = returns;
+        finish_rpc(1, -1);
+        finish_rpc(2, -1);
+        lease_process_operations(-1);
+        assert(drop_count == !returns);
+    }
+    quorum_available = 1;
+    assert(lease_start_renew(0, -1) == 0);
+    quorum_available = 0;
+    fake_now_ms = 4000;
+    lease_process_operations(-1);
+    assert(drop_count == 1);
+    quorum_returns = false; quorum_available = 1;
 }
 
 static void test_slow_majority_uses_operation_deadline(void)
@@ -434,11 +518,113 @@ static void test_lost_quorum_and_expired_acquires_preserve_observation(void)
     }
 }
 
+static void test_frozen_lock_blocks_acquire_but_preserves_renewal(void)
+{
+    initialize_state();
+    lcs_config_store_t store = {0}; g_state.config_runtime.activation.store = &store;
+    assert(lease_start_acquire(0, 0, 1, 11, -1) < 0);
+    assert(lease_grant_local_acquire(0, 0, 1, 11, fake_now_ms + 5000) < 0);
+    assert(!active_operation() && !pending[1].active && !pending[2].active);
+    establish_local_ownership(fake_now_ms + 5000);
+    assert(!lease_start_renew(0, -1));
+    assert(active_operation() && pending[1].active && pending[2].active);
+    finish_rpc(1, 0); finish_rpc(2, 0); lease_process_operations(-1);
+    assert(!active_operation() && g_state.resources[0].state == LCS_RES_ACTIVE);
+    g_state.resources[0].lease_id = 78;
+    assert(lease_start_renew(0, -1) < 0);
+    g_state.resources[0].lease_id = 77;
+    fake_now_ms = g_state.lease_grants[0].deadline_ms;
+    assert(lease_start_renew(0, -1) < 0);
+    assert(!active_operation() && g_state.lease_grants[0].promised_epoch == 7);
+}
+
+/* The request shortens the grants of the others, whether or not they answer. */
+static void test_reduced_lease_binds_owner_before_others(void)
+{
+    initialize_state();
+    establish_local_ownership(fake_now_ms + 5000);
+    g_state.cfg.lease_ms = 1000; g_state.cfg.renew_ms = 200;
+    assert(lease_start_renew(0, -1) == 0);
+    assert(g_state.resources[0].lease_deadline_ms == fake_now_ms + 1000);
+    assert(g_state.lease_grants[0].deadline_ms == fake_now_ms + 1000);
+}
+
+/* A longer renew_ms does not apply to a lease which still has the old length. */
+static void test_longer_timing_keeps_short_lease(void)
+{
+    initialize_state();
+    establish_local_ownership(fake_now_ms + 1200);
+    g_state.cfg.lease_ms = 9000; g_state.cfg.renew_ms = 1000; g_state.cfg.peer_timeout_ms = 5000;
+    lease_timing_changed(1200, 250);
+    /* The others refuse while they still switch. */
+    fake_now_ms += 300;
+    assert(lease_start_renew(0, -1) == 0);
+    finish_rpc(1, -1); finish_rpc(2, -1); lease_process_operations(-1);
+    assert(!lease_operation_active(0) && drop_count == 0);
+    assert(g_state.resources[0].renew_after_ms == fake_now_ms + 250);
+    /* One does not answer. */
+    fake_now_ms += 250;
+    assert(lease_start_renew(0, -1) == 0);
+    finish_rpc(1, -1);
+    fake_now_ms += 390;
+    lease_process_operations(-1);
+    assert(lease_operation_active(0));
+    fake_now_ms += 10;
+    lease_process_operations(-1);
+    /* 250 ms before its end the lease is given up, as with the old timing. */
+    assert(!lease_operation_active(0) && drop_count == 1);
+}
+
+static void test_repeated_timing_changes(void)
+{
+    initialize_state();
+    lease_timing_changed(1200, 250);
+    assert(lease_renew_ms() == 250);
+    /* A second change meanwhile does not forget the shorter values. */
+    g_state.cfg.renew_ms = 2000;
+    lease_timing_changed(9000, 1000);
+    assert(lease_renew_ms() == 250);
+    fake_now_ms += 9000;
+    assert(lease_renew_ms() == 2000);
+    /* A shorter interval applies at once. */
+    g_state.cfg.renew_ms = 300;
+    lease_timing_changed(9000, 2000);
+    assert(lease_renew_ms() == 300);
+}
+
+static void test_dynamic_recovery_does_not_delay_renewal(void)
+{
+    initialize_state();
+    g_state.resource_generation_enabled = true;
+    g_state.peers[1].voting_ready = true;
+    g_state.peers[2].voting_ready = false;
+    establish_local_ownership(fake_now_ms + 5000);
+    assert(!lease_start_renew(0, -1));
+    assert(pending[1].active && !pending[2].active);
+    finish_rpc(1, 0); lease_process_operations(-1);
+    assert(!active_operation() && g_state.resources[0].state == LCS_RES_ACTIVE);
+    assert(commit_count == 1 && drop_count == 0);
+    lease_release_majority(0, 0, g_state.resources[0].epoch, g_state.resources[0].lease_id, -1);
+    assert(pending[1].active && pending[2].active);
+    assert(pending[2].type == LCS_MSG_LEASE_RELEASE);
+    finish_rpc(1, 0); finish_rpc(2, 0); lease_process_operations(-1);
+    assert(!active_operation());
+}
+
 int main(void)
 {
+    test_dynamic_recovery_does_not_delay_renewal();
+    test_reduced_lease_binds_owner_before_others();
+    test_longer_timing_keeps_short_lease();
+    test_repeated_timing_changes();
+    test_frozen_lock_blocks_acquire_but_preserves_renewal();
     test_acquire_requires_processed_majority();
     test_acquire_commits_after_majority();
+    test_majority_does_not_wait_for_silent_host();
+    test_unanswered_renewal_is_repeated_in_time();
+    test_discarded_acquire_is_released_on_silent_host();
     test_failed_renew_does_not_extend_owner_deadline();
+    test_renewal_without_quorum();
     test_slow_majority_uses_operation_deadline();
     test_failed_acquire_preserves_committed_epoch();
     test_commit_during_unsuccessful_acquire_preserves_promise();

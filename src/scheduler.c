@@ -5,6 +5,8 @@
 
 #include "group.h"
 #include "config_reload.h"
+#include "config_peer.h"
+#include "config_manager.h"
 #include "lease.h"
 #include "cli_server.h"
 #include "log.h"
@@ -16,32 +18,12 @@
 #include <errno.h>
 #include <string.h>
 #include <sys/epoll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include "util.h"
 
 static int scheduler_is_peer_event(uint32_t event_id)
 {
     return event_id == LCS_EPOLL_PEER || (event_id >= LCS_EPOLL_PEER_CONN_BASE && event_id < LCS_EPOLL_HANDSHAKE_BASE + LCS_HANDSHAKE_MAX);
-}
-
-static void scheduler_handle_metrics_clients(const scheduler_t *sched)
-{
-    if (sched->metrics_fd < 0)
-        return;
-    for (;;)
-    {
-        int client = accept4(sched->metrics_fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
-        if (client < 0)
-        {
-            if (errno != EAGAIN && errno != EWOULDBLOCK)
-                lcs_log_debug("metrics accept failed: %s", strerror(errno));
-            break;
-        }
-        lcs_metrics_handle_client(client);
-        close(client);
-    }
 }
 
 static void scheduler_dispatch_event(const scheduler_t *sched, const struct epoll_event *ev)
@@ -57,14 +39,13 @@ static void scheduler_dispatch_event(const scheduler_t *sched, const struct epol
         cli_server_pump_epoll_event(sched->epoll_fd, ev);
         return;
     }
-
-    if (!(ev->events & EPOLLIN))
+    if (lcs_metrics_is_event(event_id))
+    {
+        lcs_metrics_event(sched->epoll_fd, sched->metrics_fd, ev);
         return;
-        
-    if (event_id == LCS_EPOLL_CLI_SERVER_LISTENER)
+    }
+    if (event_id == LCS_EPOLL_CLI_SERVER_LISTENER && (ev->events & EPOLLIN))
         cli_server_accept(sched->epoll_fd, sched->cli_server_fd);
-    else if (event_id == LCS_EPOLL_METRICS)
-        scheduler_handle_metrics_clients(sched);
 }
 
 void scheduler_exec_subsystems(const scheduler_t *sched)
@@ -73,8 +54,17 @@ void scheduler_exec_subsystems(const scheduler_t *sched)
     bool run_placement = !g_state.next_placement_ms || now >= g_state.next_placement_ms;
 
     peer_poll(sched->epoll_fd);
+    if (config_manager_enabled())
+    {
+        handshake_expire(sched->epoll_fd); cli_server_expire(sched->epoll_fd);
+        config_peer_process(sched->epoll_fd);
+        config_manager_process(sched->epoll_fd);
+        if (config_manager_recovering() || config_manager_failed()) return;
+    }
     resources_process_vip_operations(sched->epoll_fd);
+    resources_check_vips();
     resources_process_service_operations(sched->epoll_fd);
+    resources_retry_failed_stops(sched->epoll_fd);
     resources_progress_handoffs(sched->epoll_fd);
     resources_progress_startup_cleanup(sched->epoll_fd);
     handshake_expire(sched->epoll_fd);
@@ -85,10 +75,17 @@ void scheduler_exec_subsystems(const scheduler_t *sched)
     resources_process_hooks(sched->epoll_fd);
     resources_maintain_owned_leases(sched->epoll_fd);
     config_reload_process(sched->epoll_fd);
-    if (run_placement && !config_reload_in_progress())
+    if (!config_manager_enabled())
+    {
+        config_peer_process(sched->epoll_fd);
+        config_manager_process(sched->epoll_fd);
+        if (config_manager_recovering() || config_manager_failed()) return;
+    }
+    if (run_placement && !config_reload_in_progress() && !config_manager_placement_paused())
     {
         g_state.next_placement_ms = now + LCS_PLACEMENT_INTERVAL_MS;
         resources_auto_place(sched->epoll_fd);
+        if (config_manager_applying()) return; /* Only failover while a change waits. */
         resources_home_rebalance(sched->epoll_fd);
         group_rebalance(sched->epoll_fd);
     }
@@ -112,6 +109,7 @@ int scheduler_run_once(const scheduler_t *sched)
     for (int i = 0; i < rc; i++)
         scheduler_dispatch_event(sched, &events[i]);
 
+    lcs_metrics_expire();
     scheduler_exec_subsystems(sched);
     return 0;
 }
@@ -128,19 +126,22 @@ int scheduler_run_shutdown_once(const scheduler_t *sched)
         return -1;
     }
     for (int i = 0; i < rc; i++)
-    {
-        if (scheduler_is_peer_event(events[i].data.u32))
-            scheduler_dispatch_event(sched, &events[i]);
-    }
+        scheduler_dispatch_event(sched, &events[i]);
+    lcs_metrics_expire();
+    cli_server_expire(sched->epoll_fd);
 
     peer_poll(sched->epoll_fd);
     handshake_expire(sched->epoll_fd);
     lease_process_operations(sched->epoll_fd);
     resources_process_vip_operations(sched->epoll_fd);
+    resources_check_vips();
     resources_process_service_operations(sched->epoll_fd);
+    resources_retry_failed_stops(sched->epoll_fd);
     resources_progress_handoffs(sched->epoll_fd);
     resources_process_hooks(sched->epoll_fd);
     resources_progress_graceful_shutdown(sched->epoll_fd);
     resources_maintain_owned_leases(sched->epoll_fd);
+    config_peer_shutdown_process();
+    config_manager_shutdown_process();
     return 0;
 }

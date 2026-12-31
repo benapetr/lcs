@@ -34,7 +34,30 @@ Systemd service resources use D-Bus through sd-bus and are enabled by default on
 
 Copy resulting lcs and lcsd to /usr/local/bin or install precompiled package
 
-lcsd looks for config by default in /etc/lcs/lcs.conf, simple config looks like this (see examples/ for more complex setups)
+lcsd looks for config by default in /etc/lcs/lcs.conf. The same three lines are enough on every host:
+
+```
+[cluster]
+name = demo
+secret = something        # optional, must be the same everywhere
+```
+
+Start lcsd on all hosts. They wait until they are told which cluster they belong to. On one of them run
+
+```
+lcs cluster init
+lcs host add server2
+lcs host add server3 role=quorum-only
+lcs resource create vip1 vip address=192.168.10.50/24 interface=eth0
+lcs status
+```
+
+See the manual for [removing and replacing hosts](docs/manual.md#hosts) and for [recovery](docs/manual.md#recovery).
+
+## Listing hosts in the configuration file
+
+Clusters can also be described completely in the file, as in versions before 1.2. LCS imports such
+a file once and manages hosts and resources with the commands above afterwards. Simple config looks like this (see examples/ for more complex setups)
 
 ```
 # Comments starting with # or ; are supported on whole lines and after values
@@ -98,7 +121,7 @@ lcs tool can be used to display cluster status, list resources, run simple monit
 # lcs status
 Cluster
   quorum: yes (3 votes, need 2, membership for 2h 13m 04s)
-  protocol: 1.1.0 (wire 5)
+  protocol: 1.2.0 (wire 6)
 Nodes
   node1 role=full-member state=online (self)
   node2 role=full-member state=online
@@ -111,7 +134,7 @@ Use `--json` with CLI commands when integrating with automation:
 
 ```
 # lcs --json status
-{"cluster":{"quorum":true,"votes_seen":3,"quorum_needed":2,"membership_seconds":7984,"effective_protocol":5,"effective_protocol_release":"1.1.0"},"nodes":[{"id":0,"name":"node1","role":"full-member","state":"online","self":true}],"resources":[{"id":0,"name":"vip1","type":"vip","state":"active","owner":"node1","epoch":11,"lease_id":42,"address":"192.168.6.70/24","interface":"enX0","group":"service","priority":1,"disabled":false}]}
+{"cluster":{"quorum":true,"votes_seen":3,"quorum_needed":2,"membership_seconds":7984,"effective_protocol":6,"effective_protocol_release":"1.2.0"},"nodes":[{"id":0,"name":"node1","role":"full-member","state":"online","self":true}],"resources":[{"id":0,"name":"vip1","type":"vip","state":"active","owner":"node1","epoch":11,"lease_id":42,"address":"192.168.6.70/24","interface":"enX0","group":"service","priority":1,"disabled":false}]}
 
 # lcs --json resource list
 {"resources":[{"name":"vip1","type":"vip","state":"active","owner":"node1","address":"192.168.6.70/24","interface":"enX0","disabled":false}]}

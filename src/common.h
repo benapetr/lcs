@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define LCS_VERSION "1.1.1"
+#define LCS_VERSION "1.2.0"
 
 #ifdef HAVE_SYSTEMD
 #define LCS_SYSTEMD_SUPPORT 1
@@ -23,6 +23,7 @@
 #define LCS_MAX_GROUPS 32
 #define LCS_MAX_RESOURCE_DEPS 8
 #define LCS_NAME_MAX 63
+#define LCS_UUID_SIZE 37 /* Lowercase RFC 9562 text including NUL. */
 #define LCS_ADDR_MAX 127
 #define LCS_PATH_MAX 255
 #define LCS_REASON_MAX 127
@@ -49,6 +50,7 @@ typedef enum
 {
     LCS_NODE_FULL = 1,
     LCS_NODE_QUORUM_ONLY = 2,
+    LCS_NODE_JOINING = 3, /* Synchronizing; neither votes nor hosts resources. */
 } lcs_node_role_t;
 
 typedef enum
@@ -66,6 +68,7 @@ typedef enum
     LCS_RES_STARTING = 3,
     LCS_RES_STOPPING = 4,
     LCS_RES_STOP_FAILED = 5,
+    LCS_RES_START_FAILED = 6,
 } lcs_resource_state_t;
 
 typedef enum
@@ -101,6 +104,8 @@ static inline const char *lcs_resource_state_name(lcs_resource_state_t state)
             return "starting";
         case LCS_RES_STOPPING:
             return "stopping";
+        case LCS_RES_START_FAILED:
+            return "start_failed";
         case LCS_RES_STOP_FAILED:
             return "stop_failed";
         default:

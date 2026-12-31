@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Petr Bena <petr@bena.rocks>
 
 #include "util.h"
+#include "common.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -10,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -44,6 +46,18 @@ int lcs_parse_u16(const char *s, uint16_t *out)
         return -1;
     *out = (uint16_t)v;
     return 0;
+}
+
+/* The bytes of the UTF-8 character at p, or 0 if there is none. */
+size_t lcs_utf8_length(const unsigned char *p)
+{
+    if (*p < 0x80) return 1;
+    size_t length = *p >= 0xc2 && *p <= 0xdf ? 2 : (*p & 0xf0) == 0xe0 ? 3 : *p >= 0xf0 && *p <= 0xf4 ? 4 : 0;
+    for (size_t i = 1; i < length; i++)
+        if ((p[i] & 0xc0) != 0x80) return 0;
+    /* Overlong forms, surrogates, and values above U+10FFFF. */
+    if ((*p == 0xe0 && p[1] < 0xa0) || (*p == 0xed && p[1] > 0x9f) || (*p == 0xf0 && p[1] < 0x90) || (*p == 0xf4 && p[1] > 0x8f)) return 0;
+    return length;
 }
 
 int lcs_valid_name(const char *s)
@@ -85,6 +99,34 @@ uint64_t lcs_random_u64(void)
     return ((uint64_t)getpid() << 32) ^ (uint64_t)time(NULL);
 }
 
+int lcs_random_uuid(char *uuid, size_t len)
+{
+    unsigned char b[16];
+    ssize_t n;
+    do { n = getrandom(b, sizeof(b), GRND_NONBLOCK); } while (n < 0 && errno == EINTR);
+    if (len < LCS_UUID_SIZE || n != (ssize_t)sizeof(b))
+        return -1;
+    b[6] = (unsigned char)((b[6] & 0x0f) | 0x40);
+    b[8] = (unsigned char)((b[8] & 0x3f) | 0x80);
+    snprintf(uuid, len, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+             b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+    return 0;
+}
+
+bool lcs_valid_uuid(const char *uuid)
+{
+    if (!uuid || strnlen(uuid, LCS_UUID_SIZE) != LCS_UUID_SIZE - 1)
+        return false;
+    for (size_t i = 0; i < LCS_UUID_SIZE - 1; i++)
+    {
+        bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? uuid[i] != '-' : !((uuid[i] >= '0' && uuid[i] <= '9') || (uuid[i] >= 'a' && uuid[i] <= 'f')))
+            return false;
+    }
+    return uuid[14] == '4' && strchr("89ab", uuid[19]);
+}
+
 uint64_t lcs_jittered_delay_ms(uint32_t base_ms)
 {
     if (!base_ms)
@@ -98,10 +140,12 @@ uint64_t lcs_jittered_delay_ms(uint32_t base_ms)
     return (uint64_t)base_ms + (lcs_random_u64() % (jitter_max + 1u));
 }
 
+/* Unlike the monotonic clock, this one goes on while the system is suspended:
+ * the leases of this host ended meanwhile, and others may run its resources. */
 uint64_t lcs_now_ms(void)
 {
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0)
         return 0;
     return ((uint64_t)ts.tv_sec * 1000ull) + ((uint64_t)ts.tv_nsec / 1000000ull);
 }

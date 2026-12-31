@@ -72,24 +72,21 @@ vip_owner_has()
 
 trap cleanup_cluster EXIT
 
-prepare_cluster
-start_node node1
-start_node node3
-wait_for_socket node1
-wait_for_socket node3
-wait_for_quorum node1
-wait_for_quorum node3
+vip1_starts() { grep -c 'VIP add 127.0.0.201/32' "$TEST_TMP/logs/node1.log" || true; }
 
-wait_until 15 "vip1 owner node1 before node2 joins" vip_owner_has node1 vip1 node1
-wait_until 15 "vip2 owner node1 before node2 joins" vip_owner_has node1 vip2 node1
+# The first start of all nodes converts the configuration, which restarts every
+# VIP. Finish that first, so that only the rebalance moves anything below.
+start_cluster
+wait_for_admission node1 node2 node3
+stop_node node2
+wait_until 15 "vip1 on node1 without node2" vip_owner_has node1 vip1 node1
+wait_until 15 "vip2 on node1 without node2" vip_owner_has node1 vip2 node1
+before="$(vip1_starts)"
 
 start_node node2
-wait_for_socket node2
-wait_for_quorum node1
-wait_for_quorum node2
-
 wait_until 20 "vip2 rebalanced to node2" vip_owner_has node1 vip2 node2
-status_text node1 | grep -Fq "vip1 127.0.0.201/32 dev=lo state=active owner=node1" || die "vip1 not active on node1 after rebalance"
-status_text node1 | grep -Fq "vip2 127.0.0.202/32 dev=lo state=active owner=node2" || die "vip2 not rebalanced to node2"
+grep -Fq "internal move of resource vip2 to node2: group anti-affinity rebalance" "$TEST_TMP/logs/node1.log" || die "vip2 was not moved by the rebalance"
+vip_owner_has node1 vip1 node1 || die "vip1 not active on node1 after rebalance"
+[[ "$(vip1_starts)" == "$before" ]] || die "vip1 was interrupted by the rebalance"
 
 log "group anti-affinity rebalance regression passed"

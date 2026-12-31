@@ -61,13 +61,12 @@ interface = lo
 EOF
 }
 
-vip_owner_has()
+# Which host starts first is not defined, only that they end up together.
+together()
 {
-    local node="$1"
-    local vip="$2"
-    local owner="$3"
-    status_text "$node" 2>/dev/null | grep -F "$vip " |
-        grep -F "state=active" | grep -Fq "owner=$owner"
+    local owners
+    owners="$(status_text node1 2>/dev/null | sed -nE 's/^ *vip[12] .*state=active owner=(node[12]) .*/\1/p')"
+    [[ "$(wc -l <<<"$owners")" == 2 && "$(sort -u <<<"$owners" | wc -l)" == 1 ]]
 }
 
 trap cleanup_cluster EXIT
@@ -80,7 +79,6 @@ wait_for_quorum node1
 wait_for_quorum node2
 wait_for_quorum node3
 
-wait_until 15 "vip1 owner node1" vip_owner_has node1 vip1 node1
-wait_until 15 "vip2 owner node1" vip_owner_has node1 vip2 node1
+wait_until 20 "both VIPs on one host" together
 
 log "group best-effort keep-together regression passed"

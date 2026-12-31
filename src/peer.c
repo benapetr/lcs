@@ -2,15 +2,18 @@
 // Copyright (C) 2026 Petr Bena <petr@bena.rocks>
 
 #include "peer.h"
+#include "pairing.h"
 
 #include "cluster.h"
 #include "config_reload.h"
+#include "config_peer.h"
 #include "epoll_util.h"
 #include "lease.h"
 #include "log.h"
 #include "move.h"
 #include "protocol.h"
 #include "util.h"
+#include "worker.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -42,7 +45,9 @@ static void handshake_free_buffers(inbound_handshake_t *hs);
 
 typedef struct
 {
-    bool attempted;
+    bool attempted, finished;
+    char address[LCS_ADDR_MAX + 1]; /* Which question was answered. */
+    uint16_t port;
     int resolve_status;
     size_t addr_count;
     struct sockaddr_storage addrs[LCS_PEER_ADDR_MAX];
@@ -62,6 +67,8 @@ static struct
     bool request_pending;
     peer_dns_refresh_result_t *result;
 } g_dns_refresh;
+static size_t g_dns_first; /* A slow name must not always hide those behind it. */
+static uint64_t g_dns_retry_ms, g_dns_next_warning_ms[LCS_MAX_NODES];
 
 static bool peer_address_is_numeric(const char *address)
 {
@@ -114,25 +121,6 @@ static int resolve_node_address(const lcs_node_config_t *node, struct sockaddr_s
     return *addr_count ? 0 : EAI_NONAME;
 }
 
-int peer_resolve_configured_addresses(char *error, size_t error_len)
-{
-    for (size_t i = 0; i < g_state.cfg.node_count; i++)
-    {
-        peer_runtime_t *peer = &g_state.peers[i];
-        peer->resolved_addr_count = 0;
-        if ((int)i == g_state.self_index)
-            continue;
-
-        int gai = resolve_node_address(&g_state.cfg.nodes[i], peer->resolved_addrs, peer->resolved_addr_lens, &peer->resolved_addr_count);
-        if (gai != 0)
-        {
-            snprintf(error, error_len, "cannot resolve peer %s address %s: %s", g_state.cfg.nodes[i].name, g_state.cfg.nodes[i].address, gai_strerror(gai));
-            return -1;
-        }
-    }
-    return 0;
-}
-
 static bool resolved_address_sets_equal(const peer_runtime_t *peer, const peer_dns_refresh_entry_t *entry)
 {
     if (peer->resolved_addr_count != entry->addr_count)
@@ -154,7 +142,7 @@ static void peer_dns_refresh_start(void)
         return;
     }
     memset(result, 0, sizeof(*result));
-    pid_t pid = fork();
+    pid_t pid = lcs_worker_fork();
     if (pid < 0)
     {
         lcs_log_warn("DNS cache refresh worker could not start: %s", strerror(errno));
@@ -164,18 +152,24 @@ static void peer_dns_refresh_start(void)
     if (pid == 0)
     {
         const char *forced_failure = getenv("LCS_DNS_REFRESH_TEST_FAILURE");
-        for (size_t i = 0; i < g_state.cfg.node_count; i++)
+        for (size_t n = 0; n < g_state.cfg.node_count; n++)
         {
-            if ((int)i == g_state.self_index || peer_address_is_numeric(g_state.cfg.nodes[i].address))
+            size_t i = (g_dns_first + n) % g_state.cfg.node_count;
+            if ((int)i == g_state.self_index || !lcs_config_host_present(&g_state.cfg, i) ||
+                peer_address_is_numeric(g_state.cfg.nodes[i].address))
                 continue;
             peer_dns_refresh_entry_t *entry = &result->entries[i];
             entry->attempted = true;
-            if (forced_failure && (strcmp(forced_failure, "*") == 0 || strcmp(forced_failure, g_state.cfg.nodes[i].name) == 0))
+            memcpy(entry->address, g_state.cfg.nodes[i].address, sizeof(entry->address));
+            entry->port = g_state.cfg.nodes[i].port;
+            if (forced_failure && g_state.peers[i].resolved_addr_count && (strcmp(forced_failure, "*") == 0 || strcmp(forced_failure, g_state.cfg.nodes[i].name) == 0))
             {
                 entry->resolve_status = EAI_AGAIN;
+                entry->finished = true;
                 continue;
             }
             entry->resolve_status = resolve_node_address(&g_state.cfg.nodes[i], entry->addrs, entry->addr_lens, &entry->addr_count);
+            entry->finished = true;
         }
         _exit(0);
     }
@@ -214,7 +208,7 @@ void peer_dns_refresh_process(void)
         {
             (void)kill(g_dns_refresh.pid, SIGKILL);
             g_dns_refresh.kill_sent = true;
-            lcs_log_warn("DNS cache refresh timed out; retaining all cached peer addresses");
+            lcs_log_warn("DNS cache refresh timed out; retaining cached addresses of peers without an answer");
         }
         return;
     }
@@ -227,17 +221,27 @@ void peer_dns_refresh_process(void)
     } else if (!g_dns_refresh.kill_sent && (!WIFEXITED(worker_status) || WEXITSTATUS(worker_status) != 0))
     {
         lcs_log_warn("DNS cache refresh worker failed; retaining all cached peer addresses");
-    } else if (!g_dns_refresh.kill_sent)
+    } else
     {
         for (size_t i = 0; i < g_state.cfg.node_count; i++)
         {
             const peer_dns_refresh_entry_t *entry = &g_dns_refresh.result->entries[i];
-            if (!entry->attempted)
+            if (entry->attempted && !entry->finished)
+                g_dns_first = i + 1;
+            if (!entry->finished)
+                continue;
+            /* Another host may use this slot meanwhile. */
+            if (strcmp(entry->address, g_state.cfg.nodes[i].address) || entry->port != g_state.cfg.nodes[i].port)
                 continue;
             peer_runtime_t *peer = &g_state.peers[i];
             if (entry->resolve_status != 0 || !entry->addr_count)
             {
-                lcs_log_warn("DNS refresh for peer %s address %s failed: %s; retaining %zu cached address%s",
+                uint64_t now = lcs_now_ms();
+                bool repeated = !peer->resolved_addr_count && now < g_dns_next_warning_ms[i];
+                if (!repeated)
+                    g_dns_next_warning_ms[i] = now + 60000u;
+                if (!repeated && (!g_state.cfg.dynamic_hosts || (int)i > g_state.self_index))
+                    lcs_log_warn("DNS refresh for peer %s address %s failed: %s; retaining %zu cached address%s",
                              g_state.cfg.nodes[i].name,
                              g_state.cfg.nodes[i].address,
                              gai_strerror(entry->resolve_status),
@@ -248,10 +252,15 @@ void peer_dns_refresh_process(void)
             bool changed = !resolved_address_sets_equal(peer, entry);
             if (changed)
             {
+                if (!peer->resolved_addr_count) /* Connect at once. */
+                {
+                    peer->next_connect_attempt_ms = 0;
+                    peer->backoff_ms = 0;
+                }
                 memcpy(peer->resolved_addrs, entry->addrs, sizeof(peer->resolved_addrs));
                 memcpy(peer->resolved_addr_lens, entry->addr_lens, sizeof(peer->resolved_addr_lens));
                 peer->resolved_addr_count = entry->addr_count;
-                peer->connect_addr_index = 0;
+                peer->connect_addr_index = peer->failed_addr_count = 0;
                 lcs_log_info("DNS cache refreshed for peer %s address %s: installed %zu address%s for future connections",
                              g_state.cfg.nodes[i].name,
                              g_state.cfg.nodes[i].address,
@@ -271,6 +280,43 @@ void peer_dns_refresh_process(void)
     memset(&g_dns_refresh, 0, sizeof(g_dns_refresh));
     if (repeat)
         peer_dns_refresh_start();
+}
+
+/* Names are resolved in the background, so that a slow or missing name service
+ * delays neither the cleanup of a start nor the host itself. */
+void peer_resolve_configured_addresses(void)
+{
+    bool names = false;
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+    {
+        peer_runtime_t *peer = &g_state.peers[i];
+        const lcs_node_config_t *node = &g_state.cfg.nodes[i];
+        peer->resolved_addr_count = 0;
+        if ((int)i == g_state.self_index || !lcs_config_host_present(&g_state.cfg, i) || !*node->address)
+            continue;
+        if (peer_address_is_numeric(node->address))
+            (void)resolve_node_address(node, peer->resolved_addrs, peer->resolved_addr_lens, &peer->resolved_addr_count);
+        else
+            names = true;
+    }
+    if (names)
+        peer_dns_refresh_request();
+}
+
+/* A name which could not be resolved, perhaps because DNS started later. */
+static void peer_dns_retry(void)
+{
+    uint64_t now = lcs_now_ms();
+    if (now < g_dns_retry_ms || g_dns_refresh.pid > 0)
+        return;
+    g_dns_retry_ms = now + 5000u;
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+        if ((int)i != g_state.self_index && lcs_config_host_present(&g_state.cfg, i) && !g_state.peers[i].resolved_addr_count &&
+            g_state.peers[i].fd < 0 && *g_state.cfg.nodes[i].address && !peer_address_is_numeric(g_state.cfg.nodes[i].address))
+        {
+            peer_dns_refresh_request();
+            return;
+        }
 }
 
 void peer_dns_refresh_cancel(void)
@@ -350,6 +396,15 @@ static bool peer_is_request_type(uint16_t type)
         case LCS_MSG_LEASE_COMMIT:
         case LCS_MSG_OWNER_RELEASE_REQ:
         case LCS_MSG_MOVE_REQ:
+        case LCS_MSG_CONFIG_BOOTSTRAP_STATUS:
+        case LCS_MSG_CONFIG_READINESS_QUERY:
+        case LCS_MSG_CONFIG_READINESS_REPLY:
+        case LCS_MSG_CONFIG_FREEZE_QUERY:
+        case LCS_MSG_CONFIG_FREEZE_REPLY:
+        case LCS_MSG_CONFIG_TX_CONTROL:
+        case LCS_MSG_CONFIG_TX_BEGIN:
+        case LCS_MSG_CONFIG_TX_CHUNK:
+        case LCS_MSG_CONFIG_TX_END:
         case LCS_MSG_CONFIG_RELOAD:
         case LCS_MSG_CONFIG_RELOAD_COMMIT:
             return true;
@@ -358,8 +413,11 @@ static bool peer_is_request_type(uint16_t type)
     }
 }
 
-static uint64_t peer_heartbeat_interval_ms(void)
+static uint64_t peer_heartbeat_interval_ms(int node_idx)
 {
+    /* The other host may still use another, much shorter peer timeout. */
+    if (g_state.resource_generation_enabled && !g_state.peers[node_idx].resource_generation_matches)
+        return g_state.cfg.peer_timeout_ms < 750u ? g_state.cfg.peer_timeout_ms / 3u + 1u : 250u;
     uint64_t interval = g_state.cfg.peer_timeout_ms / 3u;
     if (interval < 1000u)
         interval = 1000u;
@@ -412,29 +470,47 @@ static int peer_update_epoll(int epoll_fd, int node_idx)
     return epoll_ctl(epoll_fd, EPOLL_CTL_MOD, peer->fd, &ev);
 }
 
+/* Dynamic members identify the cluster by its original members and their
+ * definitions, which a member still finishing conversion also has. */
+static const lcs_genesis_t *cluster_identity(void)
+{
+    const lcs_config_t *base = g_state.config_runtime.base;
+    return base && (g_state.resource_generation_enabled || base->dynamic_hosts) ? &base->genesis : NULL;
+}
+
 static int peer_encode_hello(unsigned char *payload, size_t cap, size_t *len, uint8_t mode)
 {
+    const lcs_config_t *cfg = &g_state.cfg;
+    lcs_genesis_t g = {.node_count = (uint16_t)cfg->node_count, .group_count = (uint16_t)cfg->group_count,
+        .resource_count = (uint16_t)cfg->resource_count};
+    if (cluster_identity()) g = *cluster_identity();
+    else
+    {
+        g.voting_fingerprint = lcs_config_voting_fingerprint(cfg);
+        g.full_fingerprint = lcs_config_full_fingerprint(cfg);
+    }
+    bool legacy_reload = !g_state.resource_generation_enabled;
     lcs_buf_writer_t w;
     lcs_buf_writer_init(&w, payload, cap);
     if (lcs_buf_put_u16(&w, LCS_PEER_PROTO_MIN_VERSION) != 0 ||
         lcs_buf_put_u16(&w, LCS_PEER_PROTO_VERSION) != 0 ||
         lcs_buf_put_u16(&w, (uint16_t)g_state.self_index) != 0 ||
-        lcs_buf_put_u16(&w, (uint16_t)g_state.cfg.node_count) != 0 ||
-        lcs_buf_put_u16(&w, (uint16_t)g_state.cfg.group_count) != 0 ||
-        lcs_buf_put_u16(&w, (uint16_t)g_state.cfg.resource_count) != 0 ||
-        lcs_buf_put_u16(&w, (uint16_t)g_state.cfg.nodes[g_state.self_index].role) != 0 ||
+        lcs_buf_put_u16(&w, g.node_count) != 0 ||
+        lcs_buf_put_u16(&w, g.group_count) != 0 ||
+        lcs_buf_put_u16(&w, g.resource_count) != 0 ||
+        lcs_buf_put_u16(&w, (uint16_t)lcs_config_member_role(&g_state.cfg.nodes[g_state.self_index])) != 0 ||
         lcs_buf_put_u8(&w, mode) != 0 ||
-        lcs_buf_put_u8(&w, g_state.voting_ready ? 1 : 0) != 0 ||
+        lcs_buf_put_u8(&w, !g_state.resource_generation_enabled && cluster_local_voting_ready() ? 1 : 0) != 0 ||
         lcs_buf_put_u64(&w, g_state.instance_id) != 0 ||
-        lcs_buf_put_u64(&w, lcs_config_voting_fingerprint(&g_state.cfg)) != 0 ||
-        lcs_buf_put_u64(&w, lcs_config_full_fingerprint(&g_state.cfg)) != 0 ||
-        lcs_buf_put_u8(&w, g_state.config_reload.loaded ? 1 : 0) != 0 ||
-        lcs_buf_put_u8(&w, g_state.config_reload.agreed ? 1 : 0) != 0 ||
-        lcs_buf_put_u8(&w, g_state.config_reload.ready ? 1 : 0) != 0 ||
-        lcs_buf_put_u8(&w, g_state.config_reload.committed_transition ? 1 : 0) != 0 ||
-        lcs_buf_put_u64(&w, g_state.config_reload.loaded ?
+        lcs_buf_put_u64(&w, g.voting_fingerprint) != 0 ||
+        lcs_buf_put_u64(&w, g.full_fingerprint) != 0 ||
+        lcs_buf_put_u8(&w, legacy_reload && g_state.config_reload.loaded ? 1 : 0) != 0 ||
+        lcs_buf_put_u8(&w, legacy_reload && g_state.config_reload.agreed ? 1 : 0) != 0 ||
+        lcs_buf_put_u8(&w, legacy_reload && g_state.config_reload.ready ? 1 : 0) != 0 ||
+        lcs_buf_put_u8(&w, legacy_reload && g_state.config_reload.committed_transition ? 1 : 0) != 0 ||
+        lcs_buf_put_u64(&w, legacy_reload && g_state.config_reload.loaded ?
                         g_state.config_reload.voting_fingerprint : 0) != 0 ||
-        lcs_buf_put_u64(&w, g_state.config_reload.loaded ?
+        lcs_buf_put_u64(&w, legacy_reload && g_state.config_reload.loaded ?
                         g_state.config_reload.full_fingerprint : 0) != 0 ||
         lcs_buf_put_fixed_string(&w, g_state.cfg.nodes[g_state.self_index].name, LCS_NAME_MAX + 1) != 0 ||
         lcs_buf_put_fixed_string(&w, g_state.cfg.cluster_name, LCS_NAME_MAX + 1) != 0 ||
@@ -442,6 +518,44 @@ static int peer_encode_hello(unsigned char *payload, size_t cap, size_t *len, ui
         return -1;
     *len = w.len;
     return 0;
+}
+
+static bool g_hello_from_removed_host;
+
+/* Agreed hosts may be known by name; use the addresses it resolved to. */
+static bool source_is_host(size_t node_idx, const struct sockaddr *source)
+{
+    const peer_runtime_t *peer = &g_state.peers[node_idx];
+    if (!lcs_config_host_present(&g_state.cfg, node_idx) || (int)node_idx == g_state.self_index)
+        return false;
+    if (lcs_source_same_ip(source, (const struct sockaddr *)&g_state.cfg.nodes[node_idx].numeric_address))
+        return true;
+    for (size_t i = 0; g_state.cfg.dynamic_hosts && i < peer->resolved_addr_count; i++)
+        if (lcs_source_same_ip(source, (const struct sockaddr *)&peer->resolved_addrs[i]))
+            return true;
+    return false;
+}
+
+/* Addresses of hosts removed since this daemon started. With peers_only they are
+ * still let in as far as HELLO, whose answer tells them about their removal. */
+static struct sockaddr_storage g_former_hosts[2 * LCS_MAX_NODES];
+static size_t g_former_host_count;
+
+static void remember_former_host(const struct sockaddr_storage *address)
+{
+    if (address->ss_family)
+        g_former_hosts[g_former_host_count++ % (2 * LCS_MAX_NODES)] = *address;
+}
+
+static bool source_may_ask(const struct sockaddr *source)
+{
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+        if (source_is_host(i, source))
+            return true;
+    for (size_t i = 0; i < g_former_host_count && i < 2 * LCS_MAX_NODES; i++)
+        if (lcs_source_same_ip(source, (const struct sockaddr *)&g_former_hosts[i]))
+            return true;
+    return false;
 }
 
 static int peer_decode_hello(const void *payload, size_t len, const struct sockaddr *source, int *node_idx,
@@ -503,13 +617,18 @@ static int peer_decode_hello(const void *payload, size_t len, const struct socka
         return -1;
     }
     int idx = lcs_config_node_index(&g_state.cfg, name);
+    g_hello_from_removed_host = g_state.resource_generation_enabled && g_state.cfg.dynamic_hosts &&
+        *protocol_version >= LCS_PROTO_FEATURE_RESOURCE_GENERATION &&
+        (idx < 0 || idx != (int)remote_idx) && !strcmp(cluster_name, g_state.cfg.cluster_name) &&
+        !strcmp(secret, g_state.cfg.secret);
     if (idx < 0)
     {
         snprintf(error, error_len, "configuration mismatch: node '%s' is not in the local cluster membership", name);
         return -1;
     }
-    if (idx != (int)remote_idx || node_count != g_state.cfg.node_count ||
-        role != (uint16_t)g_state.cfg.nodes[idx].role)
+    const lcs_genesis_t *genesis = cluster_identity();
+    if (idx != (int)remote_idx || node_count != (genesis ? genesis->node_count : g_state.cfg.node_count) ||
+        role != (uint16_t)lcs_config_member_role(&g_state.cfg.nodes[idx]))
     {
         snprintf(error, error_len,
                  "configuration mismatch with node %s: membership differs", name);
@@ -533,7 +652,7 @@ static int peer_decode_hello(const void *payload, size_t len, const struct socka
      * since processing those proofs can change local reload state. Outbound
      * connections already target the configured numeric peer IP. */
     if (g_state.cfg.peers_only && source &&
-        !lcs_source_same_ip(source, (const struct sockaddr *)&g_state.cfg.nodes[idx].numeric_address))
+        !source_is_host((size_t)idx, source))
     {
         snprintf(error, error_len, "peer source IP does not match the claimed node's configured address");
         return -1;
@@ -545,16 +664,30 @@ static int peer_decode_hello(const void *payload, size_t len, const struct socka
         return -1;
     }
 
-    uint64_t local_voting = lcs_config_voting_fingerprint(&g_state.cfg);
-    uint64_t local_full = lcs_config_full_fingerprint(&g_state.cfg);
+    if (g_state.resource_generation_enabled && *protocol_version < LCS_PROTO_FEATURE_RESOURCE_GENERATION)
+    {
+        snprintf(error, error_len, "dynamic resource authority requires wire 6 resource-generation binding");
+        return -1;
+    }
+    if (!g_state.resource_generation_enabled && g_state.config_runtime.activation.store && (g_state.config_runtime.activation.phase == LCS_CONFIG_ACTIVATION_FROZEN ||
+        lcs_config_runtime_initialization_prepared(&g_state.config_runtime) ||
+        lcs_config_runtime_activation_pending(&g_state.config_runtime) ||
+         lcs_config_runtime_activation_chosen(&g_state.config_runtime)) &&
+        *protocol_version < LCS_PROTO_FEATURE_CONFIG_FREEZE)
+    {
+        snprintf(error, error_len, "frozen configuration coordination requires wire 6");
+        return -1;
+    }
+    uint64_t local_voting = genesis ? genesis->voting_fingerprint : lcs_config_voting_fingerprint(&g_state.cfg);
+    uint64_t local_full = genesis ? genesis->full_fingerprint : lcs_config_full_fingerprint(&g_state.cfg);
     bool compare_full = g_state.cfg.nodes[g_state.self_index].role == LCS_NODE_FULL &&
                         role == LCS_NODE_FULL;
     bool active_matches = voting_fingerprint == local_voting &&
                           (!compare_full || full_fingerprint == local_full) &&
-                          resource_count == g_state.cfg.resource_count &&
-                          group_count == g_state.cfg.group_count;
+                          resource_count == (genesis ? genesis->resource_count : g_state.cfg.resource_count) &&
+                          group_count == (genesis ? genesis->group_count : g_state.cfg.group_count);
     *transition_only = false;
-    if (commit_proof && g_state.config_reload.loaded &&
+    if (!g_state.resource_generation_enabled && commit_proof && g_state.config_reload.loaded &&
         voting_fingerprint == g_state.config_reload.voting_fingerprint &&
         full_fingerprint == g_state.config_reload.full_fingerprint)
     {
@@ -564,7 +697,7 @@ static int peer_decode_hello(const void *payload, size_t len, const struct socka
         lcs_log_info("configuration reload convergence detected from %s; scheduling local commit", name);
         return -1;
     }
-    if (commit_proof && !active_matches)
+    if (!g_state.resource_generation_enabled && commit_proof && !active_matches)
     {
         bool local_full = g_state.cfg.nodes[g_state.self_index].role == LCS_NODE_FULL;
         bool remote_full = role == LCS_NODE_FULL;
@@ -580,7 +713,7 @@ static int peer_decode_hello(const void *payload, size_t len, const struct socka
         snprintf(error, error_len, "configuration mismatch: peer has committed a newer resource configuration; deploy the matching config on this node and run lcs reload");
         return -1;
     }
-    if (!active_matches && g_state.config_reload.committed_transition)
+    if (!g_state.resource_generation_enabled && !active_matches && g_state.config_reload.committed_transition)
         *transition_only = true;
     else if (!active_matches)
     {
@@ -599,7 +732,7 @@ static int peer_decode_hello(const void *payload, size_t len, const struct socka
     }
 
     *node_idx = idx;
-    *voting_ready = ready != 0;
+    *voting_ready = !g_state.resource_generation_enabled && ready != 0;
     return 0;
 }
 
@@ -618,14 +751,8 @@ static int peer_queue_raw_frame(unsigned char *outbuf, size_t outbuf_cap,
         memmove(outbuf, outbuf + *out_off, queued);
     *out_off = 0;
     *out_len = queued;
-    lcs_frame_header_t wire;
-    wire.magic = htonl(LCS_PROTO_MAGIC);
-    wire.type = htons(type);
-    wire.flags = 0;
-    wire.length = htonl(length);
-    wire.seq = htonl(seq);
-    memcpy(outbuf + *out_len, &wire, sizeof(wire));
-    *out_len += sizeof(wire);
+    lcs_encode_frame_header(outbuf + *out_len, type, seq, length);
+    *out_len += LCS_FRAME_HEADER_SIZE;
     if (length)
     {
         memcpy(outbuf + *out_len, payload, length);
@@ -639,8 +766,29 @@ static int peer_queue_frame(int epoll_fd, int node_idx, uint16_t type, uint32_t 
     if (node_idx < 0 || (size_t)node_idx >= g_state.cfg.node_count || length > LCS_MAX_FRAME)
         return -1;
     peer_runtime_t *peer = &g_state.peers[node_idx];
-    if (peer->fd < 0 || !peer->outbuf)
+    if (peer->fd < 0 || !peer->outbuf || (length && !payload))
         return -1;
+    unsigned char prefix[LCS_RESOURCE_FRAME_PREFIX];
+    size_t prefix_length = 0;
+    uint32_t body_length = length;
+    if (g_state.config_application_remapping && lcs_resource_frame_type(type) &&
+        !(g_state.resource_generation_enabled && type == LCS_MSG_HEARTBEAT))
+        return 1;
+    if (g_state.resource_generation_enabled && (type == LCS_MSG_CONFIG_RELOAD || type == LCS_MSG_CONFIG_RELOAD_COMMIT))
+        return -1;
+    if (g_state.resource_generation_enabled && lcs_resource_frame_type(type))
+    {
+        if ((!g_state.resource_generation_admitted && type != LCS_MSG_HEARTBEAT) || peer->conn_state != LCS_PEER_ESTABLISHED ||
+            peer->protocol_version < LCS_PROTO_FEATURE_RESOURCE_GENERATION ||
+            (!peer->resource_generation_matches && type != LCS_MSG_HEARTBEAT &&
+             type != LCS_MSG_STATE_SYNC_REQ && type != LCS_MSG_STATE_SYNC_RESP))
+            return 1;
+        if (lcs_resource_frame_prefix(&g_state.resource_generation, g_state.instance_id, peer->instance_id,
+                                         type, body_length, prefix, sizeof(prefix), &prefix_length))
+            return -1;
+        type = LCS_MSG_RESOURCE_FRAME;
+        length += (uint32_t)prefix_length;
+    }
     size_t frame_len = LCS_FRAME_HEADER_SIZE + (size_t)length;
     size_t queued = peer->out_len - peer->out_off;
     if (frame_len > LCS_PEER_OUTBUF_SIZE - queued)
@@ -652,23 +800,62 @@ static int peer_queue_frame(int epoll_fd, int node_idx, uint16_t type, uint32_t 
         memmove(peer->outbuf, peer->outbuf + peer->out_off, queued);
     peer->out_off = 0;
     peer->out_len = queued;
-    lcs_frame_header_t wire;
-    wire.magic = htonl(LCS_PROTO_MAGIC);
-    wire.type = htons(type);
-    wire.flags = 0;
-    wire.length = htonl(length);
-    wire.seq = htonl(seq);
-    memcpy(peer->outbuf + peer->out_len, &wire, sizeof(wire));
-    peer->out_len += sizeof(wire);
-    if (length)
+    lcs_encode_frame_header(peer->outbuf + peer->out_len, type, seq, length);
+    peer->out_len += LCS_FRAME_HEADER_SIZE;
+    if (prefix_length)
     {
-        memcpy(peer->outbuf + peer->out_len, payload, length);
-        peer->out_len += length;
+        memcpy(peer->outbuf + peer->out_len, prefix, prefix_length);
+        peer->out_len += prefix_length;
+    }
+    if (body_length)
+    {
+        memcpy(peer->outbuf + peer->out_len, payload, body_length);
+        peer->out_len += body_length;
     }
     lcs_log_debug3("queued peer %s frame type=%u seq=%u length=%u pending_bytes=%zu",
                    g_state.cfg.nodes[node_idx].name, type, seq, length,
                    peer->out_len - peer->out_off);
     return peer_update_epoll(epoll_fd, node_idx);
+}
+
+/* Returns 1 if the host cannot take it now. */
+static int peer_queue_config(int epoll_fd, int node_idx, uint16_t version, uint16_t type,
+                             const void *payload, uint32_t length)
+{
+    if (node_idx < 0 || (size_t)node_idx >= g_state.cfg.node_count || node_idx == g_state.self_index)
+        return 1;
+    const peer_runtime_t *peer = &g_state.peers[node_idx];
+    if (peer->fd < 0 || peer->conn_state != LCS_PEER_ESTABLISHED || peer->protocol_version < version)
+        return 1;
+    return peer_queue_frame(epoll_fd, node_idx, type, lcs_next_seq(), payload, length);
+}
+
+int peer_queue_config_status(int epoll_fd, int node_idx, const void *payload, uint32_t length)
+{
+    return peer_queue_config(epoll_fd, node_idx, LCS_PROTO_FEATURE_CONFIG_STATUS, LCS_MSG_CONFIG_BOOTSTRAP_STATUS, payload, length);
+}
+
+int peer_queue_config_readiness(int epoll_fd, int node_idx, uint16_t type,
+                                 const void *payload, uint32_t length)
+{
+    return peer_queue_config(epoll_fd, node_idx, LCS_PROTO_FEATURE_CONFIG_READINESS, type, payload, length);
+}
+
+int peer_queue_config_freeze(int epoll_fd, int node_idx, uint16_t type,
+    const void *payload, uint32_t length)
+{
+    return peer_queue_config(epoll_fd, node_idx, LCS_PROTO_FEATURE_CONFIG_FREEZE, type, payload, length);
+}
+
+int peer_queue_config_transaction(int epoll_fd, int node_idx, uint16_t type,
+                                   const void *payload, uint32_t length)
+{
+    /* The caller tries again. When the other host reads slowly, a long document must
+     * not take the room of heartbeats and lease requests, which cannot wait. */
+    if (node_idx >= 0 && (size_t)node_idx < g_state.cfg.node_count &&
+        g_state.peers[node_idx].out_len - g_state.peers[node_idx].out_off >= LCS_MAX_FRAME)
+        return 1;
+    return peer_queue_config(epoll_fd, node_idx, LCS_PROTO_FEATURE_CONFIG_TRANSACTIONS, type, payload, length);
 }
 
 int peer_queue_simple_resp(int epoll_fd, int node_idx, uint32_t seq, uint16_t type, int32_t status, const char *msg)
@@ -716,13 +903,6 @@ static int peer_handle_connect_ready(int epoll_fd, int node_idx)
     }
     lcs_log_debug3("peer %s outbound connect completed", g_state.cfg.nodes[node_idx].name);
     return peer_queue_outbound_hello(epoll_fd, node_idx);
-}
-
-static void peer_advance_connect_address(int node_idx)
-{
-    peer_runtime_t *peer = &g_state.peers[node_idx];
-    if (peer->resolved_addr_count > 1)
-        peer->connect_addr_index = (peer->connect_addr_index + 1) % peer->resolved_addr_count;
 }
 
 static int handshake_update_epoll(int epoll_fd, int slot_idx)
@@ -825,9 +1005,72 @@ static int handshake_reject(int epoll_fd, int slot_idx, uint32_t seq, const char
     return handshake_flush_output(epoll_fd, slot_idx);
 }
 
+/* A host which was removed while it was away still believes in its old list. */
+static int handshake_tell_removed(int epoll_fd, int slot_idx, uint32_t seq, const char *message)
+{
+    inbound_handshake_t *hs = &g_state.handshakes[slot_idx];
+    unsigned char payload[64];
+    lcs_buf_writer_t w;
+    lcs_buf_writer_init(&w, payload, sizeof(payload));
+    lcs_log_info("telling a removed host to leave: %s", message);
+    if (lcs_buf_put_fixed_string(&w, g_state.cfg.cluster_uuid, LCS_UUID_SIZE) != 0 ||
+        lcs_buf_put_u64(&w, g_state.resource_generation.revision) != 0 ||
+        lcs_buf_put_u32(&w, g_state.cfg.next_host_id) != 0 ||
+        peer_queue_raw_frame(hs->outbuf, LCS_PEER_INBUF_SIZE, &hs->out_off, &hs->out_len,
+                             LCS_MSG_HOST_REMOVED, seq, payload, (uint32_t)w.len) != 0)
+        return -1;
+    hs->reject_after_flush = true;
+    return handshake_flush_output(epoll_fd, slot_idx);
+}
+
+/* Without a majority nothing contradicts the notice. With one, this host
+ * learns the decision itself. */
+static void peer_receive_removed(int node_idx, const void *payload, size_t length)
+{
+    lcs_config_runtime_t *runtime = &g_state.config_runtime;
+    lcs_buf_reader_t r;
+    lcs_buf_reader_init(&r, payload, length);
+    char uuid[LCS_UUID_SIZE];
+    uint64_t revision;
+    uint32_t next_id;
+    if (lcs_buf_get_fixed_string(&r, uuid, sizeof(uuid), LCS_UUID_SIZE) != 0 || lcs_buf_get_u64(&r, &revision) != 0 ||
+        lcs_buf_get_u32(&r, &next_id) != 0 || r.off != r.len || !revision || !runtime->base || cluster_has_quorum())
+        return;
+    if (runtime->base->dynamic_hosts)
+    {
+        /* Numbers are never used again. A list which reached this one and does not
+         * contain it was changed later, whatever its revision after a forced removal;
+         * otherwise it is merely older than this host. */
+        int self = lcs_config_self_index(runtime->base);
+        if (strcmp(uuid, g_state.cfg.cluster_uuid) != 0 || self < 0 || runtime->base->nodes[self].id >= next_id)
+            return;
+    } else if (!runtime->requires_recovery || revision <= runtime->agreement.committed.revision)
+        return; /* A host which did not finish the conversion knows neither UUID nor number yet. */
+    lcs_log_warn("%s says that this host was removed from the cluster (revision %llu)",
+                 g_state.cfg.nodes[node_idx].name, (unsigned long long)revision);
+    runtime->removed_revision = revision;
+}
+
 static int handshake_process_frame(int epoll_fd, int slot_idx, const lcs_frame_header_t *hdr, const unsigned char *payload)
 {
     inbound_handshake_t *hs = &g_state.handshakes[slot_idx];
+    if (hdr->type == LCS_MSG_PAIR_QUERY && g_state.self_index >= 0)
+    {
+        const lcs_node_config_t *self = &g_state.cfg.nodes[g_state.self_index];
+        char *answer = lcs_pairing_answer(&g_state.cfg, self->name, self->pair_key, g_state.cfg.cluster_uuid, NULL,
+                                          payload, hdr->length);
+        int queued = !answer ? -1 : peer_queue_raw_frame(hs->outbuf, LCS_PEER_INBUF_SIZE, &hs->out_off, &hs->out_len,
+                                                        LCS_MSG_PAIR_INFO, hdr->seq, answer, (uint32_t)strlen(answer));
+        free(answer);
+        uint64_t revision = lcs_pairing_removed(&g_state.cfg, self->id, payload, hdr->length);
+        if (revision && !cluster_has_quorum())
+        {
+            lcs_log_warn("this host was removed from the cluster (revision %llu), according to lcs host add", (unsigned long long)revision);
+            g_state.config_runtime.removed_revision = revision;
+        }
+        hs->reject_after_flush = true;
+        return queued ? -1 : handshake_flush_output(epoll_fd, slot_idx);
+    }
     if (hdr->type != LCS_MSG_HELLO)
     {
         lcs_log_warn("peer client sent message type %u before HELLO", hdr->type);
@@ -846,7 +1089,8 @@ static int handshake_process_frame(int epoll_fd, int slot_idx, const lcs_frame_h
                           &transition_only,
                           hello_error, sizeof(hello_error)) != 0)
     {
-        return handshake_reject(epoll_fd, slot_idx, hdr->seq, hello_error);
+        return g_hello_from_removed_host ? handshake_tell_removed(epoll_fd, slot_idx, hdr->seq, hello_error) :
+            handshake_reject(epoll_fd, slot_idx, hdr->seq, hello_error);
     }
     if (node_idx == g_state.self_index)
     {
@@ -885,15 +1129,8 @@ static int handshake_parse_frames(int epoll_fd, int slot_idx)
     inbound_handshake_t *hs = &g_state.handshakes[slot_idx];
     if (hs->in_len < LCS_FRAME_HEADER_SIZE)
         return 0;
-    lcs_frame_header_t wire;
-    memcpy(&wire, hs->inbuf, sizeof(wire));
     lcs_frame_header_t hdr;
-    hdr.magic = ntohl(wire.magic);
-    hdr.type = ntohs(wire.type);
-    hdr.flags = ntohs(wire.flags);
-    hdr.length = ntohl(wire.length);
-    hdr.seq = ntohl(wire.seq);
-    if (hdr.magic != LCS_PROTO_MAGIC || hdr.flags != 0 || hdr.length > LCS_MAX_FRAME)
+    if (lcs_decode_frame_header(hs->inbuf, &hdr, LCS_MAX_FRAME))
         return -1;
     size_t frame_len = LCS_FRAME_HEADER_SIZE + (size_t)hdr.length;
     if (hs->in_len < frame_len)
@@ -978,6 +1215,7 @@ static void peer_clear_rpc(peer_rpc_runtime_t *rpc)
     memset(rpc, 0, sizeof(*rpc));
 }
 
+/* The operation no longer needs the answers; late ones are ignored. */
 void peer_detach_rpcs_by_context(void *callback_ctx)
 {
     if (!callback_ctx)
@@ -987,30 +1225,18 @@ void peer_detach_rpcs_by_context(void *callback_ctx)
         for (size_t i = 0; i < LCS_MAX_PEER_RPC_INFLIGHT; i++)
         {
             peer_rpc_runtime_t *rpc = &g_state.peers[node].in_flight[i];
-            if (!rpc->active || rpc->callback_ctx != callback_ctx)
-                continue;
-            rpc->callback = NULL;
-            rpc->callback_ctx = NULL;
-            rpc->detached = true;
-            rpc->resp_payload = rpc->detached_resp;
-            rpc->resp_cap = sizeof(rpc->detached_resp);
-            rpc->detached_resp_len = 0;
-            rpc->resp_len = &rpc->detached_resp_len;
+            if (rpc->active && rpc->callback_ctx == callback_ctx)
+                peer_clear_rpc(rpc);
         }
     }
 }
 
 static void peer_complete_rpc(peer_rpc_runtime_t *rpc, int status)
 {
-    rpc->status = status;
-    rpc->done = true;
-    if (rpc->callback)
-    {
-        uint32_t len = rpc->resp_len ? *rpc->resp_len : 0;
-        rpc->callback(rpc->callback_ctx, status, rpc->resp_payload, len);
-        peer_clear_rpc(rpc);
-    } else if (rpc->detached)
-        peer_clear_rpc(rpc);
+    /* The callback may close the connection, which fails all requests, or send another one. */
+    peer_rpc_runtime_t ended = *rpc;
+    peer_clear_rpc(rpc);
+    ended.callback(ended.callback_ctx, status, ended.resp_payload, *ended.resp_len);
 }
 
 static peer_rpc_runtime_t *peer_find_rpc_by_seq(peer_runtime_t *peer, uint32_t seq)
@@ -1031,7 +1257,7 @@ static peer_rpc_runtime_t *peer_find_rpc(peer_runtime_t *peer, uint32_t seq, uin
     return rpc;
 }
 
-static peer_rpc_runtime_t *peer_register_rpc(peer_runtime_t *peer, int peer_idx,
+static peer_rpc_runtime_t *peer_register_rpc(peer_runtime_t *peer,
                                              uint16_t req_type,
                                              uint16_t expected_type,
                                              uint64_t deadline_ms,
@@ -1048,7 +1274,6 @@ static peer_rpc_runtime_t *peer_register_rpc(peer_runtime_t *peer, int peer_idx,
             continue;
         peer_clear_rpc(rpc);
         rpc->active = true;
-        rpc->peer_idx = peer_idx;
         rpc->seq = lcs_next_seq();
         rpc->req_type = req_type;
         rpc->expected_type = expected_type;
@@ -1058,8 +1283,7 @@ static peer_rpc_runtime_t *peer_register_rpc(peer_runtime_t *peer, int peer_idx,
         rpc->resp_len = resp_len;
         rpc->callback = callback;
         rpc->callback_ctx = callback_ctx;
-        if (resp_len)
-            *resp_len = 0;
+        *resp_len = 0;
         return rpc;
     }
     return NULL;
@@ -1070,9 +1294,22 @@ static void peer_fail_inflight_rpcs(peer_runtime_t *peer)
     for (size_t i = 0; i < LCS_MAX_PEER_RPC_INFLIGHT; i++)
     {
         peer_rpc_runtime_t *rpc = &peer->in_flight[i];
-        if (rpc->active && !rpc->done)
+        if (rpc->active)
             peer_complete_rpc(rpc, -1);
     }
+}
+
+/* Keep configuration traffic and the byte stream intact. Partially sent old
+ * resource frames must drain in order; their generation envelope fences them. */
+void peer_invalidate_resource_rpcs(void)
+{
+    for (size_t i = 0; i < g_state.cfg.node_count; i++)
+        for (size_t j = 0; j < LCS_MAX_PEER_RPC_INFLIGHT; j++)
+        {
+            peer_rpc_runtime_t *rpc = &g_state.peers[i].in_flight[j];
+            if (rpc->active && lcs_resource_frame_type(rpc->req_type))
+                peer_complete_rpc(rpc, -1);
+        }
 }
 
 static void peer_reset_sequence_cache(peer_runtime_t *peer)
@@ -1109,6 +1346,18 @@ static int peer_handle_request_frame(int epoll_fd, int source_node_idx, const lc
         peer_queue_simple_resp(epoll_fd, source_node_idx, hdr->seq, LCS_MSG_ERROR, -1, "message requires a newer negotiated protocol");
         return -1;
     }
+    if (hdr->type == LCS_MSG_CONFIG_BOOTSTRAP_STATUS &&
+        g_state.peers[source_node_idx].protocol_version < LCS_PROTO_FEATURE_CONFIG_STATUS)
+        return -1;
+    if ((hdr->type == LCS_MSG_CONFIG_READINESS_QUERY || hdr->type == LCS_MSG_CONFIG_READINESS_REPLY) &&
+        g_state.peers[source_node_idx].protocol_version < LCS_PROTO_FEATURE_CONFIG_READINESS)
+        return -1;
+    if (hdr->type >= LCS_MSG_CONFIG_TX_CONTROL && hdr->type <= LCS_MSG_CONFIG_TX_END &&
+        g_state.peers[source_node_idx].protocol_version < LCS_PROTO_FEATURE_CONFIG_TRANSACTIONS)
+        return -1;
+    if ((hdr->type == LCS_MSG_CONFIG_FREEZE_QUERY || hdr->type == LCS_MSG_CONFIG_FREEZE_REPLY) &&
+        g_state.peers[source_node_idx].protocol_version < LCS_PROTO_FEATURE_CONFIG_FREEZE)
+        return -1;
     if (hdr->seq == 0)
     {
         peer_queue_simple_resp(epoll_fd, source_node_idx, hdr->seq, LCS_MSG_ERROR, -1, "invalid sequence");
@@ -1121,6 +1370,19 @@ static int peer_handle_request_frame(int epoll_fd, int source_node_idx, const lc
     }
     switch (hdr->type)
     {
+        case LCS_MSG_CONFIG_FREEZE_QUERY:
+        case LCS_MSG_CONFIG_FREEZE_REPLY:
+            return config_peer_receive_freeze(epoll_fd, source_node_idx, hdr->type, payload, hdr->length);
+        case LCS_MSG_CONFIG_BOOTSTRAP_STATUS:
+            return config_peer_receive(source_node_idx, payload, hdr->length);
+        case LCS_MSG_CONFIG_READINESS_QUERY:
+        case LCS_MSG_CONFIG_READINESS_REPLY:
+            return config_peer_receive_readiness(epoll_fd, source_node_idx, hdr->type, payload, hdr->length);
+        case LCS_MSG_CONFIG_TX_CONTROL:
+        case LCS_MSG_CONFIG_TX_BEGIN:
+        case LCS_MSG_CONFIG_TX_CHUNK:
+        case LCS_MSG_CONFIG_TX_END:
+            return config_peer_receive_transaction(epoll_fd, source_node_idx, hdr->type, payload, hdr->length);
         case LCS_MSG_HEARTBEAT:
         {
             lcs_buf_reader_t reader;
@@ -1138,12 +1400,13 @@ static int peer_handle_request_frame(int epoll_fd, int source_node_idx, const lc
                 return -1;
             }
             g_state.peers[source_node_idx].initial_sync_complete = true;
-            if (cluster_encode_state(payload, LCS_MAX_FRAME, &len) != 0)
+            unsigned char state_payload[LCS_MAX_FRAME];
+            if (cluster_encode_state(state_payload, sizeof(state_payload), &len) != 0)
             {
                 peer_queue_simple_resp(epoll_fd, source_node_idx, hdr->seq, LCS_MSG_ERROR, -1, "failed to encode state");
                 return -1;
             }
-            return peer_queue_frame(epoll_fd, source_node_idx, LCS_MSG_STATE_SYNC_RESP, hdr->seq, payload, (uint32_t)len);
+            return peer_queue_frame(epoll_fd, source_node_idx, LCS_MSG_STATE_SYNC_RESP, hdr->seq, state_payload, (uint32_t)len);
         case LCS_MSG_LEASE_REQ:
         case LCS_MSG_LEASE_RENEW:
         case LCS_MSG_LEASE_RELEASE:
@@ -1218,11 +1481,26 @@ static void peer_mark_sync_failed(int node_idx)
         lcs_log_info("peer %s offline", g_state.cfg.nodes[node_idx].name);
         peer->online = false;
     }
-    uint32_t next_backoff = peer->backoff_ms ? peer->backoff_ms * 2u : 1000u;
+    /* Members close sessions on purpose when they install definitions. Rejoin
+     * quickly: running resources live on leases which are not renewed meanwhile. */
+    uint32_t next_backoff = peer->backoff_ms ? peer->backoff_ms * 2u : g_state.config_application_fenced ? 100u : 1000u;
     if (next_backoff > g_state.cfg.peer_timeout_ms)
         next_backoff = g_state.cfg.peer_timeout_ms;
     peer->backoff_ms = next_backoff;
     peer->next_connect_attempt_ms = now + next_backoff;
+}
+
+/* An address works if the host behind it completed the handshake: something else
+ * may accept connections as well. Try the others before the next pause. */
+static void peer_address_failed(peer_runtime_t *peer)
+{
+    if (peer->resolved_addr_count < 2)
+        return;
+    peer->connect_addr_index = (peer->connect_addr_index + 1) % peer->resolved_addr_count;
+    if (++peer->failed_addr_count < peer->resolved_addr_count)
+        peer->next_connect_attempt_ms = 0;
+    else
+        peer->failed_addr_count = 0;
 }
 
 void peer_close_connection(int epoll_fd, int node_idx, bool mark_offline, const char *reason)
@@ -1244,8 +1522,12 @@ void peer_close_connection(int epoll_fd, int node_idx, bool mark_offline, const 
     }
     peer_free_buffers(peer);
     peer_fail_inflight_rpcs(peer);
+    bool address_failed = mark_offline && (peer->conn_state == LCS_PEER_CONNECTING || peer->conn_state == LCS_PEER_HELLO_SENT);
+    uint32_t backoff_ms = peer->backoff_ms;
     peer->outbound = false;
     peer->conn_state = LCS_PEER_DISCONNECTED;
+    peer->start_failed_mask = 0;
+    peer->start_trouble_mask = 0;
     peer->connect_deadline_ms = 0;
     peer->hello_seq = 0;
     peer->in_len = 0;
@@ -1254,6 +1536,13 @@ void peer_close_connection(int epoll_fd, int node_idx, bool mark_offline, const 
     peer->next_heartbeat_ms = 0;
     peer->state_sync_pending = false;
     peer->initial_sync_complete = false;
+    peer->resource_generation_known = false;
+    peer->resource_generation_matches = false;
+    memset(&peer->resource_generation, 0, sizeof(peer->resource_generation));
+    peer->config_status_known = false;
+    lcs_config_transactions_disconnect(&g_state.config_transactions, (size_t)node_idx);
+    peer->config_status_sent = 0;
+    memset(&peer->config_status, 0, sizeof(peer->config_status));
     peer->voting_ready = false;
     if (mark_offline && peer->online)
     {
@@ -1263,6 +1552,12 @@ void peer_close_connection(int epoll_fd, int node_idx, bool mark_offline, const 
 
     if (mark_offline)
         peer_mark_sync_failed(node_idx);
+    if (address_failed)
+    {
+        peer_address_failed(peer);
+        if (!peer->next_connect_attempt_ms)
+            peer->backoff_ms = backoff_ms;
+    }
 }
 
 static int peer_register_connection(int epoll_fd, int node_idx, int fd, bool outbound)
@@ -1285,7 +1580,10 @@ static int peer_register_connection(int epoll_fd, int node_idx, int fd, bool out
     peer->hello_seq = 0;
     peer->state_sync_pending = true;
     peer->initial_sync_complete = false;
-    peer->next_heartbeat_ms = lcs_now_ms() + peer_heartbeat_interval_ms();
+    peer->resource_generation_known = false;
+    peer->resource_generation_matches = false;
+    memset(&peer->resource_generation, 0, sizeof(peer->resource_generation));
+    peer->next_heartbeat_ms = lcs_now_ms() + peer_heartbeat_interval_ms(node_idx);
     lcs_log_debug("peer %s persistent connection established direction=%s", g_state.cfg.nodes[node_idx].name, outbound ? "outbound" : "inbound");
     return 0;
 }
@@ -1310,7 +1608,9 @@ static int peer_complete_outbound_hello(int epoll_fd, int node_idx, const lcs_fr
     peer_runtime_t *peer = &g_state.peers[node_idx];
     if (hdr->type != LCS_MSG_HELLO_ACK || hdr->seq != peer->hello_seq)
     {
-        if (hdr->type == LCS_MSG_ERROR)
+        if (hdr->type == LCS_MSG_HOST_REMOVED && hdr->seq == peer->hello_seq)
+            peer_receive_removed(node_idx, payload, hdr->length);
+        else if (hdr->type == LCS_MSG_ERROR)
         {
             char msg[512];
             lcs_log_warn("persistent peer %s rejected HELLO: %s",
@@ -1351,6 +1651,7 @@ static int peer_complete_outbound_hello(int epoll_fd, int node_idx, const lcs_fr
     if (transition_only)
         return -1;
     peer->conn_state = LCS_PEER_ESTABLISHED;
+    peer->failed_addr_count = 0;
     peer->hello_seq = 0;
     peer->connect_deadline_ms = 0;
     peer_mark_seen(node_idx, instance_id);
@@ -1377,8 +1678,16 @@ int peer_rpc_async(int epoll_fd, int node_idx, uint16_t req_type,
                       peer_inflight_count(peer));
         return -1;
     }
+    /* A fenced legacy release may still be attempted by backend completion.
+     * Refuse it before registering an RPC: queue refusal must not close the
+     * separate configuration channel during freeze/application coordination. */
+    if (g_state.config_application_remapping && lcs_resource_frame_type(req_type)) return -1;
+    if (g_state.resource_generation_enabled && lcs_resource_frame_type(req_type) &&
+        (!g_state.resource_generation_admitted || !peer->resource_generation_matches ||
+         peer->protocol_version < LCS_PROTO_FEATURE_RESOURCE_GENERATION))
+        return -1;
     uint64_t deadline_ms = lcs_now_ms() + timeout_ms;
-    peer_rpc_runtime_t *rpc = peer_register_rpc(peer, node_idx, req_type, expected_type,
+    peer_rpc_runtime_t *rpc = peer_register_rpc(peer, req_type, expected_type,
                                                 deadline_ms, resp_payload, resp_cap,
                                                 resp_len, callback, callback_ctx);
     if (!rpc)
@@ -1393,8 +1702,8 @@ int peer_rpc_async(int epoll_fd, int node_idx, uint16_t req_type,
     if (peer_queue_frame(epoll_fd, node_idx, req_type, rpc->seq, req_payload, req_len) != 0 || peer_flush_output(epoll_fd, node_idx) != 0)
     {
         lcs_log_debug("peer %s persistent request type=%u seq=%u queue/write failed", g_state.cfg.nodes[node_idx].name, req_type, rpc->seq);
+        peer_clear_rpc(rpc); /* The caller learns it from the result, not from the callback. */
         peer_close_connection(epoll_fd, node_idx, true, "request queue/write failed");
-        peer_clear_rpc(rpc);
         return -1;
     }
     return 0;
@@ -1432,6 +1741,13 @@ static int peer_process_frame(int epoll_fd, int node_idx, const lcs_frame_header
         return -1;
     }
     peer_mark_seen(node_idx, g_state.peers[node_idx].instance_id);
+    lcs_frame_header_t decoded;
+    const void *body;
+    int admitted = peer_decode_resource_frame(node_idx, hdr, payload, &decoded, &body);
+    if (admitted)
+        return admitted < 0 ? -1 : 0;
+    hdr = &decoded;
+    payload = (unsigned char *)body;
     if (peer_is_request_type(hdr->type))
         return peer_handle_request_frame(epoll_fd, node_idx, hdr, payload);
 
@@ -1451,8 +1767,7 @@ static int peer_process_frame(int epoll_fd, int node_idx, const lcs_frame_header
         }
         if (hdr->length)
             memcpy(rpc->resp_payload, payload, hdr->length);
-        if (rpc->resp_len)
-            *rpc->resp_len = hdr->length;
+        *rpc->resp_len = hdr->length;
         peer_complete_rpc(rpc, 0);
         lcs_log_debug3("peer %s completed RPC seq=%u type=%u", g_state.cfg.nodes[node_idx].name, seq, type);
         return 0;
@@ -1475,6 +1790,12 @@ static int peer_process_frame(int epoll_fd, int node_idx, const lcs_frame_header
         return 0;
     }
 
+    if (hdr->type == LCS_MSG_LEASE_ACK || hdr->type == LCS_MSG_OWNER_RELEASE_RESP || hdr->type == LCS_MSG_MOVE_RESP)
+    {
+        lcs_log_debug2("peer %s answered finished request seq=%u type=%u", g_state.cfg.nodes[node_idx].name, hdr->seq, hdr->type);
+        return 0;
+    }
+
     lcs_log_warn("peer %s unexpected response frame: type=%u seq=%u length=%u inflight=%zu",
                  g_state.cfg.nodes[node_idx].name, hdr->type, hdr->seq, hdr->length,
                  peer_inflight_count(peer));
@@ -1487,15 +1808,8 @@ static int peer_parse_frames(int epoll_fd, int node_idx)
     size_t off = 0;
     while (peer->in_len - off >= LCS_FRAME_HEADER_SIZE)
     {
-        lcs_frame_header_t wire;
-        memcpy(&wire, peer->inbuf + off, sizeof(wire));
         lcs_frame_header_t hdr;
-        hdr.magic = ntohl(wire.magic);
-        hdr.type = ntohs(wire.type);
-        hdr.flags = ntohs(wire.flags);
-        hdr.length = ntohl(wire.length);
-        hdr.seq = ntohl(wire.seq);
-        if (hdr.magic != LCS_PROTO_MAGIC || hdr.flags != 0 || hdr.length > LCS_MAX_FRAME)
+        if (lcs_decode_frame_header(peer->inbuf + off, &hdr, LCS_MAX_FRAME))
         {
             lcs_log_debug3("peer %s invalid frame header magic=0x%08x flags=0x%04x length=%u",
                            g_state.cfg.nodes[node_idx].name, hdr.magic, hdr.flags, hdr.length);
@@ -1505,7 +1819,11 @@ static int peer_parse_frames(int epoll_fd, int node_idx)
         if (peer->in_len - off < frame_len)
             break;
         if (peer_process_frame(epoll_fd, node_idx, &hdr, peer->inbuf + off + LCS_FRAME_HEADER_SIZE) != 0)
+        {
+            lcs_log_debug("peer %s sent an unacceptable message: type=%u seq=%u length=%u",
+                          g_state.cfg.nodes[node_idx].name, hdr.type, hdr.seq, hdr.length);
             return -1;
+        }
         off += frame_len;
     }
     if (off)
@@ -1570,7 +1888,7 @@ uint16_t peer_effective_protocol_version(void)
     uint16_t effective = LCS_PEER_PROTO_VERSION;
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        if ((int)i == g_state.self_index)
+        if ((int)i == g_state.self_index || !lcs_config_host_present(&g_state.cfg, i))
             continue;
         uint16_t peer_version = g_state.peers[i].protocol_version;
         if (g_state.peers[i].conn_state != LCS_PEER_ESTABLISHED ||
@@ -1599,16 +1917,22 @@ void peer_pump_epoll_event(int epoll_fd, const struct epoll_event *ev)
         {
             if (peer_handle_connect_ready(epoll_fd, peer_idx) != 0)
             {
-                peer_advance_connect_address(peer_idx);
                 peer_close_connection(epoll_fd, peer_idx, true, "connect failed");
             }
             return;
         }
         if (ev->events & (EPOLLHUP | EPOLLRDHUP | EPOLLERR))
         {
+            /* A final HELLO_ACK/configuration proof can arrive together with
+             * FIN. Consume complete readable frames before closing the stream. */
+            if ((ev->events & EPOLLIN) && peer->conn_state != LCS_PEER_CONNECTING)
+            {
+                int old_fd = peer->fd;
+                peer_handle_event(epoll_fd, peer_idx);
+                if (peer->fd != old_fd || peer->fd < 0)
+                    return;
+            }
             lcs_log_debug("peer %s epoll close event mask=0x%x", g_state.cfg.nodes[peer_idx].name, ev->events);
-            if (peer->conn_state == LCS_PEER_CONNECTING)
-                peer_advance_connect_address(peer_idx);
             peer_close_connection(epoll_fd, peer_idx, true, "connection closed");
         } else
         {
@@ -1622,13 +1946,13 @@ void peer_pump_epoll_event(int epoll_fd, const struct epoll_event *ev)
         }
         return;
     }
-    if (event_id == LCS_EPOLL_PEER && (ev->events & EPOLLIN) && g_peer_listener_fd >= 0)
+    if (event_id == LCS_EPOLL_PEER && (ev->events & EPOLLIN) && g_tcp_fd >= 0)
     {
         for (;;)
         {
             struct sockaddr_storage source;
             socklen_t source_len = sizeof(source);
-            int peer_fd = accept4(g_peer_listener_fd, (struct sockaddr *)&source,
+            int peer_fd = accept4(g_tcp_fd, (struct sockaddr *)&source,
                                  &source_len, SOCK_CLOEXEC);
             if (peer_fd < 0)
             {
@@ -1639,7 +1963,7 @@ void peer_pump_epoll_event(int epoll_fd, const struct epoll_event *ev)
             if (!lcs_source_allowlist_contains(&g_state.cfg.source_allowlist,
                                                (const struct sockaddr *)&source) ||
                 (g_state.cfg.peers_only &&
-                 !lcs_config_source_is_peer(&g_state.cfg, (const struct sockaddr *)&source)))
+                 !source_may_ask((const struct sockaddr *)&source)))
             {
                 char address[NI_MAXHOST] = "unknown";
                 (void)getnameinfo((const struct sockaddr *)&source, source_len,
@@ -1698,7 +2022,7 @@ void peer_pump_epoll_event(int epoll_fd, const struct epoll_event *ev)
 
 static int peer_connect(int epoll_fd, int node_idx)
 {
-    if (g_state.self_index >= node_idx || g_state.peers[node_idx].fd >= 0)
+    if (g_state.peers[node_idx].fd >= 0)
         return 0;
     peer_runtime_t *peer = &g_state.peers[node_idx];
     if (peer->resolved_addr_count == 0)
@@ -1851,20 +2175,76 @@ void peer_close_all_for_config_reload(int epoll_fd)
     }
 }
 
+void peer_adopt_hosts(int epoll_fd, const lcs_config_t *previous)
+{
+    bool resolve = false;
+    for (size_t i = 0; i < LCS_MAX_NODES; i++)
+    {
+        uint32_t before = i < previous->node_count ? previous->nodes[i].id : 0;
+        uint32_t after = i < g_state.cfg.node_count ? g_state.cfg.nodes[i].id : 0;
+        if ((int)i == g_state.self_index || before == after ||
+            /* Conversion only numbered this host. */
+            (lcs_config_host_present(previous, i) && !before && lcs_config_host_present(&g_state.cfg, i)))
+            continue;
+        /* Nothing observed from the previous occupant applies to this slot. */
+        peer_runtime_t *peer = &g_state.peers[i];
+        if (lcs_config_host_present(previous, i))
+        {
+            remember_former_host(&previous->nodes[i].numeric_address);
+            for (size_t j = 0; j < peer->resolved_addr_count; j++)
+                remember_former_host(&peer->resolved_addrs[j]);
+        }
+        if (peer->fd >= 0)
+        {
+            /* The slot may be beyond the new list, where peer_close_connection() does nothing. */
+            epoll_ctl(epoll_fd, EPOLL_CTL_DEL, peer->fd, NULL);
+            close(peer->fd);
+        }
+        peer_fail_inflight_rpcs(peer);
+        peer_free_buffers(peer);
+        memset(peer, 0, sizeof(*peer));
+        peer->fd = -1;
+        lcs_config_transactions_disconnect(&g_state.config_transactions, i);
+        lcs_config_stops_forget(&g_state.config_stops, i);
+        lease_forget_host((int)i);
+        if (!after)
+            continue;
+        const lcs_node_config_t *node = &g_state.cfg.nodes[i];
+        if (!peer_address_is_numeric(node->address))
+            resolve = true;
+        else
+            (void)resolve_node_address(node, peer->resolved_addrs, peer->resolved_addr_lens, &peer->resolved_addr_count);
+    }
+    g_state.quorum_needed = lcs_config_quorum(&g_state.cfg);
+    if (resolve)
+        peer_dns_refresh_request();
+}
+
+/* Normally the lower slot connects. A host which hears nothing for long asks
+ * the others too: they refuse the session, but say so if it was removed. */
+static bool peer_should_ask(size_t node_idx, uint64_t now)
+{
+    uint64_t since = g_state.peers[node_idx].last_seen_ms > g_state.started_ms ?
+        g_state.peers[node_idx].last_seen_ms : g_state.started_ms;
+    return (g_state.cfg.dynamic_hosts || g_state.config_runtime.requires_recovery) && !cluster_has_quorum() &&
+        now - since > 2u * (uint64_t)g_state.cfg.peer_timeout_ms + 1000u;
+}
+
 void peer_poll(int epoll_fd)
 {
     peer_dns_refresh_process();
+    peer_dns_retry();
     uint64_t now = lcs_now_ms();
 
     // Check state of each peer defined in config and sync state via timer
     for (size_t i = 0; i < g_state.cfg.node_count; i++)
     {
-        if ((int)i == g_state.self_index)
+        if ((int)i == g_state.self_index || !lcs_config_host_present(&g_state.cfg, i))
             continue;
 
         // If the peer is disconnected, try to reconnect, but only if we are supposed to initiate the connection
         // to prevent double sided connections, only peer with index < target starts it
-        if (g_state.peers[i].fd < 0 && g_state.self_index < (int)i &&
+        if (g_state.peers[i].fd < 0 && (g_state.self_index < (int)i || peer_should_ask(i, now)) &&
             (!g_state.peers[i].next_connect_attempt_ms || now >= g_state.peers[i].next_connect_attempt_ms))
         {
             if (peer_connect(epoll_fd, (int)i) != 0)
@@ -1884,8 +2264,6 @@ void peer_poll(int epoll_fd)
             if (g_state.peers[i].connect_deadline_ms && now >= g_state.peers[i].connect_deadline_ms)
             {
                 lcs_log_debug3("peer %s setup timed out state=%d", g_state.cfg.nodes[i].name, g_state.peers[i].conn_state);
-                if (g_state.peers[i].conn_state == LCS_PEER_CONNECTING)
-                    peer_advance_connect_address((int)i);
                 peer_close_connection(epoll_fd, (int)i, true, "connect/hello timeout");
             }
             continue;
@@ -1895,7 +2273,7 @@ void peer_poll(int epoll_fd)
         {
             // Enforce timeout on enqued RPC calls
             peer_rpc_runtime_t *rpc = &g_state.peers[i].in_flight[j];
-            if (rpc->active && !rpc->done && rpc->deadline_ms && now >= rpc->deadline_ms)
+            if (rpc->active && rpc->deadline_ms && now >= rpc->deadline_ms)
             {
                 lcs_log_debug3("peer %s RPC seq=%u type=%u timed out waiting for type=%u",
                                g_state.cfg.nodes[i].name, rpc->seq, rpc->req_type,
@@ -1915,22 +2293,26 @@ void peer_poll(int epoll_fd)
         // frames carry liveness when no state has changed.
         if (g_state.peers[i].state_sync_pending)
         {
-            if (peer_send_state_sync(epoll_fd, (int)i) != 0)
+            int sync_result = peer_send_state_sync(epoll_fd, (int)i);
+            if (sync_result < 0)
             {
                 peer_close_connection(epoll_fd, (int)i, true, "state sync failed");
                 continue;
             }
-            g_state.peers[i].state_sync_pending = false;
+            if (!sync_result)
+                g_state.peers[i].state_sync_pending = false;
         }
 
         if (!g_state.peers[i].next_heartbeat_ms || now >= g_state.peers[i].next_heartbeat_ms)
         {
-            if (peer_send_heartbeat(epoll_fd, (int)i) != 0)
+            int heartbeat_result = peer_send_heartbeat(epoll_fd, (int)i);
+            if (heartbeat_result < 0)
             {
                 peer_close_connection(epoll_fd, (int)i, true, "heartbeat failed");
                 continue;
             }
-            g_state.peers[i].next_heartbeat_ms = now + peer_heartbeat_interval_ms();
+            if (!heartbeat_result)
+                g_state.peers[i].next_heartbeat_ms = now + peer_heartbeat_interval_ms((int)i);
         }
     }
     cluster_update_recovery_state();
@@ -1952,4 +2334,62 @@ void handshake_expire(int epoll_fd)
         if (g_state.handshakes[i].active && g_state.handshakes[i].deadline_ms && now >= g_state.handshakes[i].deadline_ms)
             handshake_close(epoll_fd, (int)i, "handshake timeout");
     }
+}
+
+int peer_decode_resource_frame(int node_idx, const lcs_frame_header_t *wire, const void *payload,
+                                 lcs_frame_header_t *inner, const void **body)
+{
+    if (node_idx < 0 || (size_t)node_idx >= g_state.cfg.node_count || wire->flags || wire->length > LCS_MAX_FRAME)
+        return -1;
+    peer_runtime_t *peer = &g_state.peers[node_idx];
+    *inner = *wire; *body = payload;
+    if (wire->type == LCS_MSG_RESOURCE_FRAME)
+    {
+        lcs_resource_generation_t generation;
+        uint16_t type;
+        size_t length;
+        if (!wire->seq || peer->protocol_version < LCS_PROTO_FEATURE_RESOURCE_GENERATION ||
+            lcs_resource_frame_decode(payload, wire->length, peer->instance_id, g_state.instance_id,
+                                         &generation, &type, body, &length))
+            return -1;
+        if (peer->resource_generation_known)
+        {
+            if (strcmp(peer->resource_generation.membership, generation.membership)) return -1;
+            /* Late/queued old messages cannot roll back observations, readiness
+             * or satisfy an RPC in the new generation. */
+            if (generation.revision < peer->resource_generation.revision) return 1;
+            if (generation.revision == peer->resource_generation.revision &&
+                strcmp(peer->resource_generation.digest, generation.digest)) return -1;
+            if (generation.revision > peer->resource_generation.revision)
+            {
+                peer->voting_ready = false;
+                peer->initial_sync_complete = false;
+                peer->start_failed_mask = 0;
+                peer->start_trouble_mask = 0;
+                peer->state_sync_pending = true;
+                peer->next_heartbeat_ms = 0;
+            }
+        }
+        peer->resource_generation = generation;
+        peer->resource_generation_known = true;
+        peer->resource_generation_matches = g_state.resource_generation_enabled && g_state.resource_generation_admitted &&
+            !g_state.config_application_remapping &&
+            lcs_resource_generation_equal(&generation, &g_state.resource_generation);
+        if (peer->resource_generation_matches)
+        {
+            inner->type = type; inner->length = (uint32_t)length;
+            return 0;
+        }
+    }
+    else if (g_state.resource_generation_enabled &&
+             (wire->type == LCS_MSG_CONFIG_RELOAD || wire->type == LCS_MSG_CONFIG_RELOAD_COMMIT))
+        return -1;
+    else if (!lcs_resource_frame_type(wire->type) ||
+             (!g_state.resource_generation_enabled && !g_state.config_application_remapping && !peer->resource_generation_known))
+        return 0;
+    /* Resource mismatch is recovery-only, not a disconnected config channel. */
+    peer->voting_ready = false;
+    peer->initial_sync_complete = false;
+    peer->resource_generation_matches = false;
+    return 1;
 }

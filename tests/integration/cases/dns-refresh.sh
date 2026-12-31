@@ -3,6 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib.sh"
+# Exercise INI reload/DNS refresh before the all-member wire-6 upgrade.
+use_wire5_daemon
 
 write_config()
 {
@@ -40,8 +42,8 @@ EOF
 
 trap cleanup_cluster EXIT
 
-# Startup resolution remains real and must succeed.  Only node1's asynchronous
-# refresh worker injects a deterministic failure for node2.
+# Startup resolution remains real and must succeed. Only a refresh of a known
+# address of node2 fails in node1.
 LCS_EXTRA_ENV_node1="LCS_DNS_REFRESH_TEST_FAILURE=node2"
 start_cluster
 wait_for_socket node1

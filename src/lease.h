@@ -44,6 +44,10 @@ int  lease_start_acquire(int resource_idx, int owner_idx, uint64_t epoch, uint64
 // instance. Peers must acknowledge the existing epoch and lease ID before the
 // local lease deadline is extended.
 int  lease_start_renew(int resource_idx, int epoll_fd);
+/* Tell the previous values after the timing in g_state.cfg changed. */
+void lease_timing_changed(uint32_t lease_ms, uint32_t renew_ms);
+/* How long to wait before a failed renewal is repeated. */
+uint32_t lease_renew_ms(void);
 
 bool lease_operation_active(int resource_idx);
 
@@ -73,5 +77,8 @@ int lease_complete_owner_release(int resource_idx, int owner_idx, uint64_t epoch
 // clears local cluster state for leases owned by other daemon instances; it does
 // not remove local resources.
 void lease_expire_remote(void);
+/* The host in this slot was removed after it stopped everything, or after its
+ * time ran out. Grants it holds still block others until they expire. */
+void lease_forget_host(int node_idx);
 
 #endif

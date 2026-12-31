@@ -1,61 +1,61 @@
-# Configuration Reference
+# Configuration file reference
 
-This is an annotated full configuration template. The same cluster definition
-should be used on every node, with only the local `[cluster]` `node` value
-changed per host. Lines starting with `#` or `;` are comments; inline comments
-after values are also supported.
+New clusters need only `[cluster]` with `name` and optionally `secret`; hosts and
+resources are then managed by commands, see [Hosts](manual.md#hosts) and
+[resource commands](resource-json.md#commands).
 
-## Live resource reload
+Clusters can also be described completely in the file, as in versions before 1.2. The
+same definition must then exist on every node, with only `node` in `[cluster]`
+changed per host. `lcsd` imports such a file once, when all listed nodes run
+version 1.2 or newer and have the same definitions. This is called the *conversion*.
+Resources stop during it, for 17 seconds in a test with three hosts. The file itself is not changed. Afterwards
+everything outside `[cluster]` is ignored, apart from addresses of `[node]` sections;
+see [upgraded clusters](manual.md#clusters-upgraded-from-11).
 
-Deploy the edited configuration file to every currently online node, then run
-`lcs reload` or `systemctl reload lcsd` on any one node (or send `SIGHUP` to
-one `lcsd`). The receiving node captures itself and every currently connected
-peer as a fixed participant set. That set must contain quorum, at least one
-full member, and every participant must support resource reload. Members already offline do not
-participate or block the change. Every participant loads its local file
-automatically and must report a compatible candidate, then acknowledge the
-same complete participant set before any resource is touched. Only after that
-agreement barrier does the cluster stop
-resources being removed or whose VIP address/interface, resource type, or
-systemd unit changed, followed by the commit.
+`lcs config status` shows `Resource configuration: INI` before the conversion and
+`JSON` after it.
 
-If a captured participant disconnects before commit, the attempt aborts. Retry
-the reload to capture the new online set. A member excluded because it was
-offline cannot rejoin with the old resource configuration. Its handshake gives
-an actionable mismatch and records a non-voting commit proof. Deploy the
-committed file there and run `lcs reload`; the node drains its old local
-resources, adopts the committed schema, and rejoins through recovery without a
-restart. If an excluded full member could still hold a changed resource,
-the transaction waits one complete lease interval before commit.
-Deploy the same committed file to every excluded node before bringing it back.
+## Changing resources
 
-Every reload request also refreshes cached peer hostnames asynchronously. A
-successful lookup with usable addresses replaces that peer's cache for future
-connection attempts. A failed or empty lookup retains the previous cache, and
-DNS changes never disconnect an established peer. This refresh does not make
-the configured node `address` itself live-reloadable.
+| Cluster | How to change hosts, groups and resources |
+|---------|-------------------------------------------|
+| New, or converted | With `lcs` commands on one host. Editing the file has no effect. |
+| Not converted, because a node still runs 1.1 | Edit the file on every node, then [reload](#reload-before-the-conversion). |
 
-Resources and groups may be added, removed, or modified. Unchanged resources
-retain ownership, lease, epoch, and administrative state. A changed backend is
-drained and reintroduced as a stopped resource before normal placement resumes.
-Invalid or mismatched candidates do not drain resources or commit; correct the
-files and reload again. A node locks its candidate when it acknowledges that
-the complete candidate set matches; later reload signals on that node are
-ignored until commit. This prevents a file edit from invalidating an agreement
-that another node may already be using. Before agreement, restoring the active
-resource configuration and reloading withdraws that node's pending candidate;
-unchanged resource configuration is treated as a no-op.
+Other settings of the `[cluster]` section are read when `lcsd` starts, except the lease
+timing, which is changed with [`lcs cluster set`](manual.md#lease-timing).
 
-Node membership, node roles and addresses, cluster timing, listeners, metrics,
-authentication, and other daemon-wide settings are deliberately rejected by
-live resource reload. Live membership changes require joint-consensus quorum
-transitions and are not implemented yet.
+## Reload before the conversion
 
-Do not use `systemctl restart lcsd` as a substitute for reload after editing
-resource configuration. A restarted daemon has forgotten the previously active
-configuration and treats the edited file as active immediately, so existing
-members reject it as a configuration mismatch. Reload and wait for the
-candidate to commit before restarting any daemon.
+After the conversion, `lcs reload`, `systemctl reload lcsd` and `SIGHUP` only look up
+the addresses of the other hosts again. `lcs reload` also answers that definitions are
+managed with commands.
+
+Before it, they change groups and resources without a restart. Hosts, addresses, lease
+timing and other settings cannot be changed this way.
+
+1. Deploy the edited file to every node which is online.
+2. Run `lcs reload` on one of them.
+
+The nodes which are online load their files, and continue only if there is a quorum, at
+least one full member, and all files agree. Then they stop the resources which were
+removed or whose address, interface, type or unit changed, and start the new ones. All
+others keep running. If the files differ or a node disconnects, nothing changes: correct
+the cause and reload again.
+
+A node which was offline cannot rejoin with the old file. Deploy the new file there and
+run `lcs reload` on it. Do the same before restarting a node: a restarted `lcsd` uses the
+edited file at once, and the others refuse it until they were reloaded.
+
+## Hooks
+
+The `pre_start`, `post_start`, `pre_stop` and `post_stop` programs must run in the
+foreground and wait for child commands to finish. They are killed with their children
+when they take longer than `hook_timeout_ms`, when they are cancelled, or when `lcsd`
+ends. Stop hooks may run repeatedly, also for a resource which is already stopped. See
+the [hook environment](manual.md#vip-hooks).
+
+## Full template
 
 ```ini
 # /etc/lcs/lcs.conf
@@ -67,7 +67,8 @@ candidate to commit before restarting any daemon.
 #   [vip NAME]      one section per managed VIP resource
 #   [service NAME]  one section per managed systemd service resource
 #
-# Names may contain letters, numbers, "_", "-", ".", and ":".
+# Names may contain letters, numbers, "_", "-" and ".", up to 63 characters.
+# A key without a value is an error; leave the line out instead.
 # Boolean values may be true/false, yes/no, on/off, or 1/0.
 # IPv4 and IPv6 addresses are both supported.
 
@@ -79,7 +80,7 @@ name = example
 node = node1
 
 # OPTIONAL: local address used for daemon-to-daemon TCP.
-# Default: empty, which binds on all local addresses.
+# Default: empty, which accepts IPv6 and IPv4 on all local addresses.
 bind = 192.0.2.11
 
 # OPTIONAL: source networks accepted on the peer TCP listener.
@@ -117,16 +118,18 @@ pidfile = /run/lcs/lcsd.pid
 # This is not transport encryption; keep the cluster network isolated.
 secret = change-me-shared-secret
 
-# OPTIONAL: majority lease duration in milliseconds.
+# OPTIONAL: majority lease duration in milliseconds. This and the next two
+# count when a cluster is created or converted. Afterwards all hosts use the
+# agreed values; change them with "lcs cluster set lease_ms=...".
 # Default: 5000.
 lease_ms = 5000
 
 # OPTIONAL: lease renewal interval in milliseconds.
-# Must be lower than lease_ms.
+# Must be lower than lease_ms, and not zero.
 # Default: 1000.
 renew_ms = 1000
 
-# OPTIONAL: peer liveness timeout in milliseconds.
+# OPTIONAL: peer liveness timeout in milliseconds. Must not be zero.
 # Default: 5000.
 peer_timeout_ms = 5000
 
@@ -138,7 +141,7 @@ probe_count = 3
 # Default: 300.
 probe_timeout_ms = 300
 
-# OPTIONAL: maximum runtime for each VIP hook in milliseconds.
+# OPTIONAL: maximum runtime for each hook in milliseconds.
 # Must be greater than 0.
 # Default: 5000.
 hook_timeout_ms = 5000
@@ -216,7 +219,7 @@ group = public
 
 # OPTIONAL: group priority. Higher number means higher priority.
 # Priorities must be unique within one group.
-# Default: derived from sorted VIP order, with earlier VIPs getting higher priority.
+# Default: the lowest free numbers in the group, higher for earlier names.
 priority = 200
 
 # OPTIONAL: preferred full-member node for this VIP.
@@ -224,7 +227,7 @@ priority = 200
 # resource is manually moved back home.
 # Default: empty, meaning this VIP keeps current placement unless normal failover
 # or group rebalance moves it.
-home_node = node-a
+home_node = node1
 
 # OPTIONAL: comma-separated hard resource dependencies.
 # This resource starts only after all dependencies are active on the same node.
@@ -232,23 +235,19 @@ home_node = node-a
 # depends_on = base-vip, storage-vip
 
 # OPTIONAL: hook run after majority lease acquisition, before conflict probing and VIP add.
-# Path must be empty or absolute.
-# Default: empty.
+# The path must be absolute. Default: no hook.
 pre_start = /usr/local/libexec/lcs/public-pre-start
 
 # OPTIONAL: hook run after successful VIP activation.
-# Path must be empty or absolute.
-# Default: empty.
+# The path must be absolute. Default: no hook.
 post_start = /usr/local/libexec/lcs/public-post-start
 
 # OPTIONAL: hook run before planned VIP removal.
-# Path must be empty or absolute.
-# Default: empty.
+# The path must be absolute. Default: no hook.
 pre_stop = /usr/local/libexec/lcs/public-pre-stop
 
 # OPTIONAL: hook run after planned VIP removal.
-# Path must be empty or absolute.
-# Default: empty.
+# The path must be absolute. Default: no hook.
 post_stop = /usr/local/libexec/lcs/public-post-stop
 
 [vip public_v6]
@@ -264,13 +263,18 @@ priority = 100
 # REQUIRED: systemd unit name managed through D-Bus.
 systemd_unit = app.service
 
+# OPTIONAL, default false: kill the service if it still runs when its lease ended.
+# Hosts running 1.1 do not know this key.
+# force_kill = true
+
 # OPTIONAL: service resources use the same placement controls and hooks as VIPs.
 group = public
 priority = 50
-home_node = node-a
+home_node = node1
 depends_on = public_v4
 # pre_start = /usr/local/libexec/lcs/app-pre-start
 # post_start = /usr/local/libexec/lcs/app-post-start
 # pre_stop = /usr/local/libexec/lcs/app-pre-stop
 # post_stop = /usr/local/libexec/lcs/app-post-stop
 ```
+

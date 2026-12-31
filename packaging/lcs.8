@@ -1,175 +1,379 @@
-.TH LCS 8 "2026-10-22" "lcs 1.1.1" "System Administration"
+.TH LCS 8 "2026-12-29" "lcs 1.2.0" "System Administration"
 .SH NAME
 lcs \- command line client for the Lightweight Cluster Service daemon
 .SH SYNOPSIS
 .B lcs
-.RB [ \-s
-.IR SOCKET | \-\-socket
-.IR SOCKET ]
+.RI [ OPTIONS ]
 .B status
 .br
 .B lcs
-.RB [ \-s
-.IR SOCKET | \-\-socket
-.IR SOCKET ]
+.RI [ OPTIONS ]
 .B nrpe
 .br
 .B lcs
-.RB [ \-s
-.IR SOCKET | \-\-socket
-.IR SOCKET ]
+.RI [ OPTIONS ]
 .B reload
 .br
 .B lcs
-.RB [ \-s
-.IR SOCKET | \-\-socket
-.IR SOCKET ]
-.B resource
-.B list
+.RI [ OPTIONS ]
+.B cluster init
+.I [address=ADDRESS]
 .br
 .B lcs
-.RB [ \-s
-.IR SOCKET | \-\-socket
-.IR SOCKET ]
-.B resource
-.B move
-.I RESOURCE
-.I NODE
+.RI [ OPTIONS ]
+.B cluster set
+.I [lease_ms=N] [renew_ms=N] [peer_timeout_ms=N]
 .br
 .B lcs
-.RB [ \-s
-.IR SOCKET | \-\-socket
-.IR SOCKET ]
-.B resource
-.B start
-.I RESOURCE
+.RI [ OPTIONS ]
+.B host add
+.I ADDRESS [port=PORT] [role=full\-member|quorum\-only]
 .br
 .B lcs
-.RB [ \-s
-.IR SOCKET | \-\-socket
-.IR SOCKET ]
-.B resource
-.B stop
-.I RESOURCE
+.RI [ OPTIONS ]
+.B host list
 .br
 .B lcs
-.RB [ \-s
-.IR SOCKET | \-\-socket
-.IR SOCKET ]
-.B resource
-.B clear-conflict
+.RI [ OPTIONS ]
+.B host remove
+.I NAME... [\-\-force]
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B resource list
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B resource move
+.I RESOURCE NODE
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B resource start
 .I RESOURCE
 .br
 .B lcs
-.B \-\-version
+.RI [ OPTIONS ]
+.B resource stop
+.I RESOURCE
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B resource clear\-conflict
+.I RESOURCE
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B resource create
+.I NAME vip|service KEY=VALUE...
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B resource update
+.I NAME KEY=VALUE...
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B resource delete
+.I NAME
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B resource enable
+.I NAME
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B resource disable
+.I NAME
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B resource group create
+.I GROUP [type=TYPE] [mode=MODE]
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B resource group update
+.I GROUP KEY=VALUE...
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B resource group add
+.I GROUP RESOURCE...
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B resource group remove
+.I GROUP [RESOURCE...]
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B config status
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B config request\-status
+.I ID
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B config export
+.I [committed|applied]
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B config import
+.I FILE|\-
+.br
+.B lcs
+.RI [ OPTIONS ]
+.B config validate
+.I FILE|\-
 .SH DESCRIPTION
 .B lcs
-talks to the local
+shows and controls the cluster through the local
 .BR lcsd (8)
-daemon over its Unix domain socket. It does not connect directly to remote
-cluster nodes.
-.PP
-The tool is intended for querying cluster state, performing controlled VIP
-handoffs, clearing inspected conflict states, and producing simple monitoring
-output.
+daemon and its Unix domain socket. Only
+.B host add
+also connects to another host, the one being added, and only
+.B config validate
+works without the daemon.
 .SH OPTIONS
 .TP
-.B \-\-no-colors
-Disable terminal colors. By default, status and resource list use green
-for healthy states, red for unavailable or failed states, and yellow for
-transitional or administratively stopped states. Colors are disabled when
-standard output is not a terminal, with JSON output, when TERM is dumb, or
-when the NO_COLOR environment variable is nonempty.
-The nrpe command always produces output without colors.
-.TP
 .BI \-s " SOCKET" "\fR, \fB\-\-socket " SOCKET
-Connect to the given local daemon socket instead of the default
+Connect to this daemon socket instead of
 .IR /run/lcs/lcsd.sock .
 .TP
-.B \-\-version
-Print the program version and exit.
+.BR \-j ", " \-\-json
+Print JSON, for scripts. Failures contain a stable
+.B code
+and
+.BR error_code .
+.TP
+.BR \-v ", " \-\-verbose
+Also show request IDs, committed values and the reason of permanent start failures.
+JSON output always contains them.
+.TP
+.B \-\-no\-colors
+Disable colors. They are also disabled when the output is not a terminal, with JSON,
+when TERM is dumb, and when NO_COLOR is not empty.
+.TP
+.BI \-\-request\-id " ID"
+Name for a change of resources or groups, or an import, of 1 to 63 letters, digits,
+underscores, dots or hyphens. Repeating the same command with the same ID on the same
+host does not make the change twice. Without it, an ID is generated.
+.TP
+.BI \-\-expected\-revision " N" "\fR, \fB\-\-expected\-digest " SHA256
+Make the change only if the configuration still has this revision or digest, as shown by
+.BR "config status" .
+.TP
+.BI \-c " CONFIG" "\fR, \fB\-\-config " CONFIG
+Configuration file for
+.BR "config validate" .
+The default is
+.IR /etc/lcs/lcs.conf .
+.TP
+.BR \-V ", " \-\-version
+Print the version and exit.
 .TP
 .BR \-h ", " \-\-help
 Print usage information and exit.
-.SH COMMANDS
+.SH MONITORING
 .TP
 .B status
-Print cluster quorum, node, and VIP state as seen by the local daemon. The
-cluster section includes the current membership shape duration.
+Show quorum, hosts and resources as seen by the local daemon, and since when the same
+hosts have been online.
 .TP
 .B nrpe
-Print a single monitoring-plugin style status line and exit with Nagios
-compatible status codes. Exit status is 0 for OK, 1 for WARNING, 2 for
-CRITICAL, and 3 for UNKNOWN.
+Print one line and exit with a status for Nagios compatible monitoring: 0 OK, 1 WARNING
+when a host is not online, 2 CRITICAL without quorum or when a resource is not active,
+3 UNKNOWN when the daemon does not answer. Stopped and disabled resources are counted,
+but are no problem.
+.SH HOSTS
+Changes of hosts and lease timing are made on a full member and need quorum.
 .TP
-.B reload
-Asynchronously refresh cached peer DNS addresses and ask the local daemon to
-begin a coordinated resource-configuration reload. Failed DNS lookups retain
-the previous cache and do not disturb established connections.
-This is equivalent to sending
-.B SIGHUP
-or running
-.BR "systemctl reload lcsd" .
+.B cluster init
+Create a cluster with this host as its only member. The host must be waiting:
+neither its configuration nor its state directory may name other members.
+.TP
+.B cluster set
+Change the lease timing of the running cluster without interrupting resources.
+Allowed are 500 to 300000 milliseconds, for renew_ms 100 to 300000 and less than
+lease_ms.
+.TP
+.BI "host add " ADDRESS
+Add the waiting host at
+.I ADDRESS
+to this cluster. Cluster name and secret must match on both sides. The host copies
+the configuration first and counts for quorum once it is synchronized. Run the
+same command again to complete an interrupted attempt; to use other values, remove
+the host first.
+.TP
+.B host list
+Show all hosts with their permanent number, role, state and address.
+.TP
+.BI "host remove " NAME
+Remove a host, which may be down. Resources it ran start elsewhere after its last
+lease expired. When it is running or returns, it stops everything and waits to be
+added again. A reinstalled host must be removed before it can be added.
+With
+.BR \-\-force ,
+one or more hosts are removed although the cluster has no quorum. Use this on one
+host only, and only when the removed hosts are really down.
+.SH CONTROLLING RESOURCES
 .TP
 .B resource list
-Print a compact resource-only view.
+Show only the resources.
 .TP
-.BI resource " move RESOURCE NODE"
-Request a controlled cluster-level move of
-.I RESOURCE
-to
+.BI "resource move " "RESOURCE NODE"
+Stop the resource where it runs and start it on
 .IR NODE .
-The old owner is asked to release the VIP, the cluster records a newer lease
-epoch, and the target activates the VIP only after it obtains a majority lease.
-For keep-together groups, moving a lower-priority member may be redirected to
-the highest-priority group member so the whole group moves consistently.
-Moving a VIP away from its configured home node blocks automatic return until
-a later manual move back to that home node succeeds.
+The command waits until it runs there, and otherwise reports why it does not. In a
+keep\-together group the whole group moves. After a move away from its home node, a
+resource returns there only when it is moved back.
 .TP
-.BI resource " start RESOURCE"
-Clear an administrative stop and allow normal placement to start
-.IR RESOURCE .
+.BI "resource stop " RESOURCE
+Stop a resource until
+.BR "resource start" ,
+or until the whole cluster restarts. Also retries a failed stop after its cause was
+repaired; run it on the affected host then.
 .TP
-.BI resource " stop RESOURCE"
-Administratively stop
-.I RESOURCE
-in cluster memory and release it through the normal stop path, including hooks.
-The stop is not persisted across a full cluster restart.
+.BI "resource start " RESOURCE
+Allow a stopped resource to start again. Also clears a permanent start failure of the
+local host. It cannot start a resource which was disabled.
 .TP
-.BI resource " clear-conflict RESOURCE"
-Clear the conflict state for
-.I RESOURCE
-after an administrator has inspected and resolved the underlying IP conflict.
+.BI "resource clear\-conflict " RESOURCE
+Continue after an address conflict was found and resolved. Also confirms that a host
+which is offline with a failed stop is really off, so that the resource may start
+elsewhere. Refused while that host is online.
+.SH CHANGING RESOURCES
+These commands change the configuration of the whole cluster. They are available on full
+members of a cluster which was created with
+.B cluster init
+or converted, and need quorum. A cluster whose nodes do not all run version 1.2 or newer
+still uses the configuration files, see
+.BR reload .
+.TP
+.BI "resource create " "NAME " vip|service " KEY=VALUE..."
+Create a resource and start it. A VIP needs
+.B address
+and
+.BR interface ,
+a service needs
+.BR systemd_unit .
+Other keys are described in
+.BR lcsd (8).
+.TP
+.BI "resource update " "NAME KEY=VALUE..."
+Change a resource. An empty value removes an optional setting. A resource restarts only if
+its address, interface, unit or dependencies change.
+.TP
+.BI "resource delete " NAME
+Stop and delete one resource. Refused while others depend on it.
+.TP
+.BR "resource disable " / " enable " \fINAME\fR
+Stop a resource permanently, also across a restart of the cluster, or allow it again.
+Enabling also clears stops and start failures on all hosts.
+.TP
+.BR "resource group create " / " update " \fIGROUP\fR
+Create a group or change its
+.B type
+(keep\-together or anti\-affinity) and
+.B mode
+(strict or best\-effort). The defaults are keep\-together and best\-effort.
+.TP
+.BI "resource group add " "GROUP RESOURCE..."
+Put resources into a group, which is created if necessary.
+.TP
+.BI "resource group remove " "GROUP [RESOURCE...]"
+Take resources out of a group. Without resources, or when the group becomes empty, delete
+the group. The resources remain.
+.TP
+.BI "config import " FILE
+Replace all resources and groups by those in a JSON document of up to 512 KiB, or in
+standard input with \-. What the document does not contain is deleted. Hosts, lease timing
+and the settings of
+.I lcs.conf
+are not imported.
+.PP
+Without
+.B \-\-json
+these commands print
+.B "result: done"
+or the outcome and an explanation. They wait up to 30 seconds:
+.TP
+.B 0
+Done, or nothing had to be changed.
+.TP
+.B 1
+Rejected. Nothing was changed. Also when the daemon does not run or is too old.
+.TP
+.B 2
+Pending. The change is decided but not yet in use on this host, for example because
+a resource cannot be stopped. Also returned for invalid arguments.
+.TP
+.B 3
+Unknown, for example after a timeout. The change may still be made. Check with
+.BR "config request\-status" ,
+or repeat the command with the same request ID.
+.SH INSPECTING THE CONFIGURATION
+.TP
+.B config status
+Show whether resources come from the configuration files (INI) or are managed with
+commands (JSON), the cluster UUID, the committed, applied and pending revision on this
+host, and what a change is waiting for. In a cluster which was not converted yet, also
+which hosts are ready for it.
+.TP
+.BI "config request\-status " ID
+Show what this host knows about an earlier change: applied, committed, reserved or
+unknown. Unknown does not mean that it was not made. The latest 128 changes are kept.
+.TP
+.B config export
+Print the resources, groups, hosts and lease timing as JSON. The default is the latest decided
+configuration;
+.B applied
+selects the one recorded as in use on this host. Works without quorum.
+.TP
+.BI "config validate " FILE
+Check a JSON document like an import, but without the daemon and without changing
+anything. The configuration file provides the cluster name. It does not check whether interfaces, units or hooks exist.
+.TP
+.B reload
+Look up the addresses of the other hosts again. In a cluster which was not converted yet,
+also reload groups and resources from the configuration files, see
+.BR lcsd (8).
+Afterwards it reports that there is nothing to reload, with status 1.
+.SH EXIT STATUS
+0 for success, 1 for failure and 2 for invalid arguments. The commands which change
+resources, hosts or the lease timing, and
+.BR nrpe ,
+have further meanings, described above.
+.SH RESOURCE FAILURES
+A resource which fails to start is tried on other hosts, and repeatedly with up to 30
+seconds in between. After a permanent error, such as a missing interface or unit, a host
+does not try again and shows
+.BR start_failed :
+repair the cause and run
+.B resource start
+on that host.
+.PP
+When a stop cannot be confirmed, the resource is
+.B stop_failed
+and does not start anywhere else. Temporary errors are retried. Otherwise repair the
+cause and run
+.B resource stop
+on that host, or restart the host.
 .SH EXAMPLES
-.TP
-Show local cluster status:
 .EX
-lcs status
-.EE
-.TP
-Query a non-default daemon socket:
-.EX
-lcs -s /tmp/lcs-node1.sock status
-.EE
-.TP
-Move a VIP to another full-member node:
-.EX
+lcs resource create vip1 vip address=192.0.2.10/24 interface=eth0
+lcs resource create app service systemd_unit=app.service depends_on=vip1
 lcs resource move vip1 node2
-.EE
-.TP
-Temporarily stop and start a resource:
-.EX
-lcs resource stop vip1
-lcs resource start vip1
-.EE
-.TP
-Run a monitoring check:
-.EX
-lcs nrpe
+lcs config export > lcs\-backup.json
 .EE
 .SH FILES
 .TP
 .I /run/lcs/lcsd.sock
-Default local daemon control socket.
+Default socket of the local daemon.
 .SH SEE ALSO
 .BR lcsd (8)

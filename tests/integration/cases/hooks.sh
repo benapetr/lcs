@@ -100,6 +100,10 @@ wait_for_socket node3
 wait_for_quorum node1
 wait_for_quorum node2
 wait_for_quorum node3
+admitted() {
+    "$LCS" -s "$(node_socket "$1")" --json config status | python3 -c 'import json,sys; assert json.load(sys.stdin)["admitted"]' 2>/dev/null
+}
+for node in node1 node2 node3; do wait_until 45 "$node finishes automatic migration" admitted "$node"; done
 wait_for_owner node1 node1
 
 wait_until 10 "node1 pre-start hook" hook_has "node=node1 vip=vip1 event=pre-start"

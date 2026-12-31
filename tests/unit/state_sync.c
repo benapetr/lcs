@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 daemon_state_t g_state;
@@ -371,13 +372,84 @@ static void test_duplicate_id_does_not_partially_apply(void)
     assert(g_state.resources[0].home_generation == 3);
 }
 
+static void test_per_node_start_failure(void)
+{
+    initialize_state(1);
+    test_state_entry_t entry = active_entry(0, UINT16_MAX, 0, 5, 0, 0);
+    entry.state = LCS_RES_START_FAILED;
+    unsigned char payload[LCS_MAX_FRAME];
+    size_t len = encode_state(payload, &entry, 1);
+    assert_rejected_unchanged(payload, len); /* Released/INI state semantics unchanged. */
+    g_state.resource_generation_enabled = true;
+    assert(cluster_apply_state(payload, len, 2) == 0);
+    assert(g_state.peers[2].start_failed_mask == 1);
+    assert(!g_state.resources[0].start_failed); /* Never poison another node's latch. */
+    assert(g_state.resources[0].owner_node < 0 && !g_state.resources[0].lease_id);
+    entry.state = LCS_RES_STOPPED;
+    len = encode_state(payload, &entry, 1);
+    assert(cluster_apply_state(payload, len, 2) == 0);
+    assert(!g_state.peers[2].start_failed_mask);
+}
+
+static void test_third_host_cannot_turn_state_back(void)
+{
+    initialize_state(1);
+    g_state.peers[1].instance_id = 101;
+    unsigned char payload[LCS_MAX_FRAME];
+    test_state_entry_t entry = active_entry(0, 2, 202, 10, 100, 1000);
+    /* The source of all these messages is host 2 or host 1; host 2 is the owner. */
+#define APPLY(from, value, expected) do { entry.state = (value); \
+    size_t len = encode_state(payload, &entry, 1); \
+    if ((from) == 1) memcpy(payload, (unsigned char[]){0, 0, 0, 0, 0, 0, 0, 101}, 8); \
+    assert(cluster_apply_state(payload, len, (from)) == 0); \
+    assert(g_state.resources[0].state == (expected)); } while (0)
+    APPLY(2, LCS_RES_STARTING, LCS_RES_STARTING);
+    APPLY(2, LCS_RES_ACTIVE, LCS_RES_ACTIVE);
+    APPLY(1, LCS_RES_STARTING, LCS_RES_ACTIVE); /* Late news. */
+    APPLY(1, LCS_RES_STOPPING, LCS_RES_STOPPING); /* Host 1 heard more. */
+    APPLY(1, LCS_RES_ACTIVE, LCS_RES_STOPPING);
+    entry.epoch = 12; entry.lease_id = 102; /* Another lease starts anew. */
+    APPLY(1, LCS_RES_STARTING, LCS_RES_STARTING);
+#undef APPLY
+}
+
+/* Whatever a host accepts, it sends on in its own state. If others refused that,
+ * wrong data of one host would separate the healthy ones. */
+static void test_accepted_state_is_acceptable(void)
+{
+    static daemon_state_t kept;
+    unsigned char payload[LCS_MAX_FRAME]; size_t length; unsigned seed = 1, accepted = 0;
+    const uint8_t states[] = {LCS_RES_STOPPED, LCS_RES_STARTING, LCS_RES_ACTIVE, LCS_RES_STOPPING, LCS_RES_CONFLICT, LCS_RES_STOP_FAILED, LCS_RES_START_FAILED};
+#define PICK(n) ((unsigned)(rand_r(&seed) >> 4) % (n))
+    for (unsigned round = 0; round < 200000; round++)
+    {
+        if (round % 50 == 0) { initialize_state(1); g_state.resource_generation_enabled = round % 100 == 0; }
+        test_state_entry_t entry = active_entry(0, PICK(3) ? (uint16_t)PICK(3) : UINT16_MAX, PICK(3) * 101, PICK(3) + 1, PICK(3) * 7, PICK(3) * 400);
+        entry.state = (uint8_t)(states[PICK(7)] | (PICK(5) ? 0 : 0x40) | (PICK(5) ? 0 : 0x80));
+        entry.home_blocked = PICK(2); entry.disabled = PICK(2);
+        entry.home_generation = PICK(4); entry.disabled_generation = PICK(4); entry.reason = PICK(2) ? "text" : "";
+        fake_now_ms += PICK(100);
+        if (cluster_apply_state(payload, encode_state(payload, &entry, 1), 2)) continue;
+        accepted++;
+        assert(!cluster_encode_state(payload, sizeof(payload), &length));
+        kept = g_state;
+        assert(!cluster_apply_state(payload, length, -1));
+        g_state = kept;
+    }
+#undef PICK
+    assert(accepted > 10000);
+}
+
 int main(void)
 {
+    test_third_host_cannot_turn_state_back();
+    test_per_node_start_failure();
     test_valid_merge_rules();
     test_repeated_sync_cannot_ratchet_deadline_or_grant();
     test_echoed_starting_state_cannot_regress_local_owner();
     test_state_apply_stop_failure_preserves_local_owner();
     test_invalid_entries_are_atomic();
     test_duplicate_id_does_not_partially_apply();
+    test_accepted_state_is_acceptable();
     return 0;
 }

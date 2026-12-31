@@ -73,6 +73,9 @@ int main(void)
     lcs_config_t base = base_config();
     uint64_t voting = lcs_config_voting_fingerprint(&base);
     uint64_t full = lcs_config_full_fingerprint(&base);
+    lcs_config_t killed = base;
+    killed.resources[0].force_kill = true;
+    assert(lcs_config_voting_fingerprint(&killed) == voting && lcs_config_full_fingerprint(&killed) != full);
 
     lcs_config_t local = base;
     snprintf(local.self_name, sizeof(local.self_name), "node2");

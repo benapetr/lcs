@@ -86,6 +86,7 @@ wait_for_socket node3
 wait_for_quorum node1
 wait_for_quorum node2
 wait_for_quorum node3
+wait_for_admission node1 node2 node3
 
 wait_until 15 "vip1 owner node1" vip_owner_has node1 vip1 node1
 wait_until 15 "vip2 owner node1" vip_owner_has node1 vip2 node1

@@ -4,6 +4,10 @@
 #include "vip.h"
 
 #include "log.h"
+#include "util.h"
+#include "worker.h"
+#include "backend_result.h"
+#include <ifaddrs.h>
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -116,27 +120,16 @@ static int run_ip_addr(const char *op, const lcs_resource_config_t *vip)
         return 0;
     }
     char cmd[512];
-    snprintf(cmd, sizeof(cmd), "ip addr %s %s dev %s >/dev/null 2>&1", op, vip->address, vip->interface);
+    /* As in netlink_addr_op(). */
+    const char *flags = !del && strchr(vip->address, ':') ? " nodad" : "";
+    snprintf(cmd, sizeof(cmd), "ip addr %s %s dev %s%s >/dev/null 2>&1", op, vip->address, vip->interface, flags);
     int rc = system(cmd);
     if (rc != 0)
     {
-        if (del)
+        if (rc >= 0 && WIFEXITED(rc) && (WEXITSTATUS(rc) == 126 || WEXITSTATUS(rc) == 127))
         {
-            char addr[LCS_ADDR_MAX + 1];
-            snprintf(addr, sizeof(addr), "%s", vip->address);
-            char *slash = strchr(addr, '/');
-            if (slash)
-                *slash = '\0';
-            snprintf(cmd, sizeof(cmd), "ip addr show dev %s >/dev/null 2>&1", vip->interface);
-            if (system(cmd) == 0)
-            {
-                snprintf(cmd, sizeof(cmd), "ip addr show dev %s | grep -Fq ' %s/' >/dev/null 2>&1", vip->interface, addr);
-                if (system(cmd) != 0)
-                {
-                    lcs_log_info("VIP del %s on %s already absent", vip->address, vip->interface);
-                    return 0;
-                }
-            }
+            lcs_log_warn("VIP %s failed: ip command unavailable", op);
+            return LCS_BACKEND_PERMANENT;
         }
         lcs_log_warn("VIP %s %s on %s failed with rc=%d", op, vip->address, vip->interface, rc);
         return -1;
@@ -155,7 +148,7 @@ static int parse_vip_addr_prefix(const char *address, int *family, unsigned char
     *slash++ = '\0';
     char *end = NULL;
     unsigned long prefix = strtoul(slash, &end, 10);
-    if (!end || *end != '\0')
+    if (!*slash || !end || *end != '\0')
         return -1;
     struct in_addr a4;
     if (inet_pton(AF_INET, buf, &a4) == 1)
@@ -218,7 +211,7 @@ static int netlink_addr_op(const char *op, const lcs_resource_config_t *vip, boo
     if (!ifindex)
     {
         lcs_log_warn("netlink VIP %s %s on %s failed: unknown interface", op, vip->address, vip->interface);
-        return -1;
+        return LCS_BACKEND_PERMANENT;
     }
 
     int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
@@ -241,8 +234,12 @@ static int netlink_addr_op(const char *op, const lcs_resource_config_t *vip, boo
         req.nlh.nlmsg_flags |= NLM_F_CREATE | NLM_F_EXCL;
     req.ifa.ifa_family = (unsigned char)family;
     req.ifa.ifa_prefixlen = prefix_len;
-    req.ifa.ifa_scope = family == AF_INET ? RT_SCOPE_UNIVERSE : RT_SCOPE_UNIVERSE;
+    req.ifa.ifa_scope = RT_SCOPE_UNIVERSE;
     req.ifa.ifa_index = ifindex;
+    /* The conflict check is done. The kernel's own would only delay the use of
+     * the address by 1-2 seconds, and nobody would notice its result. */
+    if (add && family == AF_INET6)
+        req.ifa.ifa_flags = IFA_F_NODAD;
 
     size_t addr_len = family == AF_INET ? sizeof(struct in_addr) : sizeof(struct in6_addr);
     if (add_rtattr(&req.nlh, sizeof(req), IFA_LOCAL, addr, addr_len) != 0 ||
@@ -288,17 +285,78 @@ static int netlink_addr_op(const char *op, const lcs_resource_config_t *vip, boo
                 return 0;
             }
             errno = -err->error;
+            bool permanent = errno == EINVAL || errno == EPERM || errno == EACCES || errno == EAFNOSUPPORT;
             lcs_log_warn("netlink VIP %s %s on %s failed: %s", op, vip->address, vip->interface, strerror(errno));
             close(fd);
-            return -1;
+            return permanent ? LCS_BACKEND_PERMANENT : LCS_BACKEND_RETRY;
         }
     }
     close(fd);
     return -1;
 }
 
+static bool vip_present(const struct ifaddrs *interfaces, const lcs_resource_config_t *vip)
+{
+    unsigned char address[16]; uint8_t prefix; int family;
+    if (parse_vip_addr_prefix(vip->address, &family, address, sizeof(address), &prefix)) return true;
+    for (const struct ifaddrs *item = interfaces; item; item = item->ifa_next)
+    {
+        if (!item->ifa_addr || item->ifa_addr->sa_family != family) continue;
+        const void *value = family == AF_INET ? (const void *)&((struct sockaddr_in *)item->ifa_addr)->sin_addr :
+            (const void *)&((struct sockaddr_in6 *)item->ifa_addr)->sin6_addr;
+        if (!memcmp(value, address, family == AF_INET ? 4u : 16u)) return true;
+    }
+    return false;
+}
+
+static int vip_cleanup_preflight(const lcs_resource_config_t *vip, bool *on_target)
+{
+    *on_target = false;
+    unsigned char address[16]; uint8_t prefix; int family;
+    if (parse_vip_addr_prefix(vip->address, &family, address, sizeof(address), &prefix))
+    { lcs_log_warn("VIP cleanup has invalid address: resource=%s address=%s", vip->name, vip->address); return LCS_BACKEND_PERMANENT; }
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces)) { lcs_log_warn("VIP cleanup cannot inspect local addresses: %s", strerror(errno)); return LCS_BACKEND_RETRY; }
+    bool present = false;
+    for (const struct ifaddrs *item = interfaces; item; item = item->ifa_next)
+    {
+        if (!item->ifa_addr || item->ifa_addr->sa_family != family) continue;
+        const void *value = family == AF_INET ? (const void *)&((struct sockaddr_in *)item->ifa_addr)->sin_addr :
+            (const void *)&((struct sockaddr_in6 *)item->ifa_addr)->sin6_addr;
+        if (!memcmp(value, address, family == AF_INET ? 4u : 16u))
+        { present = true; if (!strcmp(item->ifa_name, vip->interface)) *on_target = true; }
+    }
+    freeifaddrs(interfaces);
+    if (!present) return 1; /* Confirmed absent throughout this namespace. */
+    errno = 0;
+    if (!if_nametoindex(vip->interface))
+    {
+        int saved = errno;
+        lcs_log_warn("VIP cleanup cannot confirm inactivity: %s is present, configured interface %s is unavailable", vip->address, vip->interface);
+        return saved == ENODEV || saved == ENXIO || !saved ? LCS_BACKEND_PERMANENT : LCS_BACKEND_RETRY;
+    }
+    if (!*on_target)
+    {
+        lcs_log_warn("VIP cleanup cannot confirm inactivity: %s exists on another interface", vip->address);
+        return LCS_BACKEND_PERMANENT;
+    }
+    return 0;
+}
+
 int lcs_vip_add(const lcs_resource_config_t *vip)
 {
+    unsigned char address[16]; uint8_t prefix; int family;
+    if (parse_vip_addr_prefix(vip->address, &family, address, sizeof(address), &prefix))
+    {
+        lcs_log_warn("VIP start has invalid address: resource=%s address=%s", vip->name, vip->address);
+        return LCS_BACKEND_PERMANENT;
+    }
+    if (!lcs_vip_dry_run_enabled())
+    {
+        errno = 0;
+        if (!if_nametoindex(vip->interface))
+            return errno == ENODEV || errno == ENXIO || !errno ? LCS_BACKEND_PERMANENT : LCS_BACKEND_RETRY;
+    }
     if (g_backend == LCS_VIP_BACKEND_NETLINK)
         return netlink_addr_op("add", vip, true);
     return run_ip_addr("add", vip);
@@ -306,9 +364,29 @@ int lcs_vip_add(const lcs_resource_config_t *vip)
 
 int lcs_vip_del(const lcs_resource_config_t *vip)
 {
-    if (g_backend == LCS_VIP_BACKEND_NETLINK)
-        return netlink_addr_op("del", vip, false);
-    return run_ip_addr("del", vip);
+    /* Integration fault injection; never used by normal backend operation. */
+    const char *permanent = getenv("LCS_VIP_FAIL_DEL_PERMANENT_FILE");
+    if (permanent && *permanent && access(permanent, F_OK) == 0)
+    { lcs_log_warn("forced permanent VIP delete failure for %s", vip->name); return LCS_BACKEND_PERMANENT; }
+    const char *forced = getenv("LCS_VIP_FAIL_DEL_FILE");
+    bool inspect = !lcs_vip_dry_run_enabled() && !getenv("LCS_VIP_FAIL_DEL") && !(forced && *forced && access(forced, F_OK) == 0);
+    if (inspect)
+    {
+        bool on_target;
+        int result = vip_cleanup_preflight(vip, &on_target);
+        if (result > 0) return 0;
+        if (result < 0) return result;
+    }
+    int result = g_backend == LCS_VIP_BACKEND_NETLINK ? netlink_addr_op("del", vip, false) : run_ip_addr("del", vip);
+    if (!result && inspect)
+    {
+        bool on_target;
+        int state = vip_cleanup_preflight(vip, &on_target);
+        if (state < 0) return state;
+        if (on_target)
+        { lcs_log_warn("VIP cleanup did not remove %s from %s; check configured prefix", vip->address, vip->interface); return LCS_BACKEND_PERMANENT; }
+    }
+    return result;
 }
 
 static int parse_vip_ipv4(const char *address, struct in_addr *addr)
@@ -415,8 +493,9 @@ static int send_arp_packet(int fd, int ifindex, const lcs_arp_packet_t *pkt)
     return n == (ssize_t)sizeof(*pkt) ? 0 : -1;
 }
 
-static int arp_packet_claims_ip(const unsigned char *buf, ssize_t len, const struct in_addr *ip, const unsigned char own_mac[ETH_ALEN])
+static int arp_packet_claims_ip(const unsigned char *buf, ssize_t len, const void *address, const unsigned char *own_mac)
 {
+    const struct in_addr *ip = address;
     if (len < (ssize_t)sizeof(lcs_arp_packet_t))
         return 0;
         
@@ -446,7 +525,32 @@ static void ipv6_solicited_node_multicast(const struct in6_addr *target, struct 
     multicast->s6_addr[15] = target->s6_addr[15];
 }
 
-static int open_icmp6_socket(unsigned int ifindex)
+typedef int (*vip_claim_t)(const unsigned char *packet, ssize_t length, const void *address, const unsigned char *own_mac);
+
+/* Wait the whole time for an answer, however much other traffic arrives.
+ * Returns 1 if another host claims the address, 0 if none does. */
+static int wait_for_claim(int fd, uint32_t timeout_ms, vip_claim_t claims, const void *address, const unsigned char *own_mac)
+{
+    unsigned char buf[2048];
+    uint64_t deadline = lcs_now_ms() + timeout_ms;
+    for (uint64_t now = lcs_now_ms(); now < deadline; now = lcs_now_ms())
+    {
+        struct pollfd pfd = {.fd = fd, .events = POLLIN};
+        int rc = poll(&pfd, 1, (int)(deadline - now));
+        if (rc < 0 && errno != EINTR)
+            return -1;
+        if (rc <= 0)
+            continue;
+        ssize_t n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+        if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+            return -1;
+        if (n > 0 && claims(buf, n, address, own_mac))
+            return 1;
+    }
+    return 0;
+}
+
+static int open_icmp6_socket(const char *interface, unsigned int ifindex)
 {
     int fd = socket(AF_INET6, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMPV6);
     if (fd < 0)
@@ -456,6 +560,15 @@ static int open_icmp6_socket(unsigned int ifindex)
     setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &hops, sizeof(hops));
     setsockopt(fd, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &hops, sizeof(hops));
     setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &ifindex, sizeof(ifindex));
+    struct icmp6_filter filter;
+    ICMP6_FILTER_SETBLOCKALL(&filter);
+    ICMP6_FILTER_SETPASS(ND_NEIGHBOR_ADVERT, &filter);
+    if (setsockopt(fd, IPPROTO_ICMPV6, ICMP6_FILTER, &filter, sizeof(filter)) != 0 ||
+        setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, interface, (socklen_t)strlen(interface) + 1u) != 0)
+    {
+        close(fd);
+        return -1;
+    }
     return fd;
 }
 
@@ -504,14 +617,15 @@ static int send_neighbor_advertisement(int fd, unsigned int ifindex, const struc
     return n == (ssize_t)sizeof(pkt) ? 0 : -1;
 }
 
-static int icmp6_advertises_target(const unsigned char *buf, ssize_t len, const struct in6_addr *target)
+static int icmp6_advertises_target(const unsigned char *buf, ssize_t len, const void *target, const unsigned char *own_mac)
 {
+    (void)own_mac;
     if (len < (ssize_t)sizeof(struct nd_neighbor_advert))
         return 0;
     const struct nd_neighbor_advert *na = (const struct nd_neighbor_advert *)buf;
     if (na->nd_na_type != ND_NEIGHBOR_ADVERT || na->nd_na_code != 0)
         return 0;
-    return memcmp(&na->nd_na_target, target, sizeof(*target)) == 0;
+    return memcmp(&na->nd_na_target, target, sizeof(na->nd_na_target)) == 0;
 }
 
 static int nd_conflict_check(const lcs_config_t *cfg, const lcs_resource_config_t *vip, const struct in6_addr *vip_ip)
@@ -533,7 +647,7 @@ static int nd_conflict_check(const lcs_config_t *cfg, const lcs_resource_config_
         lcs_log_warn("interface %s is down; cannot ND-probe VIP %s", vip->interface, vip->address);
         return -1;
     }
-    int fd = open_icmp6_socket((unsigned int)info.ifindex);
+    int fd = open_icmp6_socket(vip->interface, (unsigned int)info.ifindex);
     if (fd < 0)
     {
         lcs_log_warn("failed to open ICMPv6 socket on %s: %s", vip->interface, strerror(errno));
@@ -541,7 +655,6 @@ static int nd_conflict_check(const lcs_config_t *cfg, const lcs_resource_config_
     }
     uint32_t probe_count = cfg->probe_count ? cfg->probe_count : 1;
     uint32_t timeout_ms = cfg->probe_timeout_ms ? cfg->probe_timeout_ms : 300;
-    unsigned char buf[2048];
     for (uint32_t i = 0; i < probe_count; i++)
     {
         if (send_neighbor_solicitation(fd, (unsigned int)info.ifindex, vip_ip) != 0)
@@ -550,28 +663,15 @@ static int nd_conflict_check(const lcs_config_t *cfg, const lcs_resource_config_
             close(fd);
             return -1;
         }
-        struct pollfd pfd;
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        int rc = poll(&pfd, 1, (int)timeout_ms);
-        while (rc > 0)
+        int claimed = wait_for_claim(fd, timeout_ms, icmp6_advertises_target, vip_ip, NULL);
+        if (claimed)
         {
-            ssize_t n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
-            if (n < 0)
-            {
-                if (errno == EAGAIN || errno == EWOULDBLOCK)
-                    break;
-                close(fd);
-                return -1;
-            }
-            if (icmp6_advertises_target(buf, n, vip_ip))
-            {
+            if (claimed > 0)
                 lcs_log_warn("IPv6 ND conflict detected for VIP %s on %s", vip->address, vip->interface);
-                close(fd);
-                return 1;
-            }
-            rc = poll(&pfd, 1, 0);
+            else
+                lcs_log_warn("cannot check VIP %s on %s for conflicts: %s", vip->address, vip->interface, strerror(errno));
+            close(fd);
+            return claimed;
         }
     }
     close(fd);
@@ -589,7 +689,7 @@ static int nd_announce(const lcs_config_t *cfg, const lcs_resource_config_t *vip
     if (!(info.flags & IFF_UP))
         return -1;
 
-    int fd = open_icmp6_socket((unsigned int)info.ifindex);
+    int fd = open_icmp6_socket(vip->interface, (unsigned int)info.ifindex);
     if (fd < 0)
         return -1;
 
@@ -667,7 +767,6 @@ static int vip_conflict_check_sync(const lcs_config_t *cfg,
     zero.s_addr = 0;
     lcs_arp_packet_t probe;
     fill_arp_packet(&probe, info.mac, &zero, &vip_ip, ARPOP_REQUEST);
-    unsigned char buf[2048];
     uint32_t probe_count = cfg->probe_count ? cfg->probe_count : 1;
     uint32_t timeout_ms = cfg->probe_timeout_ms ? cfg->probe_timeout_ms : 300;
     for (uint32_t i = 0; i < probe_count; i++)
@@ -678,44 +777,19 @@ static int vip_conflict_check_sync(const lcs_config_t *cfg,
             close(fd);
             return -1;
         }
-        struct pollfd pfd;
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        int rc = poll(&pfd, 1, (int)timeout_ms);
-        while (rc > 0)
+        int claimed = wait_for_claim(fd, timeout_ms, arp_packet_claims_ip, &vip_ip, info.mac);
+        if (claimed)
         {
-            ssize_t n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
-            if (n < 0)
-            {
-                if (errno == EAGAIN || errno == EWOULDBLOCK)
-                    break;
-                close(fd);
-                return -1;
-            }
-            if (arp_packet_claims_ip(buf, n, &vip_ip, info.mac))
-            {
+            if (claimed > 0)
                 lcs_log_warn("ARP conflict detected for VIP %s on %s", vip->address, vip->interface);
-                close(fd);
-                return 1;
-            }
-            rc = poll(&pfd, 1, 0);
+            else
+                lcs_log_warn("cannot check VIP %s on %s for conflicts: %s", vip->address, vip->interface, strerror(errno));
+            close(fd);
+            return claimed;
         }
     }
     close(fd);
     return 0;
-}
-
-static void vip_probe_test_delay(void)
-{
-    const char *value = getenv("LCS_VIP_PROBE_DELAY_MS");
-    if (!value || !*value)
-        return;
-    char *end = NULL;
-    unsigned long delay_ms = strtoul(value, &end, 10);
-    if (!end || *end != '\0' || delay_ms > 60000ul)
-        return;
-    usleep((useconds_t)(delay_ms * 1000ul));
 }
 
 int lcs_vip_conflict_check_async(const lcs_config_t *cfg,
@@ -724,15 +798,12 @@ int lcs_vip_conflict_check_async(const lcs_config_t *cfg,
 {
     if (!cfg || !vip || !pid)
         return -1;
-    pid_t child = fork();
+    pid_t child = lcs_worker_fork();
     if (child < 0)
         return -1;
     if (child == 0)
     {
-        (void)setpgid(0, 0);
-        /* The probe needs no daemon listeners or peer connections. */
-        (void)close_range(3, ~0u, 0);
-        vip_probe_test_delay();
+        lcs_worker_test_delay("LCS_VIP_PROBE_DELAY_MS");
         int result = vip_conflict_check_sync(cfg, vip);
         if (result == 0)
             _exit(0);
@@ -740,7 +811,6 @@ int lcs_vip_conflict_check_async(const lcs_config_t *cfg,
             _exit(1);
         _exit(2);
     }
-    (void)setpgid(child, child);
     *pid = child;
     return 0;
 }
@@ -749,33 +819,11 @@ int lcs_vip_probe_collect(pid_t pid, int *result)
 {
     if (pid <= 0 || !result)
         return -1;
-    int status = 0;
-    pid_t rc;
-    do
-    {
-        rc = waitpid(pid, &status, WNOHANG);
-    } while (rc < 0 && errno == EINTR);
-    if (rc == 0)
-        return 0;
-    if (rc < 0)
-        return -1;
-    if (!WIFEXITED(status))
-    {
-        *result = -1;
-        return 1;
-    }
-    int code = WEXITSTATUS(status);
+    int code, collected = lcs_worker_collect(pid, &code);
+    if (collected <= 0)
+        return collected;
     *result = code == 0 ? 0 : code == 1 ? 1 : -1;
     return 1;
-}
-
-void lcs_vip_probe_cancel(pid_t pid)
-{
-    if (pid > 0)
-    {
-        if (kill(-pid, SIGKILL) != 0)
-            (void)kill(pid, SIGKILL);
-    }
 }
 
 int lcs_vip_announce(const lcs_config_t *cfg, const lcs_resource_config_t *vip)
@@ -818,16 +866,31 @@ int lcs_vip_announce(const lcs_config_t *cfg, const lcs_resource_config_t *vip)
     return 0;
 }
 
-static void vip_operation_test_delay(void)
+static int vip_repair(const lcs_resource_config_t *vip)
 {
-    const char *value = getenv("LCS_VIP_OP_DELAY_MS");
-    if (!value || !*value)
-        return;
-    char *end = NULL;
-    unsigned long delay_ms = strtoul(value, &end, 10);
-    if (!end || *end != '\0' || delay_ms > 60000ul)
-        return;
-    usleep((useconds_t)(delay_ms * 1000ul));
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces)) return LCS_BACKEND_RETRY;
+    bool present = vip_present(interfaces, vip);
+    freeifaddrs(interfaces);
+    return present ? 0 : lcs_vip_add(vip);
+}
+
+int lcs_vip_check_async(const lcs_resource_config_t *const *vips, size_t count, uint32_t *shared_missing, pid_t *pid)
+{
+    pid_t child = lcs_worker_fork();
+    if (child < 0)
+        return -1;
+    if (child == 0)
+    {
+        struct ifaddrs *interfaces = NULL;
+        if (getifaddrs(&interfaces)) _exit(1);
+        *shared_missing = 0;
+        for (size_t i = 0; i < count; i++)
+            if (!vip_present(interfaces, vips[i])) *shared_missing |= UINT32_C(1) << i;
+        _exit(0);
+    }
+    *pid = child;
+    return 0;
 }
 
 int lcs_vip_operation_async(const lcs_config_t *cfg,
@@ -837,24 +900,22 @@ int lcs_vip_operation_async(const lcs_config_t *cfg,
     if (!cfg || !vip || !pid ||
         (action != LCS_VIP_WORKER_ADD &&
          action != LCS_VIP_WORKER_DEL &&
+         action != LCS_VIP_WORKER_REPAIR &&
          action != LCS_VIP_WORKER_ANNOUNCE))
         return -1;
 
-    pid_t child = fork();
+    pid_t child = lcs_worker_fork();
     if (child < 0)
         return -1;
     if (child == 0)
     {
-        (void)setpgid(0, 0);
-        /* Backend helpers must not retain daemon sockets while blocked. */
-        (void)close_range(3, ~0u, 0);
-        vip_operation_test_delay();
+        lcs_worker_test_delay("LCS_VIP_OP_DELAY_MS");
         int rc = action == LCS_VIP_WORKER_ADD ? lcs_vip_add(vip) :
                  action == LCS_VIP_WORKER_DEL ? lcs_vip_del(vip) :
+                 action == LCS_VIP_WORKER_REPAIR ? vip_repair(vip) :
                                                 lcs_vip_announce(cfg, vip);
-        _exit(rc == 0 ? 0 : 1);
+        _exit((int)lcs_backend_exit(rc));
     }
-    (void)setpgid(child, child);
     *pid = child;
     return 0;
 }
@@ -863,24 +924,9 @@ int lcs_vip_operation_collect(pid_t pid, int *result)
 {
     if (pid <= 0 || !result)
         return -1;
-    int status = 0;
-    pid_t rc;
-    do
-    {
-        rc = waitpid(pid, &status, WNOHANG);
-    } while (rc < 0 && errno == EINTR);
-    if (rc == 0)
-        return 0;
-    if (rc < 0)
-        return -1;
-    *result = WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
+    int code, collected = lcs_worker_collect(pid, &code);
+    if (collected <= 0)
+        return collected;
+    *result = code >= 0 ? lcs_backend_from_exit((unsigned)code) : LCS_BACKEND_RETRY;
     return 1;
-}
-
-void lcs_vip_operation_cancel(pid_t pid)
-{
-    if (pid <= 0)
-        return;
-    if (kill(-pid, SIGKILL) != 0)
-        (void)kill(pid, SIGKILL);
 }
