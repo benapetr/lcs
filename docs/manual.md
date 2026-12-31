@@ -323,6 +323,12 @@ The package installs a systemd unit that runs `lcsd --no-syslog --no-timestamp` 
 systemctl enable --now lcsd
 ```
 
+The packages create `/etc/lcs/lcs.conf` readable for root only, because it may contain the secret. An upgrade also restricts an existing file which contains one and still has the permissions of earlier packages, `644`. Other permissions are kept.
+
+An upgrade restarts `lcsd` if it was running; upgrade one host after the other. Up to version 1.1.1 the Debian package left it stopped, so after an upgrade to one of these versions run `systemctl start lcsd`.
+
+`apt remove` and `dnf remove` keep the configuration file and the cluster state. `apt purge` deletes both, but no other files in `/etc/lcs`. Before a purge, [remove the host](#hosts) from its cluster.
+
 ## Foreground / debugging
 
 Running `lcsd` without `--daemonize` keeps the process in the foreground and writes logs to stderr:

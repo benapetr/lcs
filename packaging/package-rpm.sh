@@ -174,15 +174,18 @@ cp -a examples/. %{buildroot}%{_docdir}/%{name}/examples/
 
 %post
 install -d -m 0700 /var/lib/lcs
+install -d /etc/lcs
+if [ ! -e /etc/lcs/lcs.conf ]; then
+    install -m 0600 %{_datadir}/lcs/lcs.conf.example /etc/lcs/lcs.conf
+# Earlier versions created it readable for everyone.
+elif [ "\$(stat -c %%a /etc/lcs/lcs.conf)" = 644 ] && grep -Eq '^[[:space:]]*secret[[:space:]]*=' /etc/lcs/lcs.conf; then
+    chmod 0600 /etc/lcs/lcs.conf
+fi
 if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload >/dev/null 2>&1 || true
     if [ \$1 -gt 1 ] && systemctl --quiet is-active lcsd.service; then
         systemctl try-restart lcsd.service >/dev/null 2>&1 || true
     fi
-fi
-if [ ! -e /etc/lcs/lcs.conf ]; then
-    mkdir -p /etc/lcs
-    cp -p %{_datadir}/lcs/lcs.conf.example /etc/lcs/lcs.conf
 fi
 
 %preun

@@ -49,6 +49,8 @@
 - A running resource is no longer interrupted when a host fails just after a configuration change was put in use, while another one is about to follow it.
 - A stop which takes long is logged once. Before, the same line could be written up to 50 times per second.
 - Control characters and invalid bytes, which may come from other hosts, are escaped in the log.
+- After an upgrade of the Debian package, a running `lcsd` is restarted. Before, it stayed stopped until someone started it.
+- `lcs.conf` is readable for root only, because it may contain the secret. An upgrade corrects this for files which contain one and have the permissions of earlier packages. `apt purge` deletes the configuration file and the cluster state.
 - If the name of a host has several addresses, the others are tried when something else accepts the connection on the first one. Also with `lcs host add`.
 - The manual describes how to replace a host with damaged state, rebuild a lost cluster from an exported configuration, continue an upgrade without a lost node, and go back to 1.1. Each procedure is an automated test.
 - The manual, the man pages and the configuration template describe the released behaviour; notes about its development were removed from them.
