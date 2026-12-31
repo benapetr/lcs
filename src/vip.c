@@ -131,24 +131,6 @@ static int run_ip_addr(const char *op, const lcs_resource_config_t *vip)
             lcs_log_warn("VIP %s failed: ip command unavailable", op);
             return LCS_BACKEND_PERMANENT;
         }
-        if (del)
-        {
-            char addr[LCS_ADDR_MAX + 1];
-            snprintf(addr, sizeof(addr), "%s", vip->address);
-            char *slash = strchr(addr, '/');
-            if (slash)
-                *slash = '\0';
-            snprintf(cmd, sizeof(cmd), "ip addr show dev %s >/dev/null 2>&1", vip->interface);
-            if (system(cmd) == 0)
-            {
-                snprintf(cmd, sizeof(cmd), "ip addr show dev %s | grep -Fq ' %s/' >/dev/null 2>&1", vip->interface, addr);
-                if (system(cmd) != 0)
-                {
-                    lcs_log_info("VIP del %s on %s already absent", vip->address, vip->interface);
-                    return 0;
-                }
-            }
-        }
         lcs_log_warn("VIP %s %s on %s failed with rc=%d", op, vip->address, vip->interface, rc);
         return -1;
     }
@@ -252,7 +234,7 @@ static int netlink_addr_op(const char *op, const lcs_resource_config_t *vip, boo
         req.nlh.nlmsg_flags |= NLM_F_CREATE | NLM_F_EXCL;
     req.ifa.ifa_family = (unsigned char)family;
     req.ifa.ifa_prefixlen = prefix_len;
-    req.ifa.ifa_scope = family == AF_INET ? RT_SCOPE_UNIVERSE : RT_SCOPE_UNIVERSE;
+    req.ifa.ifa_scope = RT_SCOPE_UNIVERSE;
     req.ifa.ifa_index = ifindex;
     /* The conflict check is done. The kernel's own would only delay the use of
      * the address by 1-2 seconds, and nobody would notice its result. */

@@ -395,8 +395,6 @@ static int cli_server_queue_export_chunk(int epoll_fd, int slot_idx)
     client->export_offset += size; return 1;
 }
 
-static bool cli_server_definitions_enabled(void);
-
 static int cli_server_queue_export(int epoll_fd, int slot_idx, const lcs_frame_header_t *header, const void *payload)
 {
     uint8_t selection; char error[256];
@@ -616,7 +614,7 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
     uint8_t result = LCS_CONFIG_MUTATION_REJECTED; char error[256] = "definition mutation is unavailable";
     lcs_diagnostic_t diagnostic = {.code = LCS_DIAG_INVALID_DEFINITION};
     if (!config_manager_enabled() || !runtime->base)
-        cli_server_reason(&diagnostic, LCS_DIAG_NOT_ACTIVATED, error, sizeof(error), "dynamic definitions require an activated JSON cluster; automatic upgrade activation is not available yet");
+        cli_server_reason(&diagnostic, LCS_DIAG_NOT_ACTIVATED, error, sizeof(error), "the cluster has not converted its configuration yet; all hosts must run a version which supports it");
     else if (!runtime->requests.store || runtime->requests.poisoned)
     {
         result = LCS_CONFIG_MUTATION_UNKNOWN;
@@ -703,7 +701,7 @@ static int cli_server_mutation(int epoll_fd, int slot_idx, const lcs_frame_heade
             else if (g_state.config_transactions.proposer.id == UINT64_MAX ||
                 (cluster_has_quorum() ? config_peer_propose_client(g_state.config_transactions.proposer.id + 1, &value, descriptor) :
                  config_peer_force(&configs[1], &value)))
-                cli_server_reason(&diagnostic, LCS_DIAG_PROPOSAL_NOT_ADMITTED, error, sizeof(error), "proposal not admitted: coordinator busy, history full or wire-6 quorum unavailable; inspect config status and restore compatible peers before retrying");
+                cli_server_reason(&diagnostic, LCS_DIAG_PROPOSAL_NOT_ADMITTED, error, sizeof(error), "proposal not admitted: coordinator busy or wire-6 quorum unavailable; inspect config status and restore compatible peers before retrying");
             else
             {
                 cli_server_runtime_t *client = &g_state.cli_servers[slot_idx];

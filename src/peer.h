@@ -10,7 +10,7 @@
 #include <sys/epoll.h>
 
 /* Globals defined in lcsd.c */
-extern int g_peer_listener_fd;
+extern int g_tcp_fd;
 
 void peer_resolve_configured_addresses(void);
 void peer_dns_refresh_request(void);

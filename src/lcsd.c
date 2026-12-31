@@ -34,12 +34,12 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 volatile sig_atomic_t g_stop;
 static volatile sig_atomic_t g_reload;
 daemon_state_t g_state;
-int g_peer_listener_fd = -1;
 int g_cli_server_fd = -1;
 int g_tcp_fd = -1;
 int g_metrics_fd = -1;
@@ -73,7 +73,6 @@ static void close_listener_fds(void)
         close(g_metrics_fd);
         g_metrics_fd = -1;
     }
-    g_peer_listener_fd = -1;
 }
 
 static void on_signal(int signo)
@@ -531,7 +530,6 @@ static int setup_runtime(int *epoll_fd)
     if (lcs_init_open_sockets() != 0)
         return -1;
 
-    g_peer_listener_fd = g_tcp_fd;
 
     if (lcs_init_metrics_socket() != 0)
         return -1;
@@ -579,12 +577,14 @@ static void log_daemon_started(void)
     lcs_log_info("peer protocol supported=%u-%u effective=%u",
                  LCS_PEER_PROTO_MIN_VERSION, LCS_PEER_PROTO_VERSION,
                  g_state.effective_protocol_version);
-    lcs_log_info("restart recovery active; lease voting disabled for %llu ms and until state sync reaches %u votes",
-                 (unsigned long long)lcs_config_runtime_recovery_ms(&g_state.config_runtime, &g_state.cfg),
-                 g_state.quorum_needed);
+    if (g_state.voting_not_before_ms > g_state.started_ms)
+        lcs_log_info("restart recovery active; lease voting disabled for %llu ms and until state sync reaches %u votes",
+                     (unsigned long long)lcs_config_runtime_recovery_ms(&g_state.config_runtime, &g_state.cfg),
+                     g_state.quorum_needed);
 }
 
-static void run_daemon_loop(int epoll_fd)
+/* Returns -1 when the daemon cannot continue. */
+static int run_daemon_loop(int epoll_fd)
 {
     scheduler_t sched = {
         .epoll_fd = epoll_fd,
@@ -602,10 +602,11 @@ static void run_daemon_loop(int epoll_fd)
             config_reload_request();
         }
         if (scheduler_run_once(&sched) != 0 || config_manager_failed())
-            break;
+            return -1;
     }
     if (g_stop)
         lcs_log_info("received signal - shutting down");
+    return 0;
 }
 
 static void block_stop_signals(int how)
@@ -631,6 +632,9 @@ static int restart_daemon(const daemon_options_t *opts)
     if (opts->no_timestamp) argv[argc++] = "--no-timestamp";
     for (int i = 0; i < opts->verbosity && i < 4; i++) argv[argc++] = "--verbose";
     argv[argc] = NULL;
+    /* The new process would not know the workers which were just cancelled. */
+    for (int i = 0; i < 100 && waitpid(-1, NULL, WNOHANG) >= 0; i++)
+        usleep(10000);
     execv("/proc/self/exe", argv);
     lcs_log_error("cannot restart: %s", strerror(errno));
     return 1;
@@ -871,8 +875,7 @@ int main(int argc, char **argv)
 
     config_manager_attach(epoll_fd);
     log_daemon_started();
-    run_daemon_loop(epoll_fd);
-    bool manager_failed = config_manager_failed();
+    bool failed = run_daemon_loop(epoll_fd) != 0;
     bool leaving = g_state.config_runtime.removed_revision && !g_stop;
     bool storage_stopped = shutdown_daemon(epoll_fd);
     bool drained = resources_graceful_shutdown_complete();
@@ -888,5 +891,5 @@ int main(int argc, char **argv)
         if (leaving) /* Otherwise clean up again; former peers repeat the notice. */
             return restart_daemon(&opts);
     }
-    return storage_stopped && !manager_failed ? 0 : 1;
+    return storage_stopped && !failed && !config_manager_failed() ? 0 : 1;
 }

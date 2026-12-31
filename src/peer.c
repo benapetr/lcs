@@ -1946,13 +1946,13 @@ void peer_pump_epoll_event(int epoll_fd, const struct epoll_event *ev)
         }
         return;
     }
-    if (event_id == LCS_EPOLL_PEER && (ev->events & EPOLLIN) && g_peer_listener_fd >= 0)
+    if (event_id == LCS_EPOLL_PEER && (ev->events & EPOLLIN) && g_tcp_fd >= 0)
     {
         for (;;)
         {
             struct sockaddr_storage source;
             socklen_t source_len = sizeof(source);
-            int peer_fd = accept4(g_peer_listener_fd, (struct sockaddr *)&source,
+            int peer_fd = accept4(g_tcp_fd, (struct sockaddr *)&source,
                                  &source_len, SOCK_CLOEXEC);
             if (peer_fd < 0)
             {
